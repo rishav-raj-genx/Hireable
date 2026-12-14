@@ -1,7 +1,7 @@
 # Hireable (Autonomous Placement Readiness Copilot)
 
-[![E2E Verification](https://img.shields.io/badge/E2E%20Pipeline-SYSTEM%20READY-brightgreen.svg)](#one-command-e2e-setup)
-[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-207%2F207%20Passing%20(100%25)-brightgreen.svg)](#verified-test-report--qa-results)
+[![E2E Verification](https://img.shields.io/badge/E2E%20Pipeline-SYSTEM%20READY-brightgreen.svg)](#exact-one-command-setup)
+[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-286%2F286%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
 [![Problem 2 Compliance](https://img.shields.io/badge/Problem%202-Placement%20Readiness-blue.svg)](#problem-statement--objectives)
 [![Architecture](https://img.shields.io/badge/Architecture-4%20Microservices-blueviolet.svg)](#system-architecture--service-topology)
 [![Cost Efficiency](https://img.shields.io/badge/Cost%20per%20Student-%E2%82%B97.37%20(Hosted)%20%7C%20%E2%82%B90.00%20(Local)-teal.svg)](#cost-sheet-for-350-students)
@@ -238,7 +238,7 @@ Before running the application, verify that the following dependencies are insta
 | Tool | Minimum Version | Installation Command (macOS / Linux) | Purpose |
 | :--- | :--- | :--- | :--- |
 | **Node.js** | `>= 20.0.0` | `brew install node` / `nvm install 20` | Frontend execution and SSR |
-| **pnpm** | `>= 9.0.0` | `npm install -g pnpm` | Frontend package management |
+| **pnpm** | `>= 9.0.0` | `corepack enable pnpm` | Frontend package management |
 | **Python** | `>= 3.12.0` | `brew install python@3.12` / `pyenv install 3.12` | Microservices execution |
 | **uv** | `>= 0.5.0` | `curl -LsSf https://astral.sh/uv/install.sh \| sh` | Ultra-fast Python package resolution |
 | **curl** | System Default | Installed by default on Unix systems | Health probe polling in boot scripts |
@@ -377,10 +377,10 @@ NEXT_PUBLIC_LIVEKIT_URL=wss://your-project.livekit.cloud
 
 #### Profile Review Configuration (`profile-review-api/.env`)
 ```ini
-PROFILE_LLM_PROVIDER=groq # or 'ollama'
+LLM_PROVIDER=groq # 'auto', 'groq', 'openai', or 'ollama'
 GROQ_API_KEY=gsk_your_groq_api_key
 OLLAMA_BASE_URL=http://127.0.0.1:11434
-OLLAMA_MODEL=llama3.1
+OLLAMA_MODEL=llama3.1:8b
 GITHUB_TOKEN=ghp_your_optional_github_token
 INTERNAL_SERVICE_KEY=e2e-internal-token
 ```
@@ -519,18 +519,20 @@ The authoritative Supabase PostgreSQL schema enforces a strict two-role model vi
 
 ## Verified Test Report & QA Results
 
-All test suites were executed directly against the codebase. Across all four microservices and end-to-end integration, exactly 207 tests pass (100% pass rate). No metrics or results have been simulated.
+Automated unit and integration suites verified directly across all modules (286 passing tests across 62 test files).
 
 ### Test Execution Summary
 
-| Test Suite / Module | Framework | Test Files | Total Tests | Passing | Failing | Success Rate | Execution Time |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 28 | 97 | 97 | 0 | **100%** | ~3.6s |
-| **Mock Interview Engine** | Pytest 8.4 (AsyncIO) | 14 | 58 | 58 | 0 | **100%** | 0.34s |
-| **Profile Review Service** | Pytest 9.1 (AsyncIO) | 4 | 18 | 18 | 0 | **100%** | 1.38s |
-| **Automation & Job Discovery** | Pytest 9.1 (AsyncIO) | 4 | 34 | 34 | 0 | **100%** | 3.17s |
-| **End-to-End Integration** | `./run-e2e.sh` | 1 | 1 | 1 | 0 | **100%** | ~15.0s |
-| **Total Test Suite** | — | **51** | **207** | **207** | **0** | **100%** | **~23.5s** |
+| Test Suite / Module | Framework | Test Files | Total Tests | Passing | Failing | Success Rate |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 38 | 149 | 149 | 0 | **100%** |
+| **Mock Interview Engine** | Pytest 8.4 (AsyncIO) | 14 | 60 | 60 | 0 | **100%** |
+| **Profile Review Service** | Pytest 9.1 (AsyncIO) | 4 | 28 | 28 | 0 | **100%** |
+| **Automation & Job Discovery** | Pytest 9.1 (AsyncIO) | 4 | 35 | 35 | 0 | **100%** |
+| **Worker Contract Suite** | Python `unittest` | 2 | 14 | 14 | 0 | **100%** |
+| **Total Automated Suite** | — | **62** | **286** | **286** | **0** | **100%** |
+
+> End-to-end orchestration can also be exercised locally against running services via `./run-e2e.sh`.
 
 ### Detailed Test Verification Findings
 
@@ -680,6 +682,10 @@ In strict compliance with evaluation directives, the following items represent v
 4. **Self-Hosted Voice WebRTC Pipeline**:
    - *Status*: **External Service Dependency for Audio**.
    - *Detail*: While conversational text inference can run 100% locally via Ollama, local voice STT/TTS requires an external GPU container running Whisper and Piper models. Cloud voice streaming currently relies on LiveKit and Deepgram.
+5. **Hosted Free-Tier Deployment Constraints**:
+   - *Frontend*: Deployed on Vercel (`https://placement-readiness-copilot.vercel.app`).
+   - *Backend Services*: `profile-review-api` and `mock-interview` are hosted on Render free-tier instances, which spin down after inactivity and incur a ~15-second cold start (mitigated via `.github/workflows/keep-alive.yml`).
+   - *Automation Worker*: In the hosted deployment, `AUTOMATION_API_URL` is not configured as a continuously running server; scheduled job discovery runs every 6 hours via `.github/workflows/automation-worker.yml`.
 
 ---
 
