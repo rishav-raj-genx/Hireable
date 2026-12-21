@@ -2,7 +2,11 @@
 
 import React, { useEffect, useId, useState } from 'react';
 import { generateSchedules, replaySchedule } from '../../lib/constructed/engine';
-import { createSeatAttempt } from '../../lib/constructed/fixtures';
+import {
+  DEFAULT_QUESTION,
+  createAttemptForQuestion,
+  type ExplainQuestion,
+} from '../../lib/constructed/question-bank';
 import type { EventTransition, Schedule } from '../../lib/constructed/types';
 import styles from './ExplainItTwice.module.css';
 import RepairExperiment from './RepairExperiment';
@@ -10,6 +14,7 @@ import RepairExperiment from './RepairExperiment';
 interface SeatReplayProps {
   readonly predictedRemaining: number | null;
   readonly predictedRecipients: readonly string[] | null;
+  readonly question?: ExplainQuestion;
 }
 
 function orderLabel(schedule: Schedule): string {
@@ -27,12 +32,16 @@ function describeEvent(step: EventTransition): string {
   return `${actor} uses saved ${step.readValue} minus one to write ${step.after.remaining} (previously ${step.before.remaining}), commits and receives confirmation.`;
 }
 
-export default function SeatReplay({ predictedRemaining, predictedRecipients }: SeatReplayProps): React.JSX.Element {
+export default function SeatReplay({
+  predictedRemaining,
+  predictedRecipients,
+  question = DEFAULT_QUESTION,
+}: SeatReplayProps): React.JSX.Element {
   const id = useId();
   const [scheduleIndex, setScheduleIndex] = useState<number>(1);
   const [cursor, setCursor] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
-  const attempt = createSeatAttempt();
+  const attempt = createAttemptForQuestion(question);
   const schedules = generateSchedules(attempt.scenario);
   const schedule = schedules[scheduleIndex];
   const replay = replaySchedule(attempt.scenario, schedule, cursor);
@@ -115,7 +124,7 @@ export default function SeatReplay({ predictedRemaining, predictedRecipients }: 
       <section className={styles.comparison} aria-labelledby={`${id}-comparison`}>
         <h3 id={`${id}-comparison`}>This order compared with your first prediction</h3>
         {!complete ? <p>Replay in progress. Run all {schedule.length} events to compare this order’s final outcome with your frozen prediction.</p> : <>
-          <p>This order ends with {replay.state.remaining} seats left and {actors.length} confirmation{actors.length === 1 ? '' : 's'}: {actors.join(' and ') || 'neither user'}.</p>
+          <p>This order ends with {replay.state.remaining} {question.resourcePlural} left and {actors.length} confirmation{actors.length === 1 ? '' : 's'}: {actors.join(' and ') || 'neither user'}.</p>
           {predictedRemaining === null ? <p>You marked uncertainty. Use the reads and writes in the history to revisit your question.</p> : <>
             {predictedRemaining === -1 && <p>You predicted −1. {replay.transitions.filter(step => step.outcome === 'confirmed')
               .map(step => `${step.event.request.actorId} writes ${step.after.remaining} from saved ${step.readValue}`).join('; ')}.
@@ -129,10 +138,14 @@ export default function SeatReplay({ predictedRemaining, predictedRecipients }: 
             : `Capacity is preserved: ${actors.length} confirmation plus ${replay.state.remaining} remaining equals ${attempt.scenario.capacity}.`}</p>
         </>}
       </section>
-      <RepairExperiment scheduleIndex={scheduleIndex} onSelectSchedule={index => {
-        setScheduleIndex(index);
-        move(0);
-      }} />
+      <RepairExperiment
+        question={question}
+        scheduleIndex={scheduleIndex}
+        onSelectSchedule={index => {
+          setScheduleIndex(index);
+          move(0);
+        }}
+      />
     </section>
   );
 }

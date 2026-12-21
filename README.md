@@ -1,7 +1,7 @@
 # Hireable (Autonomous Placement Readiness Copilot)
 
 [![E2E Verification](https://img.shields.io/badge/E2E%20Pipeline-SYSTEM%20READY-brightgreen.svg)](#exact-one-command-setup)
-[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-325%2F325%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
+[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-329%2F329%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
 [![Problem 2 Compliance](https://img.shields.io/badge/Problem%202-Placement%20Readiness-blue.svg)](#problem-statement--objectives)
 [![Architecture](https://img.shields.io/badge/Architecture-4%20Microservices-blueviolet.svg)](#system-architecture--service-topology)
 [![Cost Efficiency](https://img.shields.io/badge/Cost%20per%20Student-%E2%82%B97.37%20(Hosted)%20%7C%20%E2%82%B90.00%20(Local)-teal.svg)](#cost-sheet-for-350-students)
@@ -102,7 +102,7 @@ Every feature listed below has been verified by direct code inspection and autom
 Added from **Hireable-ED** (ConstructEd 2026) into the base **Hireable** platform without removing or altering any existing placement readiness feature, **Explain It Twice** turns shallow mock-interview answers (such as *"I used transactions"*) into an interactive, deterministic reasoning exercise.
 
 ### How It Fits Into Hireable
-- **Standalone Route**: Open directly at `/explain-it-twice` (accessible to guests, students, and faculty directly from the sidebar or URL — no backend, login, microphone, or API key required).
+- **Standalone Route**: Open directly at `/explain-it-twice` inside the full Hireable dashboard shell (sidebar navigation, rolling `SegmentedLoader`, and Warm Lava & Embers UI — accessible to guests, students, and faculty with zero backend, login, microphone, or API key required). Automatically selects a randomized scenario from the **50-question bank** (`frontend-core/lib/constructed/question-bank.ts`) across 8 engineering categories, with category filtering and instant shuffling.
 - **Post-Interview Integration**: Automatically appears via `<ResultsPracticeCard />` on completed interview reports (`/dashboard/interview/results/[id]`). A deterministic student-only topic selector (`frontend-core/lib/constructed/practice-topic.ts`) suggests a starting question when transcripts mention `simultaneous requests`, `transactions`, or `capacity`. Topic hints never grade competence and never modify interview or readiness scores.
 - **Offline Standalone Artifact**: Download or open [`demo/Explain-It-Twice.html`](demo/Explain-It-Twice.html) in any JavaScript-enabled browser. Built with pinned `esbuild` from the exact same React components and TypeScript engine (`pnpm demo:build` / `pnpm demo:preview` / `pnpm demo:smoke`).
 
@@ -566,18 +566,18 @@ The authoritative Supabase PostgreSQL schema enforces a strict two-role model vi
 
 ## Verified Test Report & QA Results
 
-Automated unit and integration suites verified directly across all modules (325 passing tests across 70 test files; frontend suite re-verified with 188/188 passing across 46 files after integrating Explain It Twice).
+Automated unit and integration suites verified directly across all modules (329 passing tests across 71 test files; frontend suite re-verified with 192/192 passing across 47 files after integrating the 50-question Explain It Twice bank and dashboard shell).
 
 ### Test Execution Summary
 
 | Test Suite / Module | Framework | Test Files | Total Tests | Passing | Failing | Success Rate |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 46 | 188 | 188 | 0 | **100%** |
+| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 47 | 192 | 192 | 0 | **100%** |
 | **Mock Interview Engine** | Pytest 8.4 (AsyncIO) | 14 | 60 | 60 | 0 | **100%** |
 | **Profile Review Service** | Pytest 9.1 (AsyncIO) | 4 | 28 | 28 | 0 | **100%** |
 | **Automation & Job Discovery** | Pytest 9.1 (AsyncIO) | 4 | 35 | 35 | 0 | **100%** |
 | **Worker Contract Suite** | Python `unittest` | 2 | 14 | 14 | 0 | **100%** |
-| **Total Automated Suite** | — | **70** | **325** | **325** | **0** | **100%** |
+| **Total Automated Suite** | — | **71** | **329** | **329** | **0** | **100%** |
 
 > End-to-end orchestration can also be exercised locally against running services via `./run-e2e.sh`.
 

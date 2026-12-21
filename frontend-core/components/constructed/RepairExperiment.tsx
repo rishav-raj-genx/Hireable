@@ -2,14 +2,19 @@
 
 import React, { useId, useRef, useState, type FormEvent } from 'react';
 import { generateSchedules, replaySchedule } from '../../lib/constructed/engine';
-import { createSeatAttempt } from '../../lib/constructed/fixtures';
-import { lessonNotes, repairChoices } from '../../lib/constructed/lesson';
+import { lessonNotes } from '../../lib/constructed/lesson';
+import {
+  DEFAULT_QUESTION,
+  createAttemptForQuestion,
+  type ExplainQuestion,
+} from '../../lib/constructed/question-bank';
 import type { EventTransition, LessonReplay, RepairChoice, ReservationPolicy, Schedule } from '../../lib/constructed/types';
 import styles from './ExplainItTwice.module.css';
 
 interface RepairExperimentProps {
   readonly scheduleIndex: number;
   readonly onSelectSchedule: (index: number) => void;
+  readonly question?: ExplainQuestion;
 }
 
 function orderLabel(schedule: Schedule): string {
@@ -32,7 +37,11 @@ function describeStep(step: EventTransition, policy: ReservationPolicy): string 
   return `${action} Inventory: ${step.before.remaining} → ${step.after.remaining}. Returned rows: ${step.writeResult?.returnedRows}. Reservation change committed: ${step.writeResult?.committed ? 'yes' : 'no'}. ${step.outcome === 'confirmed' ? 'Confirmation sent.' : 'Request rejected; no confirmation.'}`;
 }
 
-export default function RepairExperiment({ scheduleIndex, onSelectSchedule }: RepairExperimentProps): React.JSX.Element {
+export default function RepairExperiment({
+  scheduleIndex,
+  onSelectSchedule,
+  question = DEFAULT_QUESTION,
+}: RepairExperimentProps): React.JSX.Element {
   const id = useId();
   const [choice, setChoice] = useState<RepairChoice | null>(null);
   const [tested, setTested] = useState<RepairChoice | null>(null);
@@ -41,7 +50,7 @@ export default function RepairExperiment({ scheduleIndex, onSelectSchedule }: Re
   const [error, setError] = useState<boolean>(false);
   const traceRef = useRef<HTMLElement>(null);
   const comparisonRef = useRef<HTMLElement>(null);
-  const attempt = createSeatAttempt();
+  const attempt = createAttemptForQuestion(question);
   const schedules = generateSchedules(attempt.scenario);
   const schedule = schedules[scheduleIndex];
   const original = replaySchedule(attempt.scenario, schedule);
@@ -73,11 +82,11 @@ export default function RepairExperiment({ scheduleIndex, onSelectSchedule }: Re
   return <section className={styles.replay} aria-labelledby={`${id}-title`}>
     <p className={styles.eyebrow}>03 / Repair</p>
     <h2 id={`${id}-title`}>Which fix protects the promise?</h2>
-    <p>A confirmation must mean a seat was reserved. Choose a rule, then challenge it using the same execution order.</p>
+    <p>A confirmation must mean a {question.resourceSingular} was reserved. Choose a rule, then challenge it using the same execution order.</p>
     <form onSubmit={testChoice}>
       <fieldset className={styles.fields}>
         <legend>Proposed fix</legend>
-        {repairChoices.map(option => <label key={option.policy} className={styles.check}>
+        {question.repairChoices.map(option => <label key={option.policy} className={styles.check}>
           <input type="radio" name={`${id}-fix`} checked={choice?.policy === option.policy} onChange={() => {
             setChoice(option);
             setTested(null);
@@ -118,7 +127,7 @@ export default function RepairExperiment({ scheduleIndex, onSelectSchedule }: Re
         <p role="status">Chosen fix preserves capacity in {allOrders.filter(item => !item.patched.warning).length} of {allOrders.length} modelled orders.</p>
         <p className={styles.muted}>{lessonNotes.enumeration}</p>
         <table className={styles.resultsTable}>
-          <caption>Final remaining seats / confirmations. Every row uses the same order for both rules.</caption>
+          <caption>Final remaining {question.resourcePlural} / confirmations. Every row uses the same order for both rules.</caption>
           <thead><tr><th scope="col">Execution order</th><th scope="col">Original</th><th scope="col">Chosen fix</th><th scope="col">Why / trace</th></tr></thead>
           <tbody>{allOrders.map((item, index) => <tr key={index}>
             <th scope="row">{orderLabel(schedules[index])}</th>
@@ -156,10 +165,8 @@ export default function RepairExperiment({ scheduleIndex, onSelectSchedule }: Re
 
       <details className={styles.sql}>
         <summary>Optional: the database rule in SQL</summary>
-        <p>In plain language: check that the current count is positive and subtract one atomically.
-          Return the changed row. Send confirmation only after receiving that row and a successful commit.
-          If no row is returned, tell the caller that no seat was reserved.</p>
-        <pre><code>{lessonNotes.sql}</code></pre>
+        <p>{question.repairSummary}</p>
+        <pre><code>{question.sqlSnippet}</code></pre>
         <p>{lessonNotes.scope}</p>
         <p>{lessonNotes.retries}</p>
       </details>
