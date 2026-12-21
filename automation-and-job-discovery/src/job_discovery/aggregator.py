@@ -375,9 +375,10 @@ class JobAggregator:
                         target_role=target_role,
                         matches_boolean=False,
                     )
-                    is_intern = any(
-                        k in job["title"].lower()
-                        for k in ["intern", "internship", "co-op", "trainee"]
+                    is_intern = bool(
+                        re.search(r"\b(intern|internship|co-op|trainee)\b", job["title"], re.IGNORECASE)
+                    ) and not bool(
+                        re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
                     )
                     matched_jobs.append({
                         "id": job["id"],
@@ -480,7 +481,14 @@ class JobAggregator:
             "trainee",
             "fresher",
         ]
-        found_student_kw = [k for k in student_keywords if k in title_lower or k in desc_lower]
+        is_senior_title = bool(
+            re.search(r"\b(senior|staff|principal|lead|manager|director)\b", title_lower)
+        )
+        found_student_kw = [
+            k for k in student_keywords
+            if re.search(rf"\b{re.escape(k)}\b", title_lower)
+            or (not is_senior_title and re.search(rf"\b{re.escape(k)}\b", desc_lower))
+        ]
         if found_student_kw:
             score += 15.0
             reasons.append(f"Student-friendly role ({found_student_kw[0]})")

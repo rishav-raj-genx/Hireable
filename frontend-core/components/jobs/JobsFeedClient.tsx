@@ -78,10 +78,11 @@ function matchBadgeClass(score: number): string {
 
 function isAdminOnlyUrl(rawUrl: string): boolean {
   try {
-    const pathname = new URL(rawUrl).pathname;
+    const pathname = new URL(rawUrl).pathname.toLowerCase();
     return pathname === '/admin' || pathname.startsWith('/admin/') || pathname.startsWith('/admin-');
   } catch {
-    return rawUrl.startsWith('/admin');
+    const normalized = rawUrl.toLowerCase();
+    return normalized === '/admin' || normalized.startsWith('/admin/') || normalized.startsWith('/admin-');
   }
 }
 
@@ -102,8 +103,12 @@ function resolveDisplayMatchReason(job: DiscoveredJob, displayEmploymentType: Di
     return 'Recommended from your target role, skills, and candidate profile.';
   }
   if (displayEmploymentType === 'full_time' && job.employment_type === 'internship') {
-    return reason.replace(/\s*•?\s*Student-friendly role \(intern\)\.?/gi, '').trim()
-      || 'Matched from your target role and technical skills.';
+    const cleaned = reason
+      .split(/\s*(?:\||•)\s*/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0 && !/^Student-friendly role \(intern\)\.?$/i.test(part))
+      .join(' | ');
+    return cleaned || 'Matched from your target role and technical skills.';
   }
   return reason;
 }
