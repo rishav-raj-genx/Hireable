@@ -1173,7 +1173,11 @@ export default function ProfilePage() {
                         </a>
                       )}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-stone-400">{item.description}</p>
+                    <p className="mt-1 line-clamp-2 text-xs text-stone-400">
+                      {item.description && item.description.length > 240
+                        ? `${item.description.slice(0, 240).trimEnd()}…`
+                        : item.description}
+                    </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                     {item.liveUrl && (

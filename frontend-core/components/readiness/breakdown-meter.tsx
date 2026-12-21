@@ -7,11 +7,14 @@ interface BreakdownMeterProps {
 }
 
 export function BreakdownMeter({ label, value, maxPoints = 20 }: BreakdownMeterProps) {
+  const effectiveMaxPoints = typeof value?.weight === 'number' && Number.isFinite(value.weight) && value.weight > 0
+    ? Math.round(value.weight * 100)
+    : maxPoints;
   const rawScore = typeof value?.rawScore === 'number' && Number.isFinite(value.rawScore) ? value.rawScore : 0;
   const score = Math.round(Math.max(0, Math.min(100, rawScore)));
   const computedPoints = typeof value?.weightedPoints === 'number' && Number.isFinite(value.weightedPoints)
     ? value.weightedPoints
-    : Math.round(score * (maxPoints / 100) * 10) / 10;
+    : Math.round(score * (effectiveMaxPoints / 100) * 10) / 10;
   const pointsFormatted = Number.isInteger(computedPoints) ? String(computedPoints) : computedPoints.toFixed(1);
 
   return (
@@ -20,7 +23,7 @@ export function BreakdownMeter({ label, value, maxPoints = 20 }: BreakdownMeterP
         <span className="font-medium text-stone-300">{label}</span>
         <div className="flex items-center gap-2">
           <span className="rounded-md border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-orange-400">
-            {pointsFormatted} / {maxPoints} pts
+            {pointsFormatted} / {effectiveMaxPoints} pts
           </span>
           <span className="font-semibold text-stone-100">
             {score}<span className="text-stone-500">/100</span>
