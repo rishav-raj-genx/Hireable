@@ -8,6 +8,7 @@ import {
   BriefcaseBusiness,
   ChevronLeft,
   ChevronRight,
+  GitCompareArrows,
   History,
   Home,
   LogIn,
@@ -31,6 +32,7 @@ const NAV_ICON_MAP: Record<string, LucideIcon> = {
   BarChart3,
   Mic2,
   History,
+  GitCompareArrows,
 };
 
 export const DASHBOARD_NAV_ITEMS = DASHBOARD_NAV_CONFIG.map((item) => ({
@@ -53,7 +55,7 @@ export function DashboardNavigation({ collapsed = false, onNavigate }: Dashboard
     <nav aria-label="Dashboard navigation" className="flex flex-col gap-4">
       {DASHBOARD_NAV_ITEMS.map(({ label, href, icon: Icon }) => {
         const active = pathname === href || (href !== '/dashboard' && pathname.startsWith(`${href}/`));
-        const isGuestAllowed = href === '/dashboard';
+        const isGuestAllowed = href === '/dashboard' || href === '/explain-it-twice';
         const targetHref = !user && !isGuestAllowed
           ? `/auth?redirectTo=${encodeURIComponent(href)}`
           : href;

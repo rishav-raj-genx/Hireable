@@ -1,0 +1,64 @@
+{
+  "artifactSha256": "3f8dcd06eb000f6e8b0a641a1f4e3031c010bc00c77c780fa85aa0c566c7b9c3",
+  "browser": "Chrome/159.0.8154.59",
+  "offline": true,
+  "fictionalWalkthrough": true,
+  "learnerOutcomesMeasured": false,
+  "remoteServiceCalls": 0,
+  "browserErrors": [],
+  "narrowViewport": 360,
+  "narrowOverflow": false,
+  "visibleRows": [
+    [
+      "0 / 1",
+      "0 / 1Passed"
+    ],
+    [
+      "0 / 2",
+      "0 / 1Passed"
+    ],
+    [
+      "0 / 2",
+      "0 / 1Passed"
+    ],
+    [
+      "0 / 2",
+      "0 / 1Passed"
+    ],
+    [
+      "0 / 2",
+      "0 / 1Passed"
+    ],
+    [
+      "0 / 1",
+      "0 / 1Passed"
+    ]
+  ],
+  "captures": [
+    {
+      "name": "01-predict-before-feedback.png",
+      "width": 824,
+      "height": 610.578125
+    },
+    {
+      "name": "02-zero-seats-two-confirmations.png",
+      "width": 783.625,
+      "height": 776.234375
+    },
+    {
+      "name": "03-narrow-replay-360px.png",
+      "width": 360,
+      "height": 1285.03125
+    },
+    {
+      "name": "04-repair-all-six-orders.png",
+      "width": 783.625,
+      "height": 1035.140625
+    },
+    {
+      "name": "05-library-transfer-self-review.png",
+      "width": 824,
+      "height": 1626.96875
+    }
+  ]
+}

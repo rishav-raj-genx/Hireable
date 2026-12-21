@@ -20,7 +20,7 @@ The worker:
   8. Persists results to Supabase (interview_sessions table)
 
 Required environment variables (set in .env or deployment secrets):
-    LIVEKIT_URL            — e.g. wss://interviewxai-owtcvxdw.livekit.cloud
+    LIVEKIT_URL            — e.g. wss://your-project.livekit.cloud
     LIVEKIT_API_KEY        — LiveKit API key
     LIVEKIT_API_SECRET     — LiveKit API secret
     SUPABASE_URL           — e.g. https://<project>.supabase.co

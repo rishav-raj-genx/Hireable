@@ -1,7 +1,7 @@
 export interface DashboardNavItemConfig {
   label: string;
   href: string;
-  iconName: 'Home' | 'Target' | 'BriefcaseBusiness' | 'BarChart3' | 'Mic2' | 'History';
+  iconName: 'Home' | 'Target' | 'BriefcaseBusiness' | 'BarChart3' | 'Mic2' | 'History' | 'GitCompareArrows';
 }
 
 export const DASHBOARD_NAV_CONFIG: readonly DashboardNavItemConfig[] = [
@@ -11,4 +11,5 @@ export const DASHBOARD_NAV_CONFIG: readonly DashboardNavItemConfig[] = [
   { label: 'Applications', href: '/dashboard/tracker', iconName: 'BarChart3' },
   { label: 'Interview', href: '/dashboard/interview', iconName: 'Mic2' },
   { label: 'Interview History', href: '/dashboard/interviews', iconName: 'History' },
+  { label: 'Explain It Twice', href: '/explain-it-twice', iconName: 'GitCompareArrows' },
 ] as const;

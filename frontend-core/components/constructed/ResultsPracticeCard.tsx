@@ -1,0 +1,39 @@
+'use client';
+
+import { useState } from 'react';
+import type { PracticeTopic } from '../../lib/constructed/practice-topic';
+import ExplainItTwice from './ExplainItTwice';
+
+interface ResultsPracticeCardProps {
+  readonly topic: PracticeTopic | null;
+}
+
+const startingQuestions: Record<PracticeTopic, string> = {
+  'simultaneous-requests': 'What happens when two requests read the last available seat before either writes?',
+  transactions: 'Does putting each booking inside a transaction guarantee only one confirmation?',
+  capacity: 'How can the final count be zero while two people receive confirmation for one seat?',
+};
+
+export default function ResultsPracticeCard({ topic }: ResultsPracticeCardProps) {
+  const [opened, setOpened] = useState(false);
+
+  return (
+    <section aria-label="Explain it twice practice" className="rounded-2xl border border-stone-800 bg-stone-900 p-5 text-stone-200">
+      <h2 className="text-sm font-semibold">Explain it twice</h2>
+      <p className="mt-2 text-xs text-stone-400">
+        Predict, replay, repair, then explain a new problem. Optional practice stays in this page’s memory and does not change your interview report or score.
+      </p>
+      {topic && <p className="mt-2 text-xs text-stone-300">
+        Suggested starting question: {startingQuestions[topic]} This topic hint selects practice; it does not assess your competence.
+      </p>}
+      <details className="mt-3" onToggle={event => {
+        if (event.currentTarget.open) setOpened(true);
+      }}>
+        <summary className="cursor-pointer rounded p-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-red-300">
+          Open the full lesson
+        </summary>
+        {opened && <ExplainItTwice />}
+      </details>
+    </section>
+  );
+}

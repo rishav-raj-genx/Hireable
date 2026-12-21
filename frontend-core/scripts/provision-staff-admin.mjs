@@ -59,14 +59,19 @@ const anonClient = anonKey
   : null;
 
 const args = process.argv.slice(2);
-const ADMIN_EMAIL = args[0] || process.env.STAFF_ADMIN_EMAIL || process.env.ADMIN_EMAIL || 'admin@hireable.com';
-const ADMIN_PASSWORD = args[1] || process.env.STAFF_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || 'MSOTAdmin2026!';
-const DISPLAY_NAME = args[2] || process.env.STAFF_ADMIN_NAME || 'MSOT Placement Faculty Admin';
+const ADMIN_EMAIL = (args[0] || process.env.STAFF_ADMIN_EMAIL || process.env.ADMIN_EMAIL || '').trim();
+const ADMIN_PASSWORD = args[1] || process.env.STAFF_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || '';
+const DISPLAY_NAME = (args[2] || process.env.STAFF_ADMIN_NAME || 'Placement Faculty Admin').trim();
+
+if (!ADMIN_EMAIL || !ADMIN_PASSWORD.trim()) {
+  console.error('❌ Missing mandatory explicit admin credentials.');
+  console.error('Usage: node scripts/provision-staff-admin.mjs <email> <password> [displayName]');
+  console.error('Or set STAFF_ADMIN_EMAIL and STAFF_ADMIN_PASSWORD environment variables.');
+  process.exit(1);
+}
 
 async function main() {
   console.log('MSOT Secure Staff/Faculty Provisioning');
-  console.log(`Connecting to Supabase at: ${supabaseUrl}`);
-  console.log(`Target staff account: ${ADMIN_EMAIL}`);
 
   // 1. Check if user already exists
   const { data: usersData, error: listError } = await adminClient.auth.admin.listUsers();
@@ -78,7 +83,6 @@ async function main() {
   let user = usersData?.users?.find((u) => u.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase());
 
   if (!user) {
-    console.log(`Creating verified staff admin account: ${ADMIN_EMAIL}...`);
     const { data: createData, error: createError } = await adminClient.auth.admin.createUser({
       email: ADMIN_EMAIL,
       password: ADMIN_PASSWORD,
@@ -94,9 +98,7 @@ async function main() {
       process.exit(1);
     }
     user = createData.user;
-    console.log(`Staff admin created successfully with ID: ${user.id}`);
   } else {
-    console.log(`Staff account exists (ID: ${user.id}). Updating credentials and admin role metadata...`);
     const { data: updateData, error: updateError } = await adminClient.auth.admin.updateUserById(user.id, {
       password: ADMIN_PASSWORD,
       email_confirm: true,
@@ -151,7 +153,7 @@ async function main() {
   // 3. Optional client login test if anon key is available
   if (anonClient) {
     console.log('\nValidating secure server-side authentication with anon client...');
-    const { data: authData, error: authError } = await anonClient.auth.signInWithPassword({
+    const { error: authError } = await anonClient.auth.signInWithPassword({
       email: ADMIN_EMAIL,
       password: ADMIN_PASSWORD,
     });
@@ -162,11 +164,9 @@ async function main() {
     }
 
     console.log('✔ Staff admin authentication verified successfully!');
-    console.log(`- Authenticated User ID: ${authData.user.id}`);
-    console.log(`- Email: ${authData.user.email}`);
+  } else {
+    console.warn('Login verification skipped because no public anon key was supplied.');
   }
-
-  console.log('\nStaff account is fully provisioned and securely authenticated server-side.');
 }
 
 main().catch((err) => {

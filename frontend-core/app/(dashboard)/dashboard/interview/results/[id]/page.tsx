@@ -48,6 +48,8 @@ import type { LiveKitResultsPayload } from '@/types';
 import { normalizeInterviewResult } from '@/lib/interview-result-adapter';
 import { normalizeInterviewTranscript } from '@/lib/interview-history';
 import { InterviewAuditPlayer } from '@/components/interview/interview-audit-player';
+import ResultsPracticeCard from '@/components/constructed/ResultsPracticeCard';
+import { selectPracticeTopic } from '@/lib/constructed/practice-topic';
 
 export default function ResultsPage({ params }: { params: { id: string } }) {
   const { id } = params;
@@ -281,6 +283,12 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
           </div>
         </CardContent>
       </Card>
+
+      {session.status === 'completed' && feedback.summary.trim() && (
+        <ResultsPracticeCard topic={selectPracticeTopic(session.answers.map(answer => ({
+          speaker: 'student', text: answer.answerText,
+        })))} />
+      )}
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card className="rounded-2xl border border-stone-800 bg-stone-900 shadow-md shadow-black/40">
@@ -721,6 +729,10 @@ function LiveKitResultsView({
           </div>
         </CardContent>
       </Card>
+
+      {results.summary.trim() && (
+        <ResultsPracticeCard topic={selectPracticeTopic(results.transcript)} />
+      )}
 
       {/* Charts */}
       <div className="grid gap-4 md:grid-cols-2">

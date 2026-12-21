@@ -1,0 +1,85 @@
+.lesson {
+  color-scheme: dark;
+  box-sizing: border-box;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: clamp(1rem, 4vw, 3rem);
+  background: #1a1310;
+  color: #e7e5e4;
+  font: 1rem/1.65 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.lesson *, .lesson *::before, .lesson *::after { box-sizing: border-box; }
+.lesson h1 { font-size: clamp(2rem, 6vw, 3.2rem); line-height: 1.15; margin: .5rem 0 1rem; }
+.lesson h2 { font-size: 1.3rem; line-height: 1.35; }
+.lesson h3 { margin: 0; font-size: 1.05rem; }
+.lesson section, .lesson form { margin-top: 1.5rem; }
+.lesson p { margin: .65rem 0; }
+.lesson .eyebrow { color: #d6bcb6; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; }
+.lesson .muted { color: #bcb5b0; font-size: .9rem; }
+.quote { margin: 1.5rem 0; border-left: 3px solid #d93829; padding: .8rem 1.2rem; background: #28201e; }
+.quote blockquote { margin: .5rem 0; font-size: 1.15rem; }
+.lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.lesson .card { margin-top: 0; background: #28201e; padding: 1rem; border: 1px solid #514440; border-radius: .6rem; }
+.card ol { padding-left: 1.3rem; margin-bottom: 0; }
+.order { padding-block: .5rem; }
+.fields { min-width: 0; margin: 0; padding: 1rem; border: 1px solid #66544d; border-radius: .6rem; }
+.fields legend { padding: 0 .5rem; }
+.fields label { display: flex; flex-direction: column; gap: .4rem; margin-bottom: 1rem; min-width: 0; }
+.fields input, .fields select, .fields textarea { width: 100%; min-width: 0; border: 1px solid #8d7970; border-radius: .35rem; padding: .75rem; background: #211916; color: #e7e5e4; font: inherit; }
+.fields textarea { resize: vertical; }
+.fields .check { flex-direction: row; align-items: center; gap: .7rem; }
+.check input { width: 1.3rem; height: 1.3rem; accent-color: #d93829; }
+.fields button { min-height: 2.75rem; padding: .75rem 1.1rem; border: 1px solid #ed796d; border-radius: .35rem; background: #a6291e; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.fields button:hover:enabled { background: #bd3023; }
+.fields :disabled { opacity: 1; cursor: default; }
+.fields:disabled { border-style: dashed; }
+.fields:disabled button { background: #40312b; border-color: #8d7970; }
+.lesson :focus-visible { outline: 3px solid #f5b6a9; outline-offset: 4px; }
+.error { color: #ffc1b7; border-left: 3px solid #ed796d; padding: .5rem .8rem; }
+.feedback { border: 1px solid #8d7970; border-radius: .6rem; background: #28201e; padding: 1.2rem; }
+.replay { min-width: 0; border-top: 1px solid #8d7970; padding-top: 1.2rem; }
+.schedule { display: grid; gap: .4rem; min-width: 0; }
+.schedule select { width: 100%; min-width: 0; padding: .75rem .4rem; color: #e7e5e4; background: #211916; border: 1px solid #8d7970; border-radius: .35rem; font: inherit; font-size: .9rem; }
+.controls { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+.controls button { min-height: 2.75rem; padding: .65rem 1rem; background: #40312b; border: 1px solid #8d7970; border-radius: .35rem; color: #e7e5e4; font: inherit; cursor: pointer; }
+.controls button:disabled { opacity: .55; cursor: default; }
+.controls button:hover:enabled { background: #594138; }
+.replayStatus { margin-block: 1rem; padding: .75rem; background: #211916; border: 1px solid #66544d; border-radius: .35rem; }
+.lesson .activeLane { border-color: #f5b6a9; }
+.history { padding-left: 1.4rem; }
+.history li { padding: .5rem; }
+.history [aria-current="step"] { border-left: 2px solid #f5b6a9; }
+.history .failedEvent { background: #42241f; color: #ffc1b7; }
+.history strong { display: block; }
+.comparison { border-top: 1px solid #66544d; padding-top: 1rem; }
+.lesson h4 { font-size: 1rem; margin: 0 0 .5rem; }
+.resultsTable { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .85rem; }
+.resultsTable caption { text-align: left; margin-bottom: .75rem; }
+.resultsTable th, .resultsTable td { text-align: left; vertical-align: top; padding: .6rem .4rem; border-bottom: 1px solid #66544d; overflow-wrap: anywhere; }
+.resultsTable th:first-child { width: 27%; }
+.resultsTable th:last-child { width: 39%; }
+.resultsTable button { display: block; width: 100%; min-height: 2.75rem; margin-top: .6rem; padding: .4rem; border: 1px solid #8d7970; border-radius: .35rem; color: #e7e5e4; background: #40312b; font: inherit; white-space: normal; cursor: pointer; }
+.sql { margin-top: 1.5rem; }
+.sql summary { cursor: pointer; padding-block: .75rem; }
+.sql pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #211916; padding: .8rem; font-size: .85rem; }
+.answerText { white-space: pre-wrap; }
+.answerText dd { margin: .25rem 0 1rem; }
+.answerText dt { font-weight: 600; }
+.rubricItem { border-top: 1px solid #66544d; padding-block: 1rem; }
+.printSummary { display: none; }
+@media print {
+  :global(body):has(.printSummary) { background: white !important; color: black !important; }
+  :global(body):has(.printSummary) * { visibility: hidden !important; }
+  :global(body):has(.printSummary) .printSummary, :global(body):has(.printSummary) .printSummary * { visibility: visible !important; }
+  .printSummary { display: block; position: absolute; inset: 0; padding: 1cm; background: white; color: black; font: 11pt/1.5 system-ui, sans-serif; }
+  .noPrint { display: none !important; }
+  .printSummary section { break-inside: avoid; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lesson *, .lesson *::before, .lesson *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+@media (max-width: 540px) {
+  .lanes { grid-template-columns: minmax(0, 1fr); }
+  .fields button { width: 100%; }
+}

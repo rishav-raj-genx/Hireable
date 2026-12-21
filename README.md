@@ -1,7 +1,7 @@
 # Hireable (Autonomous Placement Readiness Copilot)
 
 [![E2E Verification](https://img.shields.io/badge/E2E%20Pipeline-SYSTEM%20READY-brightgreen.svg)](#exact-one-command-setup)
-[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-286%2F286%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
+[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-325%2F325%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
 [![Problem 2 Compliance](https://img.shields.io/badge/Problem%202-Placement%20Readiness-blue.svg)](#problem-statement--objectives)
 [![Architecture](https://img.shields.io/badge/Architecture-4%20Microservices-blueviolet.svg)](#system-architecture--service-topology)
 [![Cost Efficiency](https://img.shields.io/badge/Cost%20per%20Student-%E2%82%B97.37%20(Hosted)%20%7C%20%E2%82%B90.00%20(Local)-teal.svg)](#cost-sheet-for-350-students)
@@ -14,6 +14,7 @@
 > - [**docs/PRIVACY_POLICY.md**](docs/PRIVACY_POLICY.md): Data retention, Row-Level Security (RLS) access boundaries, SSRF prevention, and atomic cascading hard deletion in <120ms.  
 > - [**docs/SUPPORTING_DOCUMENTS_AND_TEST_REPORT.md**](docs/SUPPORTING_DOCUMENTS_AND_TEST_REPORT.md): Extended architectural design document, 7-component canonical mathematical scoring breakdown, 5 sample student reports, and offline execution logs.  
 > - [**docs/PRODUCTION_CAPACITY_AND_PRIVACY_REPORT.md**](docs/PRODUCTION_CAPACITY_AND_PRIVACY_REPORT.md): Extended production capacity benchmarks, AST sandbox boundary definitions, and compliance governance.  
+> - [**Explain It Twice — Offline Lab & Docs**](demo/Explain-It-Twice.html): Standalone offline concurrency & transaction lab (`demo/Explain-It-Twice.html`), [Judge Guide](docs/constructed/judges.md), [Walkthrough Gallery](docs/constructed/platform/README.md), [UI Capture Gallery](docs/constructed/media/README.md), and [Technical Evaluation](docs/constructed/evaluation.md).  
 > 
 > 🌐 **Live Production Deployment**: [https://placement-readiness-copilot.vercel.app](https://placement-readiness-copilot.vercel.app)
 
@@ -22,7 +23,8 @@
 ## Table of Contents
 1. [Problem Statement & Objectives](#problem-statement--objectives)
 2. [Verified Implemented Features vs Specification](#verified-implemented-features-vs-specification)
-3. [Design System & Onboarding Specifications](#design-system--onboarding-specifications)
+3. [Explain It Twice (Interactive Concurrency & Transaction Lab)](#explain-it-twice-interactive-concurrency--transaction-lab)
+4. [Design System & Onboarding Specifications](#design-system--onboarding-specifications)
 4. [System Architecture & Service Topology](#system-architecture--service-topology)
 5. [Tech Stack](#tech-stack)
 6. [Prerequisites](#prerequisites)
@@ -89,6 +91,51 @@ Every feature listed below has been verified by direct code inspection and autom
 | | Auto-Apply Automation | Background automated submission | 🔴 **Not Implemented** | **Intentionally omitted** to comply with job board Terms of Service and protect student accounts. |
 | **Module 6: MSOT Staff Board** | Institutional Job Posting & Audit | `/admin` portal & `msot_jobs` table | 🟢 **Verified** | Faculty/staff post campus-exclusive drives; pinned to top of eligible student feeds with applicant audits. |
 | **Module 7: Data Privacy** | Consent, Audit & Hard Delete | Explicit consent banner & Cascading Delete | 🟢 **Verified** | Students can view, export, and delete all records (`DELETE /api/profile/delete` completes in <120ms). |
+| **Module 8: Explain It Twice** | Post-Interview Concept Lab | `/explain-it-twice`, `<ResultsPracticeCard />`, `demo/Explain-It-Twice.html` | 🟢 **Verified** | Predict-before-reveal race-condition simulator (1 seat, 2 users), repair tester across all 6 orderings, library transfer task, and 4-point self-review rubric. Zero backend required; never alters placement scores. |
+
+---
+
+## Explain It Twice (Interactive Concurrency & Transaction Lab)
+
+**Two people book the last seat. The database says zero seats left. Why did both people get a confirmation?**
+
+Added from **Hireable-ED** (ConstructEd 2026) into the base **Hireable** platform without removing or altering any existing placement readiness feature, **Explain It Twice** turns shallow mock-interview answers (such as *"I used transactions"*) into an interactive, deterministic reasoning exercise.
+
+### How It Fits Into Hireable
+- **Standalone Route**: Open directly at `/explain-it-twice` (accessible to guests, students, and faculty directly from the sidebar or URL — no backend, login, microphone, or API key required).
+- **Post-Interview Integration**: Automatically appears via `<ResultsPracticeCard />` on completed interview reports (`/dashboard/interview/results/[id]`). A deterministic student-only topic selector (`frontend-core/lib/constructed/practice-topic.ts`) suggests a starting question when transcripts mention `simultaneous requests`, `transactions`, or `capacity`. Topic hints never grade competence and never modify interview or readiness scores.
+- **Offline Standalone Artifact**: Download or open [`demo/Explain-It-Twice.html`](demo/Explain-It-Twice.html) in any JavaScript-enabled browser. Built with pinned `esbuild` from the exact same React components and TypeScript engine (`pnpm demo:build` / `pnpm demo:preview` / `pnpm demo:smoke`).
+
+```mermaid
+flowchart LR
+    A["1. Predict"] -->|"Commit prediction + reasoning\n(or 'I'm unsure')"| B["2. Replay"]
+    B -->|"Step through stale-write trace\n(0 seats left, 2 confirmations)"| C["3. Repair"]
+    C -->|"Test fixes across\nall 6 enumerated orderings"| D["4. Transfer & Self-Review"]
+    D -->|"Explain last library copy\n+ 4-point rubric self-review"| E["Optional Printable Summary\n(omits free text & PII)"]
+```
+
+### Four-Step Learning Loop
+1. **Predict Before Feedback**: Candidates commit their prediction of the final seat count and who gets confirmation — plus a short explanation (or choose *"I’m unsure"*) — before any trace is revealed. The prediction locks in page memory.
+2. **Step-by-Step Replay (`SeatReplay.tsx`)**: Stepping through the original interleaved schedule shows how each request reads `1`, writes `0`, and confirms both users even though the final seat count never goes negative. Learners can step forward/back or switch to a sequential ordering.
+3. **Repair Experiments (`RepairExperiment.tsx`)**: Candidates compare candidate fixes — including *conditional update that ignores failure* (still double-confirms in the stale-write order) versus *confirm only after a successful conditional update and commit* — and enumerate **all six orderings** (4 of 6 original stale-write orderings over-confirm; 0 of 6 with the conditional-update-and-commit fix).
+4. **Independent Transfer & Self-Review (`LibraryTransfer.tsx`)**: Candidates explain the same invariant in a new context (the last copy of a library book) before seeing reference examples, then self-review both explanations using the same four-point rubric.
+
+### Implementation & Verification Scope
+- **Deterministic Engine**: `frontend-core/lib/constructed/engine.ts` (`types.ts`, `fixtures.ts`, `lesson.ts`, `practice-topic.ts`) models one resource and two distinct users. Enumeration counts (4/6) represent exact state-space interleavings, not real-world traffic probabilities.
+- **Privacy & Isolation**: Responses stay strictly in volatile page memory; refresh or reset clears everything. Free-text explanations are never automatically graded or persisted to Supabase. The optional printable summary omits free-text answers and identifying data.
+- **Evidence & Walkthrough**: See [`docs/constructed/judges.md`](docs/constructed/judges.md), [`docs/constructed/evaluation.md`](docs/constructed/evaluation.md), [`docs/constructed/model.md`](docs/constructed/model.md), [`docs/constructed/platform/README.md`](docs/constructed/platform/README.md), and [`docs/constructed/media/README.md`](docs/constructed/media/README.md).
+- **Commands**:
+  ```bash
+  pnpm --dir frontend-core demo:build    # Rebuild standalone offline HTML bundle
+  pnpm --dir frontend-core demo:preview  # Serve locally on http://127.0.0.1:4183/
+  pnpm --dir frontend-core demo:smoke    # Offline headless Chrome verification (zero network)
+  node scripts/check-readme-links.mjs    # Validate local markdown links
+  ```
+
+### Security & Provisioning Hardening (Ported from Hireable-ED)
+- `frontend-core/scripts/provision-staff-admin.mjs` and `frontend-core/scripts/provision-test-student.mjs` now require explicit email and password arguments or environment variables (no hardcoded default passwords), exiting immediately if omitted and skipping anon login checks when no anon key is provided.
+- `mock-interview/.env.example` and `frontend-core/worker/mock_interview_worker.py` use placeholder LiveKit URLs and project identifiers.
+- `automation-and-job-discovery/data/sample_student_input.json` uses a fictional identity (`Alex Rivera`).
 
 ---
 
@@ -519,18 +566,18 @@ The authoritative Supabase PostgreSQL schema enforces a strict two-role model vi
 
 ## Verified Test Report & QA Results
 
-Automated unit and integration suites verified directly across all modules (286 passing tests across 62 test files).
+Automated unit and integration suites verified directly across all modules (325 passing tests across 70 test files; frontend suite re-verified with 188/188 passing across 46 files after integrating Explain It Twice).
 
 ### Test Execution Summary
 
 | Test Suite / Module | Framework | Test Files | Total Tests | Passing | Failing | Success Rate |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 38 | 149 | 149 | 0 | **100%** |
+| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 46 | 188 | 188 | 0 | **100%** |
 | **Mock Interview Engine** | Pytest 8.4 (AsyncIO) | 14 | 60 | 60 | 0 | **100%** |
 | **Profile Review Service** | Pytest 9.1 (AsyncIO) | 4 | 28 | 28 | 0 | **100%** |
 | **Automation & Job Discovery** | Pytest 9.1 (AsyncIO) | 4 | 35 | 35 | 0 | **100%** |
 | **Worker Contract Suite** | Python `unittest` | 2 | 14 | 14 | 0 | **100%** |
-| **Total Automated Suite** | — | **62** | **286** | **286** | **0** | **100%** |
+| **Total Automated Suite** | — | **70** | **325** | **325** | **0** | **100%** |
 
 > End-to-end orchestration can also be exercised locally against running services via `./run-e2e.sh`.
 

@@ -1,0 +1,217 @@
+1
+00:00:00,550 --> 00:00:04,722
+Can you explain why your code works when
+two people try to book the last seat?
+
+2
+00:00:05,220 --> 00:00:08,275
+Hireable connects placement prep to that
+question.
+
+3
+00:00:08,275 --> 00:00:11,359
+We're using local demo screens and sample
+data.
+
+4
+00:00:12,000 --> 00:00:15,562
+Here’s a backend engineer’s résumé and
+LinkedIn profile.
+
+5
+00:00:16,000 --> 00:00:18,863
+A local model reviewed both. The résumé
+mentions
+
+6
+00:00:18,863 --> 00:00:21,398
+an order service, but how was it built?
+
+7
+00:00:21,640 --> 00:00:24,715
+Add the architecture and a code link. The
+suggested
+
+8
+00:00:24,715 --> 00:00:27,879
+headline names tools the candidate
+actually used.
+
+9
+00:00:28,180 --> 00:00:33,102
+Here, Hireable found setup instructions in
+our public GitHub repository.
+
+10
+00:00:33,350 --> 00:00:37,953
+The LeetCode score uses example counts
+across three difficulty levels.
+
+11
+00:00:38,350 --> 00:00:42,372
+Projects combine a live link, code
+quality, and documentation.
+
+12
+00:00:42,650 --> 00:00:46,960
+Improving just the docs moves this example
+from eighty-two to eighty-six.
+
+13
+00:00:47,000 --> 00:00:51,775
+A Python role matches our sample profile.
+I'll move it from saved to applied.
+
+14
+00:00:53,000 --> 00:00:54,985
+Now, let's practice for that role.
+
+15
+00:00:56,000 --> 00:00:58,443
+I can set the interview length,
+difficulty,
+
+16
+00:00:58,443 --> 00:01:00,865
+and topics, or add my own instructions.
+
+17
+00:01:03,000 --> 00:01:07,559
+I'll choose text mode and a local model,
+with a focus on concurrent bookings.
+
+18
+00:01:10,000 --> 00:01:14,715
+Here's a live excerpt. I build booking
+services with Python and Postgres.
+
+19
+00:01:16,000 --> 00:01:20,646
+How did I handle the tricky part? I'll
+give a short answer. I used transactions.
+
+20
+00:01:22,000 --> 00:01:24,904
+Watch the follow-up. It asks for the steps
+I took.
+
+21
+00:01:24,904 --> 00:01:26,971
+Just naming a tool leaves a gap.
+
+22
+00:01:29,000 --> 00:01:32,160
+There's also a coding round. For Two Sum,
+I'll paste
+
+23
+00:01:32,160 --> 00:01:35,166
+a solution that remembers each number's
+index.
+
+24
+00:01:36,000 --> 00:01:40,509
+Run it against the examples. All four
+pass. But can I explain my approach?
+
+25
+00:01:43,000 --> 00:01:45,127
+Here's an earlier completed interview.
+
+26
+00:01:45,127 --> 00:01:47,908
+Technical depth scored forty out of a
+hundred.
+
+27
+00:01:49,000 --> 00:01:52,042
+Our addition for Construct Ed is Explain
+It Twice.
+
+28
+00:01:52,042 --> 00:01:54,565
+It turns that follow-up into practice.
+
+29
+00:01:55,000 --> 00:01:58,136
+Two requests compete for one seat. Before
+I see the
+
+30
+00:01:58,136 --> 00:02:01,484
+trace, I'll predict zero left and one
+confirmation.
+
+31
+00:02:02,000 --> 00:02:04,546
+My reasoning is simple. Only one seat
+exists.
+
+32
+00:02:04,546 --> 00:02:07,469
+I'll commit that answer so I can check it
+later.
+
+33
+00:02:10,000 --> 00:02:14,991
+Now, step through the requests. Both read
+one seat before either changes the count.
+
+34
+00:02:17,000 --> 00:02:19,857
+Both write zero. Both get confirmed. I
+predicted
+
+35
+00:02:19,857 --> 00:02:23,102
+the count correctly, but missed the second
+promise.
+
+36
+00:02:24,220 --> 00:02:28,326
+Let's check availability and take the seat
+in one atomic update.
+
+37
+00:02:28,326 --> 00:02:31,556
+Confirm only after a successful change
+commits.
+
+38
+00:02:32,000 --> 00:02:35,642
+Across six possible orders, the original
+fails four times.
+
+39
+00:02:35,642 --> 00:02:38,304
+The fix protects all six in this model.
+
+40
+00:02:39,000 --> 00:02:41,628
+Now two readers want the last library
+copy.
+
+41
+00:02:41,628 --> 00:02:45,077
+Can I explain the risk without replaying
+the example?
+
+42
+00:02:46,000 --> 00:02:48,790
+I'll protect the loan with one conditional
+update
+
+43
+00:02:48,790 --> 00:02:51,901
+and tell the second reader the copy is
+unavailable.
+
+44
+00:02:53,000 --> 00:02:55,858
+Both explanations stay unscored. A teacher
+can
+
+45
+00:02:55,858 --> 00:02:58,804
+ask, what made that second promise
+possible?
