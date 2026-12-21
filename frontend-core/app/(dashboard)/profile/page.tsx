@@ -651,6 +651,9 @@ export default function ProfilePage() {
     <div className="mx-auto max-w-4xl space-y-8 pb-20">
       {/* Hidden file inputs for direct replacement in Manage Data */}
       <input
+        id="resume-file-input"
+        name="resumeFile"
+        aria-label="Upload resume PDF or DOCX"
         ref={resumeFileInputRef}
         type="file"
         accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -662,6 +665,9 @@ export default function ProfilePage() {
         }}
       />
       <input
+        id="linkedin-file-input"
+        name="linkedinFile"
+        aria-label="Upload LinkedIn PDF"
         ref={linkedinFileInputRef}
         type="file"
         accept=".pdf,application/pdf"
@@ -758,11 +764,13 @@ export default function ProfilePage() {
 
           <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-stone-300">
+              <label htmlFor="profile-display-name" className="mb-1.5 block text-xs font-semibold text-stone-300">
                 Display Name
               </label>
               <div className="relative">
                 <input
+                  id="profile-display-name"
+                  name="displayName"
                   type="text"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
@@ -773,10 +781,12 @@ export default function ProfilePage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-stone-300">
+              <label htmlFor="profile-target-role" className="mb-1.5 block text-xs font-semibold text-stone-300">
                 Target Role
               </label>
               <input
+                id="profile-target-role"
+                name="targetRole"
                 type="text"
                 value={targetRole}
                 onChange={(e) => setTargetRole(e.target.value)}
@@ -785,11 +795,13 @@ export default function ProfilePage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-stone-300">
+              <label htmlFor="profile-github" className="mb-1.5 block text-xs font-semibold text-stone-300">
                 GitHub Handle / Profile
               </label>
               <div className="relative">
                 <input
+                  id="profile-github"
+                  name="github"
                   type="text"
                   value={github}
                   onChange={(e) => setGithub(e.target.value)}
@@ -800,11 +812,13 @@ export default function ProfilePage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-stone-300">
+              <label htmlFor="profile-leetcode-url" className="mb-1.5 block text-xs font-semibold text-stone-300">
                 LeetCode / Coding Profile URL
               </label>
               <div className="relative">
                 <input
+                  id="profile-leetcode-url"
+                  name="leetcodeUrl"
                   type="text"
                   value={leetcodeUrl}
                   onChange={(e) => setLeetcodeUrl(e.target.value)}
@@ -1272,6 +1286,9 @@ export default function ProfilePage() {
             <div className="mt-4">
               {editingField === 'linkedinText' ? (
                 <textarea
+                  id="profile-field-editor-textarea"
+                  name="fieldValue"
+                  aria-label="LinkedIn bio and experience"
                   value={fieldValueDraft}
                   onChange={(e) => setFieldValueDraft(e.target.value)}
                   rows={5}
@@ -1280,6 +1297,9 @@ export default function ProfilePage() {
                 />
               ) : (
                 <input
+                  id="profile-field-editor-input"
+                  name="fieldValue"
+                  aria-label="Profile field value"
                   type="text"
                   value={fieldValueDraft}
                   onChange={(e) => setFieldValueDraft(e.target.value)}
@@ -1340,10 +1360,12 @@ export default function ProfilePage() {
 
             <div className="mt-4 space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-medium text-stone-300">
+                <label htmlFor="project-title" className="mb-1 block text-xs font-medium text-stone-300">
                   Project Title <span className="text-[#D93829]">*</span>
                 </label>
                 <input
+                  id="project-title"
+                  name="projectTitle"
                   type="text"
                   value={projectForm.title}
                   onChange={(e) => setProjectForm((prev) => ({ ...prev, title: e.target.value }))}
@@ -1353,10 +1375,12 @@ export default function ProfilePage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-stone-300">
+                <label htmlFor="project-repo-url" className="mb-1 block text-xs font-medium text-stone-300">
                   Repository URL
                 </label>
                 <input
+                  id="project-repo-url"
+                  name="projectRepoUrl"
                   type="url"
                   value={projectForm.repoUrl}
                   onChange={(e) => setProjectForm((prev) => ({ ...prev, repoUrl: e.target.value }))}
@@ -1366,10 +1390,12 @@ export default function ProfilePage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-stone-300">
+                <label htmlFor="project-live-url" className="mb-1 block text-xs font-medium text-stone-300">
                   Live Demo Link
                 </label>
                 <input
+                  id="project-live-url"
+                  name="projectLiveUrl"
                   type="url"
                   value={projectForm.liveUrl}
                   onChange={(e) => setProjectForm((prev) => ({ ...prev, liveUrl: e.target.value }))}
@@ -1379,10 +1405,12 @@ export default function ProfilePage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-stone-300">
+                <label htmlFor="project-description" className="mb-1 block text-xs font-medium text-stone-300">
                   Project Description <span className="text-[#D93829]">*</span>
                 </label>
                 <textarea
+                  id="project-description"
+                  name="projectDescription"
                   value={projectForm.description}
                   onChange={(e) => setProjectForm((prev) => ({ ...prev, description: e.target.value }))}
                   placeholder="Key features, architecture, tools used, and measurable impact..."
@@ -1432,10 +1460,12 @@ export default function ProfilePage() {
             </p>
 
             <div className="mt-4">
-              <label className="mb-1 block text-xs font-medium text-stone-400">
+              <label htmlFor="confirm-delete-input" className="mb-1 block text-xs font-medium text-stone-400">
                 To confirm, please type <span className="font-mono font-bold text-red-400">DELETE</span> below:
               </label>
               <input
+                id="confirm-delete-input"
+                name="confirmDelete"
                 type="text"
                 value={confirmDeleteText}
                 onChange={(e) => setConfirmDeleteText(e.target.value)}

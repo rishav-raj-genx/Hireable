@@ -270,9 +270,10 @@ class JobAggregator:
                 matches_boolean=True,
             )
 
-            is_intern = any(
-                k in job["title"].lower() or k in job.get("description", "").lower()
-                for k in ["intern", "internship", "co-op", "trainee", "graduate"]
+            is_intern = bool(
+                re.search(r"\b(intern|internship|co-op|trainee|graduate)\b", job["title"], re.IGNORECASE)
+            ) and not bool(
+                re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
             )
             emp_type = job.get("employment_type", "internship" if is_intern else "full_time")
 
@@ -333,9 +334,10 @@ class JobAggregator:
                 target_role=target_role,
                 matches_boolean=matches_query,
             )
-            is_intern = any(
-                k in job["title"].lower() or k in job.get("description", "").lower()
-                for k in ["intern", "internship", "co-op", "trainee", "graduate"]
+            is_intern = bool(
+                re.search(r"\b(intern|internship|co-op|trainee|graduate)\b", job["title"], re.IGNORECASE)
+            ) and not bool(
+                re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
             )
             emp_type = "internship" if is_intern else "full_time"
             matched_jobs.append({

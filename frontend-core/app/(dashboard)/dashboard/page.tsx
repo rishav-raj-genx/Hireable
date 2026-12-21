@@ -349,7 +349,7 @@ export default function DashboardHomePage() {
               </div>
               <div className="flex items-center gap-3">
                 <Link
-                  href="/dashboard/review-details"
+                  href={user ? '/dashboard/review-details' : '/auth?redirectTo=%2Fdashboard%2Freview-details'}
                   className="text-xs text-[#D93829] hover:underline font-medium"
                 >
                   View Granular Diagnostic &rarr;
@@ -422,7 +422,7 @@ export default function DashboardHomePage() {
           <div className="mb-4 flex items-end justify-between"><div><p className="text-xs font-semibold text-stone-400">Continue</p><h2 id="quick-links-heading" className="mt-1 text-xl font-bold text-stone-100">Quick links</h2></div></div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             {QUICK_LINKS.map(({ href, label, description, icon: Icon }) => (
-              <Link key={href} href={!user && href !== '/dashboard/jobs' ? '/auth' : href} className="group rounded-2xl border border-stone-800 bg-stone-900 p-5 transition hover:border-red-600/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
+              <Link key={href} href={!user && href !== '/dashboard/jobs' ? `/auth?redirectTo=${encodeURIComponent(href)}` : href} className="group rounded-2xl border border-stone-800 bg-stone-900 p-5 transition hover:border-red-600/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
                 <div className="flex items-center justify-between"><span className="grid h-10 w-10 place-items-center rounded-xl bg-stone-800 text-red-500"><Icon className="h-5 w-5" aria-hidden="true" /></span><ArrowRight className="h-4 w-4 text-stone-600 transition-transform group-hover:translate-x-1 group-hover:text-red-500" aria-hidden="true" /></div>
                 <h3 className="mt-4 font-semibold text-stone-200">{label}</h3><p className="mt-1 text-xs text-stone-500">{description}</p>
               </Link>

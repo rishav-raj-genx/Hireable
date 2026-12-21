@@ -100,7 +100,6 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   if (isProtectedGuestRoute) {
     const redirectUrl = new URL('/auth', request.url);
     redirectUrl.searchParams.set('redirectTo', pathname);
-    redirectUrl.searchParams.set('redirect', pathname);
     return NextResponse.redirect(redirectUrl);
   }
 

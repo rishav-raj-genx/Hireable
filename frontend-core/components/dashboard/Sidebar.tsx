@@ -55,7 +55,7 @@ export function DashboardNavigation({ collapsed = false, onNavigate }: Dashboard
     <nav aria-label="Dashboard navigation" className="flex flex-col gap-4">
       {DASHBOARD_NAV_ITEMS.map(({ label, href, icon: Icon }) => {
         const active = pathname === href || (href !== '/dashboard' && pathname.startsWith(`${href}/`));
-        const isGuestAllowed = href === '/dashboard' || href === '/explain-it-twice';
+        const isGuestAllowed = href === '/dashboard' || href === '/dashboard/jobs' || href === '/explain-it-twice';
         const targetHref = !user && !isGuestAllowed
           ? `/auth?redirectTo=${encodeURIComponent(href)}`
           : href;
@@ -127,7 +127,7 @@ export function DashboardSidebar({ collapsed, onToggle }: DashboardSidebarProps)
     .slice(0, 2)
     .toUpperCase() || 'G';
   const score = user ? readiness?.totalScore ?? 0 : 0;
-  const profileHref = '/dashboard/profile';
+  const profileHref = user ? '/dashboard/profile' : '/auth?redirectTo=%2Fdashboard%2Fprofile';
   const authActionHref = user ? '/dashboard/profile' : '/auth?mode=login';
 
   const handleSignOut = async () => {

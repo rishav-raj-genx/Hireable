@@ -30,15 +30,17 @@ const difficulties: Difficulty[] = ['easy', 'medium', 'hard', 'adaptive'];
 function Field({
   label,
   hint,
+  htmlFor,
   children,
 }: {
   label: string;
   hint?: string;
+  htmlFor?: string;
   children: React.ReactNode;
 }) {
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs font-medium text-stone-300">
+      <Label htmlFor={htmlFor} className="text-xs font-medium text-stone-300">
         {label}
         {hint && <span className="ml-2 font-normal text-stone-500">{hint}</span>}
       </Label>
@@ -354,8 +356,10 @@ function ConfigureInterviewContent() {
           </Field>
 
           {/* Target Company */}
-          <Field label="Target company" hint="Optional">
+          <Field label="Target company" hint="Optional" htmlFor="interview-target-company">
             <Input
+              id="interview-target-company"
+              name="targetCompany"
               value={targetCompany}
               onChange={(event) => setTargetCompany(event.target.value)}
               placeholder="e.g. Stripe, Google, Startup"
@@ -364,8 +368,10 @@ function ConfigureInterviewContent() {
           </Field>
 
           {/* Experience Level */}
-          <Field label="Experience level">
+          <Field label="Experience level" htmlFor="interview-experience-level">
             <select
+              id="interview-experience-level"
+              name="experienceLevel"
               className="h-10 w-full rounded-lg border border-stone-800 bg-stone-900 px-3 text-sm text-stone-200 focus:border-[#D93829] focus:outline-none focus:ring-1 focus:ring-[#D93829]"
               value={experienceLevel}
               onChange={(event) => setExperienceLevel(event.target.value as ExperienceLevel)}
@@ -378,8 +384,10 @@ function ConfigureInterviewContent() {
           </Field>
 
           {/* Company Type */}
-          <Field label="Company type">
+          <Field label="Company type" htmlFor="interview-company-type">
             <select
+              id="interview-company-type"
+              name="companyType"
               className="h-10 w-full rounded-lg border border-stone-800 bg-stone-900 px-3 text-sm text-stone-200 focus:border-[#D93829] focus:outline-none focus:ring-1 focus:ring-[#D93829]"
               value={companyType}
               onChange={(event) => setCompanyType(event.target.value as CompanyType)}
@@ -394,9 +402,11 @@ function ConfigureInterviewContent() {
 
         {/* Focus Topics */}
         <div className="mt-6">
-          <Label className="text-xs font-medium text-stone-300">Focus topics</Label>
+          <Label htmlFor="interview-focus-topic" className="text-xs font-medium text-stone-300">Focus topics</Label>
           <div className="mt-2 flex gap-2">
             <Input
+              id="interview-focus-topic"
+              name="focusTopic"
               value={topicInput}
               onChange={(event) => setTopicInput(event.target.value)}
               onKeyDown={(event) => {

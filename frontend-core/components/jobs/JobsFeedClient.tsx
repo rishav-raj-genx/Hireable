@@ -76,9 +76,44 @@ function matchBadgeClass(score: number): string {
   return 'border-stone-800 bg-stone-900 text-stone-400';
 }
 
+function isAdminOnlyUrl(rawUrl: string): boolean {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    return pathname === '/admin' || pathname.startsWith('/admin/') || pathname.startsWith('/admin-');
+  } catch {
+    return rawUrl.startsWith('/admin');
+  }
+}
+
+function resolveDisplayEmploymentType(job: DiscoveredJob): DiscoveredJob['employment_type'] {
+  if (
+    job.employment_type === 'internship'
+    && /\b(senior|staff|principal|lead|manager|director)\b/i.test(job.title)
+    && !/\b(intern|internship|co-op|trainee)\b/i.test(job.title)
+  ) {
+    return 'full_time';
+  }
+  return job.employment_type;
+}
+
+function resolveDisplayMatchReason(job: DiscoveredJob, displayEmploymentType: DiscoveredJob['employment_type']): string {
+  const reason = job.match_reason?.trim();
+  if (!reason) {
+    return 'Recommended from your target role, skills, and candidate profile.';
+  }
+  if (displayEmploymentType === 'full_time' && job.employment_type === 'internship') {
+    return reason.replace(/\s*•?\s*Student-friendly role \(intern\)\.?/gi, '').trim()
+      || 'Matched from your target role and technical skills.';
+  }
+  return reason;
+}
+
 function JobCard({ job }: JobCardProps) {
   const matchScore = clampScore(job.relevance_score);
   const matchedSkills = new Set(job.matched_skills.map(normalizeSkill));
+  const displayEmploymentType = resolveDisplayEmploymentType(job);
+  const displayMatchReason = resolveDisplayMatchReason(job, displayEmploymentType);
+  const hasAdminOnlyUrl = isAdminOnlyUrl(job.url);
   const location = job.is_remote
     ? job.location ? `Remote · ${job.location}` : 'Remote'
     : job.location || 'Location not specified';
@@ -109,7 +144,7 @@ function JobCard({ job }: JobCardProps) {
             </span>
           )}
           <span className="rounded-full border border-stone-800 bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-stone-400">
-            {EMPLOYMENT_LABELS[job.employment_type]}
+            {EMPLOYMENT_LABELS[displayEmploymentType]}
           </span>
           <span className={`rounded-full border px-2.5 py-1 text-[11px] font-mono font-medium ${matchBadgeClass(matchScore)}`}>
             {matchScore}% match
@@ -155,19 +190,28 @@ function JobCard({ job }: JobCardProps) {
         <div className="flex items-start gap-2">
           <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D93829]" aria-hidden="true" />
           <p className="line-clamp-2 text-xs leading-relaxed text-stone-400">
-            {job.match_reason || 'Recommended from your target role, skills, and candidate profile.'}
+            {displayMatchReason}
           </p>
         </div>
         <div className="mt-4 flex flex-col sm:flex-row gap-2">
-          <TrackedApplyLink
-            jobId={job.id}
-            company={job.company}
-            jobTitle={job.title}
-            url={job.url}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#D93829] px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#C22F21] active:bg-[#AB281B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93829]"
-          >
-            Apply now <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </TrackedApplyLink>
+          {hasAdminOnlyUrl ? (
+            <span
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-900/40 bg-amber-950/20 px-3.5 py-2.5 text-xs font-semibold text-amber-300"
+              title="External application link has not been published yet"
+            >
+              Contact placement office
+            </span>
+          ) : (
+            <TrackedApplyLink
+              jobId={job.id}
+              company={job.company}
+              jobTitle={job.title}
+              url={job.url}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#D93829] px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#C22F21] active:bg-[#AB281B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93829]"
+            >
+              Apply now <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </TrackedApplyLink>
+          )}
           <Link
             href={`/dashboard/interview?role=${encodeURIComponent(job.title)}&company=${encodeURIComponent(job.company)}&skills=${encodeURIComponent(job.required_skills.join(','))}&jobId=${encodeURIComponent(job.id)}`}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-700 bg-stone-800/90 px-3.5 py-2.5 text-xs font-semibold text-stone-200 transition-colors hover:bg-stone-700 hover:text-white"
