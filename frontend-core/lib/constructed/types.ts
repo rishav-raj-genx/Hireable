@@ -15,7 +15,7 @@ export type ReservationPolicy =
 
 export interface Scenario {
   readonly id: string;
-  readonly resource: 'seat' | 'library-copy';
+  readonly resource: 'seat' | 'library-copy' | 'limited-unit';
   readonly capacity: number;
   readonly requests: RequestPair;
 }

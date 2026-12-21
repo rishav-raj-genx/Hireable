@@ -14,6 +14,7 @@ import RepairExperiment from './RepairExperiment';
 interface SeatReplayProps {
   readonly predictedRemaining: number | null;
   readonly predictedRecipients: readonly string[] | null;
+  readonly onRepairFocusChange?: (active: boolean) => void;
   readonly question?: ExplainQuestion;
 }
 
@@ -36,6 +37,7 @@ export default function SeatReplay({
   predictedRemaining,
   predictedRecipients,
   question = DEFAULT_QUESTION,
+  onRepairFocusChange,
 }: SeatReplayProps): React.JSX.Element {
   const id = useId();
   const [scheduleIndex, setScheduleIndex] = useState<number>(1);
@@ -71,14 +73,14 @@ export default function SeatReplay({
       <p className={styles.eyebrow}>02 / Investigate · Original response stays frozen</p>
       <h2 id={`${id}-title`}>Replay the requests</h2>
       <label className={styles.schedule} htmlFor={`${id}-schedule`}>Execution order
-        <select id={`${id}-schedule`} value={scheduleIndex} onChange={event => {
+        <select onFocus={() => onRepairFocusChange?.(false)} id={`${id}-schedule`} value={scheduleIndex} onChange={event => {
           setScheduleIndex(Number(event.target.value));
           move(0);
         }}>
           {schedules.map((order, index) => <option key={orderLabel(order)} value={index}>{orderLabel(order)}</option>)}
         </select>
       </label>
-      <div className={styles.controls} aria-label="Replay controls">
+      <div className={styles.controls} aria-label="Replay controls" onFocus={() => onRepairFocusChange?.(false)}>
         <button type="button" disabled={cursor === 0} onClick={() => move(cursor - 1)}>Back</button>
         <button type="button" disabled={complete} onClick={() => move(cursor + 1)}>Next</button>
         <button type="button" onClick={() => move(0)}>Restart replay</button>
@@ -139,6 +141,7 @@ export default function SeatReplay({
         </>}
       </section>
       <RepairExperiment
+        onRepairFocus={() => onRepairFocusChange?.(true)}
         question={question}
         scheduleIndex={scheduleIndex}
         onSelectSchedule={index => {

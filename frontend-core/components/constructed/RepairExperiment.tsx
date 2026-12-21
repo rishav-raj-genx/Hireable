@@ -14,6 +14,7 @@ import styles from './ExplainItTwice.module.css';
 interface RepairExperimentProps {
   readonly scheduleIndex: number;
   readonly onSelectSchedule: (index: number) => void;
+  readonly onRepairFocus?: () => void;
   readonly question?: ExplainQuestion;
 }
 
@@ -41,6 +42,7 @@ export default function RepairExperiment({
   scheduleIndex,
   onSelectSchedule,
   question = DEFAULT_QUESTION,
+  onRepairFocus,
 }: RepairExperimentProps): React.JSX.Element {
   const id = useId();
   const [choice, setChoice] = useState<RepairChoice | null>(null);
@@ -79,10 +81,10 @@ export default function RepairExperiment({
     requestAnimationFrame(() => traceRef.current?.focus());
   }
 
-  return <section className={styles.replay} aria-labelledby={`${id}-title`}>
+  return <section onFocus={onRepairFocus} className={styles.replay} aria-labelledby={`${id}-title`}>
     <p className={styles.eyebrow}>03 / Repair</p>
     <h2 id={`${id}-title`}>Which fix protects the promise?</h2>
-    <p>A confirmation must mean a {question.resourceSingular} was reserved. Choose a rule, then challenge it using the same execution order.</p>
+    <p>A confirmation must mean the request secured one available unit. Choose a rule, then challenge it using the same execution order.</p>
     <form onSubmit={testChoice}>
       <fieldset className={styles.fields}>
         <legend>Proposed fix</legend>

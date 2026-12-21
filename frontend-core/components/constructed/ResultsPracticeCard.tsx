@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { PracticeTopic } from '../../lib/constructed/practice-topic';
+import { QUESTION_BANK } from '../../lib/constructed/question-bank';
 import ExplainItTwice from './ExplainItTwice';
 
 interface ResultsPracticeCardProps {
@@ -9,9 +10,9 @@ interface ResultsPracticeCardProps {
 }
 
 const startingQuestions: Record<PracticeTopic, string> = {
-  'simultaneous-requests': 'What happens when two requests read the last available seat before either writes?',
-  transactions: 'Does putting each booking inside a transaction guarantee only one confirmation?',
-  capacity: 'How can the final count be zero while two people receive confirmation for one seat?',
+  'simultaneous-requests': 'What happens when two requests read the last available unit before either writes?',
+  transactions: 'Does putting each request inside a transaction guarantee only one confirmation?',
+  capacity: 'How can the final count be zero while two people receive confirmation for one unit?',
 };
 
 export default function ResultsPracticeCard({ topic }: ResultsPracticeCardProps) {
@@ -20,7 +21,7 @@ export default function ResultsPracticeCard({ topic }: ResultsPracticeCardProps)
   return (
     <section aria-label="Explain it twice practice" className="rounded-2xl border border-stone-800 bg-stone-900 p-5 text-stone-200 shadow-md shadow-black/40">
       <div className="inline-flex items-center rounded-full border border-orange-500/30 bg-orange-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-orange-400">
-        Interactive Practice · 50 Scenarios
+        Interactive Practice · {QUESTION_BANK.length} Scenarios
       </div>
       <h2 className="mt-2.5 text-sm font-semibold text-stone-100">Explain it twice</h2>
       <p className="mt-2 text-xs text-stone-400">
@@ -37,7 +38,7 @@ export default function ResultsPracticeCard({ topic }: ResultsPracticeCardProps)
         </summary>
         {opened && (
           <div className="mt-3">
-            <ExplainItTwice showBankControls topicHint={topic} />
+            <ExplainItTwice randomizeOnMount showBankControls topicHint={topic} />
           </div>
         )}
       </details>

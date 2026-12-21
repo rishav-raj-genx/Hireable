@@ -1,6 +1,6 @@
 {
-  "artifactSha256": "3f8dcd06eb000f6e8b0a641a1f4e3031c010bc00c77c780fa85aa0c566c7b9c3",
-  "browser": "Chrome/159.0.8154.59",
+  "artifactSha256": "925c517e3b70ddc5961f0f70782be3d7f9fc928051801e884841fca429fe824d",
+  "browser": "Chrome/159.0.8154.113",
   "offline": true,
   "fictionalWalkthrough": true,
   "learnerOutcomesMeasured": false,
@@ -37,28 +37,28 @@
   "captures": [
     {
       "name": "01-predict-before-feedback.png",
-      "width": 824,
-      "height": 610.578125
+      "width": 854,
+      "height": 525
     },
     {
       "name": "02-zero-seats-two-confirmations.png",
-      "width": 783.625,
-      "height": 776.234375
+      "width": 854,
+      "height": 692.71875
     },
     {
       "name": "03-narrow-replay-360px.png",
       "width": 360,
-      "height": 1285.03125
+      "height": 996.328125
     },
     {
       "name": "04-repair-all-six-orders.png",
-      "width": 783.625,
-      "height": 1035.140625
+      "width": 854,
+      "height": 1080.375
     },
     {
       "name": "05-library-transfer-self-review.png",
-      "width": 824,
-      "height": 1626.96875
+      "width": 854,
+      "height": 1362.25
     }
   ]
 }

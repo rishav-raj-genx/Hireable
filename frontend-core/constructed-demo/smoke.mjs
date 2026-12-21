@@ -115,6 +115,13 @@ try {
     throw new Error(`Keyboard focus did not reach: ${expression}`);
   };
   await command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  const initial = await evaluate('document.querySelector("article h1").textContent');
+  await tabUntil('document.activeElement?.textContent.trim() === "Shuffle question"');
+  await press('Enter', 'Enter', 13);
+  await until(`document.querySelector("article h1").textContent !== ${JSON.stringify(initial)}`);
+  await tabUntil('document.activeElement?.textContent.trim() === "Last-seat walkthrough"');
+  await press('Enter', 'Enter', 13);
+  await until('document.querySelector("article h1").textContent === "One seat. Two requests."');
   await tabUntil('document.activeElement?.matches("input[type=number]")');
   await press('Tab', 'Tab', 9);
   assert(await evaluate('document.activeElement?.matches("select")'));

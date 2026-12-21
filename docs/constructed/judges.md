@@ -6,6 +6,8 @@ A learner can predict the final count correctly while missing an extra promise. 
 
 **Open the [actual standalone HTML](../../demo/Explain-It-Twice.html)**: download the file and open it with JavaScript enabled. No server, login, microphone, key or network is required. The following is a **fictional demonstration walkthrough, not learner evidence**. Suggested navigation budget: under two minutes; thoughtful independent writing can take longer.
 
+Choose **Last-seat walkthrough** at the top to open the seat and library example from the video. The updated lesson otherwise starts with a random scenario from the 50-question bank.
+
 | Target elapsed time | Action and expected evidence |
 | --- | --- |
 | 0–20 seconds | Predict `0`, choose **Only A**, and write “FICTIONAL WALKTHROUGH: one seat should mean only one confirmation.” Press **Commit first response**. This deliberately mistaken answer is frozen before feedback. |
@@ -20,7 +22,7 @@ The atomic condition checks current inventory and decrements only if positive; c
 **Evidence:** [six-row engine comparison and pilot protocol](evaluation.md), [real UI capture gallery](media/README.md), and [capture assertions](media/capture-proof.json). All screenshot answers are fictional; no learner outcomes have been measured. Reproduce with installed frozen-lockfile dependencies:
 
 ```sh
-pnpm demo:capture
+pnpm --dir frontend-core demo:capture
 pnpm --dir frontend-core test tests/constructed-evaluation.test.ts tests/constructed-engine.test.ts
 node scripts/check-readme-links.mjs
 ```

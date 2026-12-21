@@ -177,7 +177,7 @@ export default function LibraryTransfer({
             </div>)}
           </section>)}
         </div>
-        {bothReviewed && <section aria-label={isDefaultSeat ? 'Completed review totals' : 'Completed review totals'}>
+        {bothReviewed && <section aria-label="Completed review totals">
           <h3>Completed self-review · attempt {record.number}</h3>
           <p>{isDefaultSeat ? 'Seat explanation' : 'First explanation'}: {reviewTotal(record.seatReview)} / 4. {isDefaultSeat ? 'Library explanation' : 'Transfer explanation'}: {reviewTotal(record.libraryReview)} / 4.</p>
           <p>{missed ? `Follow-up: ${followUps[missed.id]}` : 'Follow-up: test a different order and explain why the same rule still protects the promise.'}</p>

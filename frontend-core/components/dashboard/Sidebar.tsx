@@ -186,7 +186,7 @@ export function DashboardSidebar({ collapsed, onToggle }: DashboardSidebarProps)
       )}
 
       {/* Main Navigation - Vertically Centered */}
-      <div className="flex-1 flex flex-col justify-center overflow-y-auto px-3 py-4">
+      <div className="flex-1 flex flex-col justify-[safe_center] overflow-y-auto px-3 py-4">
         <DashboardNavigation collapsed={collapsed} />
       </div>
 

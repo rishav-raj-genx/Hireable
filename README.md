@@ -1,7 +1,7 @@
 # Hireable (Autonomous Placement Readiness Copilot)
 
 [![E2E Verification](https://img.shields.io/badge/E2E%20Pipeline-SYSTEM%20READY-brightgreen.svg)](#exact-one-command-setup)
-[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-329%2F329%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
+[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-333%2F333%20Passing-brightgreen.svg)](#verified-test-report--qa-results)
 [![Problem 2 Compliance](https://img.shields.io/badge/Problem%202-Placement%20Readiness-blue.svg)](#problem-statement--objectives)
 [![Architecture](https://img.shields.io/badge/Architecture-4%20Microservices-blueviolet.svg)](#system-architecture--service-topology)
 [![Cost Efficiency](https://img.shields.io/badge/Cost%20per%20Student-%E2%82%B97.37%20(Hosted)%20%7C%20%E2%82%B90.00%20(Local)-teal.svg)](#cost-sheet-for-350-students)
@@ -91,7 +91,7 @@ Every feature listed below has been verified by direct code inspection and autom
 | | Auto-Apply Automation | Background automated submission | 🔴 **Not Implemented** | **Intentionally omitted** to comply with job board Terms of Service and protect student accounts. |
 | **Module 6: MSOT Staff Board** | Institutional Job Posting & Audit | `/admin` portal & `msot_jobs` table | 🟢 **Verified** | Faculty/staff post campus-exclusive drives; pinned to top of eligible student feeds with applicant audits. |
 | **Module 7: Data Privacy** | Consent, Audit & Hard Delete | Explicit consent banner & Cascading Delete | 🟢 **Verified** | Students can view, export, and delete all records (`DELETE /api/profile/delete` completes in <120ms). |
-| **Module 8: Explain It Twice** | Post-Interview Concept Lab | `/explain-it-twice`, `<ResultsPracticeCard />`, `demo/Explain-It-Twice.html` | 🟢 **Verified** | Predict-before-reveal race-condition simulator (1 seat, 2 users), repair tester across all 6 orderings, library transfer task, and 4-point self-review rubric. Zero backend required; never alters placement scores. |
+| **Module 8: Explain It Twice** | Post-Interview Concept Lab | `/explain-it-twice`, `<ResultsPracticeCard />`, `demo/Explain-It-Twice.html` | 🟢 **Verified** | 50 randomized scenarios, six orderings per scenario, a follow-up exercise and a four-point self-review. The downloaded lesson works offline. |
 
 ---
 
@@ -102,9 +102,11 @@ Every feature listed below has been verified by direct code inspection and autom
 Added from **Hireable-ED** (ConstructEd 2026) into the base **Hireable** platform without removing or altering any existing placement readiness feature, **Explain It Twice** turns shallow mock-interview answers (such as *"I used transactions"*) into an interactive, deterministic reasoning exercise.
 
 ### How It Fits Into Hireable
-- **Standalone Route**: Open directly at `/explain-it-twice` inside the full Hireable dashboard shell (sidebar navigation, rolling `SegmentedLoader`, and Warm Lava & Embers UI — accessible to guests, students, and faculty with zero backend, login, microphone, or API key required). Automatically selects a randomized scenario from the **50-question bank** (`frontend-core/lib/constructed/question-bank.ts`) across 8 engineering categories, with category filtering and instant shuffling.
-- **Post-Interview Integration**: Automatically appears via `<ResultsPracticeCard />` on completed interview reports (`/dashboard/interview/results/[id]`). A deterministic student-only topic selector (`frontend-core/lib/constructed/practice-topic.ts`) suggests a starting question when transcripts mention `simultaneous requests`, `transactions`, or `capacity`. Topic hints never grade competence and never modify interview or readiness scores.
-- **Offline Standalone Artifact**: Download or open [`demo/Explain-It-Twice.html`](demo/Explain-It-Twice.html) in any JavaScript-enabled browser. Built with pinned `esbuild` from the exact same React components and TypeScript engine (`pnpm demo:build` / `pnpm demo:preview` / `pnpm demo:smoke`).
+Open **Explain It Twice** from the dashboard at `/explain-it-twice`, expand the practice card on a completed interview report, or download [the offline lesson](demo/Explain-It-Twice.html). Each new lesson draws from [50 scenarios in eight categories](frontend-core/lib/constructed/question-bank.ts). Each scenario pairs a prediction with a follow-up exercise.
+
+- **Practise another example.** Pick a category or choose **Shuffle question**. Switching questions clears the current answers. **Reset lesson** lets you retry the same one.
+- **Follow the recording.** Choose **Last-seat walkthrough** for the seat and library example below.
+- **Continue from feedback.** A [topic hint](frontend-core/lib/constructed/practice-topic.ts) from the student's own answers can narrow the first draw. Closing and reopening the card preserves the draft. The lesson never changes the report or placement score.
 
 ```mermaid
 flowchart LR
@@ -122,7 +124,7 @@ flowchart LR
 
 ### Implementation & Verification Scope
 - **Deterministic Engine**: `frontend-core/lib/constructed/engine.ts` (`types.ts`, `fixtures.ts`, `lesson.ts`, `practice-topic.ts`) models one resource and two distinct users. Enumeration counts (4/6) represent exact state-space interleavings, not real-world traffic probabilities.
-- **Privacy & Isolation**: Responses stay strictly in volatile page memory; refresh or reset clears everything. Free-text explanations are never automatically graded or persisted to Supabase. The optional printable summary omits free-text answers and identifying data.
+- **Privacy.** Answers stay in page memory and clear on refresh. The dashboard lesson and offline file keep only the last question ID in tab storage when available to avoid repeating it on reload. The printable summary omits free text and identifying data.
 - **Evidence & Walkthrough**: See [`docs/constructed/judges.md`](docs/constructed/judges.md), [`docs/constructed/evaluation.md`](docs/constructed/evaluation.md), [`docs/constructed/model.md`](docs/constructed/model.md), [`docs/constructed/platform/README.md`](docs/constructed/platform/README.md), and [`docs/constructed/media/README.md`](docs/constructed/media/README.md).
 - **Commands**:
   ```bash
@@ -566,18 +568,18 @@ The authoritative Supabase PostgreSQL schema enforces a strict two-role model vi
 
 ## Verified Test Report & QA Results
 
-Automated unit and integration suites verified directly across all modules (329 passing tests across 71 test files; frontend suite re-verified with 192/192 passing across 47 files after integrating the 50-question Explain It Twice bank and dashboard shell).
+The Explain It Twice update passed all 196 frontend tests across 47 files. The [question bank tests](frontend-core/tests/constructed-question-bank.test.ts) exercise every ordering for every scenario. The [Chrome capture record](docs/constructed/media/capture-proof.json) covers the offline walkthrough. The other suites below retain their earlier results.
 
 ### Test Execution Summary
 
 | Test Suite / Module | Framework | Test Files | Total Tests | Passing | Failing | Success Rate |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 47 | 192 | 192 | 0 | **100%** |
+| **Frontend Core & Client UI** | Vitest 5.0 (JSDOM) | 47 | 196 | 196 | 0 | **100%** |
 | **Mock Interview Engine** | Pytest 8.4 (AsyncIO) | 14 | 60 | 60 | 0 | **100%** |
 | **Profile Review Service** | Pytest 9.1 (AsyncIO) | 4 | 28 | 28 | 0 | **100%** |
 | **Automation & Job Discovery** | Pytest 9.1 (AsyncIO) | 4 | 35 | 35 | 0 | **100%** |
 | **Worker Contract Suite** | Python `unittest` | 2 | 14 | 14 | 0 | **100%** |
-| **Total Automated Suite** | — | **71** | **329** | **329** | **0** | **100%** |
+| **Total Automated Suite** | — | **71** | **333** | **333** | **0** | **100%** |
 
 > End-to-end orchestration can also be exercised locally against running services via `./run-e2e.sh`.
 

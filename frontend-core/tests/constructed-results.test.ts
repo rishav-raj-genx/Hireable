@@ -50,7 +50,7 @@ async function openLesson(): Promise<HTMLDetailsElement> {
   const details = card.querySelector('details');
   if (!details) throw new Error('Missing expandable lesson');
   details.open = true; fireEvent(details, new Event('toggle'));
-  await waitFor(() => expect(screen.getByLabelText('Final seat count')).toBeVisible());
+  await waitFor(() => expect(screen.getByRole('spinbutton', { hidden: true })).toBeVisible());
   return details;
 }
 async function reopenWithoutChangingReport(report: object): Promise<void> {
@@ -58,7 +58,7 @@ async function reopenWithoutChangingReport(report: object): Promise<void> {
   const details = await openLesson();
   fireEvent.change(screen.getByLabelText('Why do you expect that outcome?'), { target: { value: 'Local practice draft' } });
   details.open = false; fireEvent(details, new Event('toggle'));
-  expect(screen.getByLabelText('Final seat count')).not.toBeVisible();
+  expect(screen.getByRole('spinbutton', { hidden: true })).not.toBeVisible();
   details.open = true; fireEvent(details, new Event('toggle'));
   expect(screen.getByLabelText('Why do you expect that outcome?')).toHaveValue('Local practice draft');
   expect(JSON.stringify(report)).toBe(before);
@@ -75,7 +75,7 @@ describe('results lesson integration', () => {
     if (!report) throw new Error('Missing demo fixture');
     render(React.createElement(ResultsPage, { params: { id: report.id } }));
     expect(screen.getByText('Saved demo feedback.')).toBeVisible();
-    expect(screen.getByText(/Does putting each booking inside a transaction/)).toBeVisible();
+    expect(screen.getByText(/Does putting each request inside a transaction/)).toBeVisible();
     await reopenWithoutChangingReport(report);
     expect(screen.getByText('Saved demo feedback.')).toBeVisible();
   });

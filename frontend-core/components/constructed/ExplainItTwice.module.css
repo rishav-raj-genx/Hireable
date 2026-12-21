@@ -96,6 +96,8 @@
   font-size: 0.7rem;
   font-weight: 600;
 }
+.bankActions, .bankSelect { min-width: 0; max-width: 100%; }
+.lesson :focus { scroll-margin-top: 5rem; }
 .bankActions {
   display: flex;
   flex-wrap: wrap;
@@ -148,7 +150,7 @@
   border: 1px solid #292524;
   background: #0c0a09;
   font-size: 0.75rem;
-  color: #78716c;
+  color: #a8a29e;
 }
 .stepItemActive {
   border-color: rgba(217, 56, 41, 0.55);
@@ -235,6 +237,7 @@
   border: 1px solid #382d2a;
   border-radius: 0.85rem;
 }
+.lesson ol:not(.stepper) { list-style: decimal; }
 .card ol { padding-left: 1.25rem; margin: 0.4rem 0 0; color: #d6d3d1; font-size: 0.9rem; }
 .order { padding-block: 0.45rem; }
 
@@ -489,6 +492,7 @@
 .printSummary { display: none; }
 
 @media (max-width: 680px) {
+  .bankActions, .bankActions > * { width: 100%; justify-content: center; }
   .lanes { grid-template-columns: minmax(0, 1fr); }
   .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .resultsTable, .resultsTable tbody, .resultsTable tr, .resultsTable th, .resultsTable td { display: block; width: 100%; }
@@ -503,6 +507,7 @@
   .lesson { background: #fff; color: #000; border: 0; box-shadow: none; padding: 0; }
   .noPrint { display: none; }
   .printSummary { display: block; }
+  .printSummary * { color: #000 !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   .lesson * { transition: none; animation: none; }

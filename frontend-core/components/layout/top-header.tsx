@@ -8,6 +8,7 @@ import { useInterviewStore } from '@/stores/interview-store';
 import { useProfileStore } from '@/stores/profile-store';
 
 const PAGE_TITLES: Record<string, string> = {
+  '/explain-it-twice': 'Explain It Twice',
   '/dashboard/interviews': 'Interview history',
   '/dashboard/interview': 'Interview studio',
   '/dashboard/jobs': 'Job matches',
@@ -39,7 +40,7 @@ export function TopHeader() {
   const formattedCredits = credits === 1 ? '1 interview left' : `${credits} interviews left`;
 
   return (
-    <header className="sticky top-0 z-20 hidden h-14 items-center justify-between border-b border-stone-800 bg-stone-950/95 px-6 backdrop-blur-sm md:flex">
+    <header className="sticky top-0 z-20 hidden h-14 items-center justify-between border-b border-stone-800 bg-stone-950/95 px-6 backdrop-blur-sm lg:flex">
       {pageTitle && <p className="text-sm font-semibold text-stone-200">{pageTitle}</p>}
       <div className="ml-auto flex items-center gap-2">
         <span className="rounded-md border border-stone-700 bg-stone-800 px-2.5 py-1 text-xs font-medium text-stone-200">

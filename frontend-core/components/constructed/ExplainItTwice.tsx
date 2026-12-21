@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import React, { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { replaySchedule } from '../../lib/constructed/engine';
 import {
   DEFAULT_QUESTION,
@@ -50,72 +50,64 @@ const LOADER_SEGMENTS = Array.from({ length: 5 }, (_, i) => {
   };
 });
 
+const LAST_QUESTION = 'hireable.explain-it-twice.last-question';
+let lastInMemory: string | undefined;
+
+function previousQuestion(rememberInTab: boolean): string | undefined {
+  if (!rememberInTab) return lastInMemory;
+  try {
+    return window.sessionStorage.getItem(LAST_QUESTION) ?? lastInMemory;
+  } catch {
+    // Some browsers deny storage for downloaded HTML.
+    return lastInMemory;
+  }
+}
+
 interface ExplainItTwiceProps {
   readonly randomizeOnMount?: boolean;
   readonly showBankControls?: boolean;
+  readonly rememberInTab?: boolean;
   readonly topicHint?: string | null;
 }
 
 export default function ExplainItTwice({
   randomizeOnMount = false,
   showBankControls = false,
+  rememberInTab = false,
   topicHint = null,
 }: ExplainItTwiceProps): React.JSX.Element {
-  const [question, setQuestion] = useState<ExplainQuestion>(DEFAULT_QUESTION);
+  const [question, setQuestion] = useState<ExplainQuestion | null>(randomizeOnMount ? null : DEFAULT_QUESTION);
   const [selectedCategory, setSelectedCategory] = useState<QuestionCategory | 'all'>('all');
-  const [isReady, setIsReady] = useState<boolean>(!randomizeOnMount);
-  const [isShuffling, setIsShuffling] = useState<boolean>(false);
-  const [session, setSession] = useState<number>(1);
-  const shuffleTimerRef = useRef<number | null>(null);
+  const [session, setSession] = useState(0);
+  const initialTopic = useRef(topicHint);
 
   useEffect(() => {
-    if (!randomizeOnMount) return;
-    setQuestion(pickRandomQuestion({ topicHint }));
-    setIsReady(true);
-  }, [randomizeOnMount, topicHint]);
-
-  useEffect(() => {
-    return () => {
-      if (shuffleTimerRef.current !== null) {
-        window.clearTimeout(shuffleTimerRef.current);
-      }
-    };
-  }, []);
-
-  const loadRandomQuestion = useCallback(
-    (categoryOverride?: QuestionCategory | 'all') => {
-      const nextCategory = categoryOverride ?? selectedCategory;
-      setIsShuffling(true);
-      if (shuffleTimerRef.current !== null) {
-        window.clearTimeout(shuffleTimerRef.current);
-      }
-      shuffleTimerRef.current = window.setTimeout(() => {
-        setQuestion((current) => pickRandomQuestion({ excludeId: current.id, category: nextCategory }));
-        setSession((previous) => previous + 1);
-        setIsShuffling(false);
-        shuffleTimerRef.current = null;
-      }, 280);
-    },
-    [selectedCategory]
-  );
-
-  const handleCategoryChange = useCallback(
-    (nextCategory: QuestionCategory | 'all') => {
-      setSelectedCategory(nextCategory);
-      loadRandomQuestion(nextCategory);
-    },
-    [loadRandomQuestion]
-  );
-
-  const handleReset = useCallback(() => {
-    if (randomizeOnMount) {
-      loadRandomQuestion();
+    if (!question) {
+      setQuestion(pickRandomQuestion({ topicHint: initialTopic.current, excludeId: previousQuestion(rememberInTab) }));
       return;
     }
-    setSession((previous) => previous + 1);
-  }, [loadRandomQuestion, randomizeOnMount]);
+    if (!showBankControls) return;
+    lastInMemory = question.id;
+    if (rememberInTab) {
+      try {
+        window.sessionStorage.setItem(LAST_QUESTION, question.id);
+      } catch {
+        // Keep the in-memory exclusion when browser storage is unavailable.
+      }
+    }
+  }, [question, rememberInTab, showBankControls]);
 
-  if (!isReady || isShuffling) {
+  function startQuestion(next: ExplainQuestion, category: QuestionCategory | 'all'): void {
+    setSelectedCategory(category);
+    setQuestion(next);
+    setSession(previous => previous + 1);
+  }
+
+  function shuffle(category: QuestionCategory | 'all' = selectedCategory): void {
+    startQuestion(pickRandomQuestion({ excludeId: question?.id, category }), category);
+  }
+
+  if (!question) {
     return (
       <article className={styles.lesson} aria-busy="true" aria-live="polite">
         <div className={styles.loaderCard}>
@@ -142,9 +134,11 @@ export default function ExplainItTwice({
       question={question}
       selectedCategory={selectedCategory}
       showBankControls={showBankControls}
-      onCategoryChange={handleCategoryChange}
-      onShuffle={() => loadRandomQuestion()}
-      onReset={handleReset}
+      onCategoryChange={shuffle}
+      onShuffle={() => shuffle()}
+      onWalkthrough={() => startQuestion(DEFAULT_QUESTION, 'all')}
+      onReset={() => startQuestion(question, selectedCategory)}
+      focusOnStart={session > 0}
     />
   );
 }
@@ -155,6 +149,8 @@ interface LessonSessionProps {
   readonly showBankControls: boolean;
   readonly onCategoryChange: (category: QuestionCategory | 'all') => void;
   readonly onShuffle: () => void;
+  readonly onWalkthrough: () => void;
+  readonly focusOnStart: boolean;
   readonly onReset: () => void;
 }
 
@@ -164,15 +160,22 @@ function LessonSession({
   showBankControls,
   onCategoryChange,
   onShuffle,
+  onWalkthrough,
+  focusOnStart,
   onReset,
 }: LessonSessionProps): React.JSX.Element {
   const id = useId();
   const [draft, setDraft] = useState<Response>(initialResponse);
   const [committed, setCommitted] = useState<Response | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [repairActive, setRepairActive] = useState(false);
   const [transferStarted, setTransferStarted] = useState<boolean>(false);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const feedbackRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusOnStart) titleRef.current?.focus();
+  }, [focusOnStart]);
   const attempt = createAttemptForQuestion(question);
 
   function update<K extends keyof Response>(key: K, value: Response[K]): void {
@@ -216,7 +219,7 @@ function LessonSession({
   return (
     <article className={styles.lesson} aria-labelledby={`${id}-title`}>
       {showBankControls && (
-        <div className={styles.bankToolbar} aria-label="Question bank controls">
+        <div className={styles.bankToolbar} role="group" aria-label="Question bank controls">
           <div className={styles.bankMeta}>
             <span className={styles.bankCounter}>Q{question.number} / {QUESTION_BANK.length}</span>
             <span>{question.category}</span>
@@ -236,7 +239,11 @@ function LessonSession({
             <button type="button" className={styles.shuffleBtn} onClick={onShuffle}>
               Shuffle question
             </button>
+            <button type="button" className={styles.shuffleBtn} onClick={onWalkthrough}>
+              Last-seat walkthrough
+            </button>
           </div>
+          <small className={styles.muted}>For the video example, choose Last-seat walkthrough. Switching questions clears your answers.</small>
         </div>
       )}
 
@@ -244,16 +251,16 @@ function LessonSession({
         <li className={`${styles.stepItem} ${committed ? styles.stepItemDone : styles.stepItemActive}`}>
           <span className={styles.stepNum}>01</span> Predict
         </li>
-        <li className={`${styles.stepItem} ${committed ? styles.stepItemActive : ''}`}>
+        <li className={`${styles.stepItem} ${repairActive ? styles.stepItemDone : committed ? styles.stepItemActive : ''}`}>
           <span className={styles.stepNum}>02</span> Replay
         </li>
-        <li className={styles.stepItem}><span className={styles.stepNum}>03</span> Repair</li>
+        <li className={`${styles.stepItem} ${repairActive ? styles.stepItemActive : ''}`}><span className={styles.stepNum}>03</span> Repair</li>
         <li className={styles.stepItem}><span className={styles.stepNum}>04</span> Transfer</li>
       </ol>
 
       <header>
         <p className={styles.eyebrow}>Explain it twice · 01 / Predict</p>
-        <h1 id={`${id}-title`}>{question.title}</h1>
+        <h1 ref={titleRef} tabIndex={-1} id={`${id}-title`}>{question.title}</h1>
         <p>{question.prompt}</p>
       </header>
 
@@ -265,6 +272,7 @@ function LessonSession({
       <section aria-labelledby={`${id}-rules`}>
         <h2 id={`${id}-rules`}>The rule each user follows</h2>
         <p>{question.ruleSummary}</p>
+        {question !== DEFAULT_QUESTION && <p className={styles.muted}>A and B represent the two requests. A confirmation means the request gets approval to proceed.</p>}
         <div className={styles.lanes}>
           {attempt.scenario.requests.map(request => (
             <section className={styles.card} key={request.actorId} aria-label={`User ${request.actorId}`}>
@@ -355,6 +363,7 @@ function LessonSession({
       )}
       {committed && result && (
         <SeatReplay
+          onRepairFocusChange={setRepairActive}
           question={question}
           predictedRemaining={committed.unsure ? null : Number(committed.remaining)}
           predictedRecipients={committed.unsure ? null : committed.recipients === 'both' ? ['A', 'B'] : committed.recipients === 'neither' ? [] : [committed.recipients]}

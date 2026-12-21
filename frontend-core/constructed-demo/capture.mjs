@@ -141,8 +141,10 @@ try {
     captures.push({ name, width: clip.width, height: clip.height });
   };
   await command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await click('Last-seat walkthrough');
+  await until('document.querySelector("article h1").textContent === "One seat. Two requests."');
   await fill('input[type=number]', '0');
-  await select('select', 'A');
+  await select('select[name="recipients"]', 'A');
   await fill('textarea', 'FICTIONAL WALKTHROUGH ANSWER — not learner data: I expect only A to confirm because there is one seat.');
   await capture('01-predict-before-feedback.png', 'form');
   await click('Commit first response');

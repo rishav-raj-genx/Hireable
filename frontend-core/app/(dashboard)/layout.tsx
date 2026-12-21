@@ -110,12 +110,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <DashboardSidebar collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} />
 
         <div className={cn('relative z-10 min-h-screen transition-[padding] duration-300 lg:pl-72', collapsed && 'lg:pl-[92px]')}>
-          <div className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-stone-800 bg-stone-950 px-4 md:hidden">
+          <div className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-stone-800 bg-stone-950 px-4 lg:hidden">
             <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
               <SheetTrigger asChild>
               <button type="button" aria-label="Open dashboard navigation" className="grid h-10 w-10 place-items-center rounded-xl border border-stone-800 bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"><Menu className="h-5 w-5" /></button>
               </SheetTrigger>
-              <SheetContent side="left" className="w-[19rem] border-stone-800 bg-stone-950 p-0">
+              <SheetContent side="left" className="w-[19rem] overflow-y-auto border-stone-800 bg-stone-950 p-0">
                 <SheetHeader className="border-b border-stone-800 p-5 text-left"><SheetTitle className="flex items-center gap-2.5 text-stone-100"><HireableLogo size={28} withGlow />Hireable</SheetTitle></SheetHeader>
                 <div className="p-4"><DashboardNavigation onNavigate={() => setMobileOpen(false)} /></div>
               </SheetContent>
@@ -159,7 +159,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </main>
         </div>
 
-        {!user && allowGuest && (
+        {!user && allowGuest && pathname !== '/explain-it-twice' && (
           <div className="fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-800 bg-stone-950 px-6 py-4 shadow-md shadow-black/40">
             <div>
               <h4 className="font-semibold text-stone-100">You are in preview mode</h4>

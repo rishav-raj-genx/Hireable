@@ -1,6 +1,6 @@
 import React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { generateSchedules, replaySchedule } from '../lib/constructed/engine';
 import {
   DEFAULT_QUESTION,
@@ -11,7 +11,11 @@ import {
 } from '../lib/constructed/question-bank';
 import ExplainItTwice from '../components/constructed/ExplainItTwice';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+});
 
 describe('Explain It Twice 50-question bank', () => {
   it('contains exactly 50 unique, well-formed scenarios across all categories', () => {
@@ -53,6 +57,12 @@ describe('Explain It Twice 50-question bank', () => {
 
       expect(staleFailures).toBe(4);
       expect(fixedFailures).toBe(0);
+      expect(question.repairChoices[2].label).toMatch(/commit/i);
+      for (const order of schedules) {
+        const fixed = replaySchedule(attempt.scenario, order, order.length, 'conditional-confirm-success');
+        expect(fixed.state.remaining).toBe(0);
+        expect(fixed.state.confirmations).toHaveLength(1);
+      }
     }
   });
 
@@ -72,5 +82,57 @@ describe('Explain It Twice 50-question bank', () => {
     expect(screen.getByLabelText('Filter scenario category')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Shuffle question' })).toBeVisible();
     expect(screen.getByText(/Q\d+ \/ 50/)).toBeVisible();
+  });
+
+  it('aligns SQL predicates and repair options with the scenario column', () => {
+    for (const question of QUESTION_BANK) {
+      const column = question.sqlSnippet.split(' ')[3];
+      expect(question.sqlSnippet).toContain(`SET ${column} = ${column} - 1 WHERE id = $1 AND ${column} > 0 RETURNING id`);
+      for (const text of [question.interviewQuote, ...question.repairChoices.map(option => option.label)]) {
+        for (const match of Array.from(text.matchAll(/\b(\w+)\s*(?:[><]=?|=)\s*[01]\b/g))) {
+          expect(match[1], question.id).toBe(column);
+        }
+      }
+    }
+  });
+
+  it('excludes the previous tab question and stores only the public ID', () => {
+    const props = { randomizeOnMount: true, showBankControls: true, rememberInTab: true };
+    const first = render(React.createElement(ExplainItTwice, props));
+    const title = screen.getByRole('heading', { level: 1 }).textContent;
+    const question = QUESTION_BANK.find(item => item.title === title);
+    expect(question).toBeDefined();
+    fireEvent.change(screen.getByLabelText('Why do you expect that outcome?'), { target: { value: 'Private draft' } });
+    expect(Object.values(sessionStorage)).toEqual([question?.id]);
+    first.unmount();
+    render(React.createElement(ExplainItTwice, props));
+    expect(screen.getByRole('heading', { level: 1 }).textContent).not.toBe(title);
+    expect(screen.getByLabelText('Why do you expect that outcome?')).toHaveValue('');
+  });
+
+  it('keeps the offline lesson usable with blocked storage', () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
+    render(React.createElement(ExplainItTwice, { randomizeOnMount: true, showBankControls: true, rememberInTab: true }));
+    const title = screen.getByRole('heading', { level: 1 }).textContent;
+    fireEvent.click(screen.getByRole('button', { name: 'Shuffle question' }));
+    expect(screen.getByRole('heading', { level: 1 }).textContent).not.toBe(title);
+  });
+
+  it('clears drafts on category changes and returns to the recorded walkthrough', () => {
+    render(React.createElement(ExplainItTwice, { showBankControls: true }));
+    for (const category of QUESTION_CATEGORIES) {
+      fireEvent.change(screen.getByLabelText('Filter scenario category'), { target: { value: category } });
+      const title = screen.getByRole('heading', { level: 1 }).textContent;
+      fireEvent.change(screen.getByLabelText('Why do you expect that outcome?'), { target: { value: 'Private draft' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Shuffle question' }));
+      const next = screen.getByRole('heading', { level: 1 });
+      expect(next.textContent).not.toBe(title);
+      expect(QUESTION_BANK.find(item => item.title === next.textContent)?.category).toBe(category);
+      expect(screen.getByLabelText('Why do you expect that outcome?')).toHaveValue('');
+      expect(screen.queryByText(/Confirmation: A and B/)).toBeNull();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Last-seat walkthrough' }));
+    expect(screen.getByLabelText('Filter scenario category')).toHaveValue('all');
+    expect(screen.getByLabelText('Final seat count')).toBeVisible();
   });
 });
