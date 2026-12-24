@@ -212,6 +212,7 @@ export function SignUpWizard({ onToggleLogin = () => {}, onToggleStaff = () => {
     setIsSubmitting(true);
     try {
       if (!isSupabaseConfigured) {
+        await clearPendingSignup();
         toast.success('Local preview mode: Account initialized.');
         router.replace('/dashboard?tour=1');
         return;
@@ -226,6 +227,9 @@ export function SignUpWizard({ onToggleLogin = () => {}, onToggleStaff = () => {
             display_name: fullName.trim(),
             role: 'student',
           },
+          emailRedirectTo: typeof window === 'undefined'
+            ? undefined
+            : `${window.location.origin}/auth/callback`,
         },
       });
 
@@ -266,6 +270,7 @@ export function SignUpWizard({ onToggleLogin = () => {}, onToggleStaff = () => {
 
               if (!uploadError) {
                 uploadedResumePath = path;
+                break;
               }
             } catch {
               // Try next bucket
@@ -288,6 +293,7 @@ export function SignUpWizard({ onToggleLogin = () => {}, onToggleStaff = () => {
 
               if (!uploadError) {
                 uploadedLinkedinPath = path;
+                break;
               }
             } catch {
               // Try next bucket
