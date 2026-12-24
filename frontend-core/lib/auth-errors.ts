@@ -1,4 +1,10 @@
-export type AuthOperation = 'sign_in' | 'sign_up' | 'session_restore' | 'sign_out';
+export type AuthOperation =
+  | 'sign_in'
+  | 'sign_up'
+  | 'session_restore'
+  | 'sign_out'
+  | 'password_reset'
+  | 'password_update';
 
 interface AuthErrorDetails {
   message?: unknown;
@@ -11,6 +17,8 @@ const FALLBACK_MESSAGES: Record<AuthOperation, string> = {
   sign_up: 'Account creation failed. Please try again.',
   session_restore: 'Your session could not be restored. Please sign in again.',
   sign_out: 'Sign out failed. Please try again.',
+  password_reset: 'Unable to send a password reset link right now. Please try again.',
+  password_update: 'Unable to update your password. Request a new reset link and try again.',
 };
 
 function getErrorDetails(error: unknown): AuthErrorDetails {
