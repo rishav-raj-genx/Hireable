@@ -28,7 +28,7 @@ import { BreakdownMeter } from '@/components/readiness/breakdown-meter';
 import { READINESS_CATEGORY_LABELS, readinessTier } from '@/lib/dashboard-readiness';
 import { useAuthStore } from '@/stores/auth-store';
 import { useProfileStore } from '@/stores/profile-store';
-import { supabase } from '@/lib/supabase-client';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase-client';
 import { validatePdf, validateResumeFile, normalizeUsername, sanitizeUsername } from '@/lib/onboarding';
 import type { ProjectItem } from '@/types';
 
@@ -90,6 +90,11 @@ export default function ProfilePage() {
   const linkedinFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setHasSession(false);
+      return;
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session?.user) {
         setHasSession(true);
