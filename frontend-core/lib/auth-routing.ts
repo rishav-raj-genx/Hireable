@@ -1,6 +1,6 @@
 import type { UserRole } from '@/types';
 
-const STUDENT_PATHS = ['/dashboard', '/dashboard/profile', '/interview', '/interviews', '/applications', '/jobs', '/tracker', '/profile', '/resources'];
+const STUDENT_PATHS = ['/dashboard', '/dashboard/profile', '/interview', '/interviews', '/applications', '/jobs', '/tracker', '/profile', '/resources', '/action-plan'];
 const ADMIN_PATHS = ['/admin', '/admin-dashboard', '/admin-jobs', '/admin-interviews'];
 const GUEST_PREVIEW_PATHS = ['/dashboard', '/dashboard/jobs', '/dashboard/profile', '/profile', '/explain-it-twice'];
 

@@ -77,6 +77,32 @@ describe('safe auth routing', () => {
     expect(isAdminPathname('/administrator')).toBe(false);
   });
 
+  it('guards /action-plan like /dashboard/action-plan', () => {
+    for (const pathname of ['/action-plan', '/dashboard/action-plan']) {
+      expect(resolveAccessRedirect({ pathname, authenticated: false })).toBe(
+        `/auth?redirectTo=${encodeURIComponent(pathname)}`
+      );
+      expect(resolveAccessRedirect({
+        pathname,
+        authenticated: true,
+        role: 'admin',
+        onboardingCompleted: true,
+      })).toBe('/admin-dashboard');
+      expect(resolveAccessRedirect({
+        pathname,
+        authenticated: true,
+        role: 'student',
+        onboardingCompleted: false,
+      })).toBe('/auth?mode=signup&resume=1');
+      expect(resolveAccessRedirect({
+        pathname,
+        authenticated: true,
+        role: 'student',
+        onboardingCompleted: true,
+      })).toBeNull();
+    }
+  });
+
   it('does not retain the deleted review route in protected routing', () => {
     expect(resolveAccessRedirect({ pathname: '/review', authenticated: false })).toBeNull();
   });

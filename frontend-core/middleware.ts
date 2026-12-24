@@ -94,6 +94,8 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
       pathname.startsWith('/dashboard/tracker/') ||
       pathname === '/dashboard/action-plan' ||
       pathname.startsWith('/dashboard/action-plan/') ||
+      pathname === '/action-plan' ||
+      pathname.startsWith('/action-plan/') ||
       pathname === '/dashboard/interviews' ||
       pathname.startsWith('/dashboard/interviews/'));
 
