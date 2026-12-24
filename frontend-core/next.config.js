@@ -5,6 +5,7 @@ const nextConfig = {
       process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL || '',
   },
   images: { unoptimized: true },
+  skipMiddlewareUrlNormalize: true,
   experimental: {
     cpus: 1,
   },

@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { isAdminPathname, isGuestPreviewPathname, resolveAccessRedirect } from '@/lib/auth-routing';
+import { buildRequestOrigin } from '@/lib/request-origin';
 import { createMiddlewareSessionClient } from '@/lib/supabase-session-server';
 
 interface ProfileAccess {
@@ -18,7 +19,7 @@ function redirectWithCookies(
   request: NextRequest,
   sourceResponse: NextResponse
 ): NextResponse {
-  const response = NextResponse.redirect(new URL(destination, request.url));
+  const response = NextResponse.redirect(new URL(destination, buildRequestOrigin(request)));
   for (const cookie of sourceResponse.cookies.getAll()) {
     response.cookies.set(cookie.name, cookie.value, cookie);
   }
@@ -100,7 +101,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
       pathname.startsWith('/dashboard/interviews/'));
 
   if (isProtectedGuestRoute) {
-    const redirectUrl = new URL('/auth', request.url);
+    const redirectUrl = new URL('/auth', buildRequestOrigin(request));
     redirectUrl.searchParams.set('redirectTo', pathname);
     return NextResponse.redirect(redirectUrl);
   }
