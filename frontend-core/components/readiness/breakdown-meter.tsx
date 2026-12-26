@@ -7,6 +7,15 @@ interface BreakdownMeterProps {
 }
 
 export function BreakdownMeter({ label, value, maxPoints = 20 }: BreakdownMeterProps) {
+  if (value?.present === false) {
+    return (
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <span className="font-medium text-stone-300">{label}</span>
+        <span className="text-stone-400">Not provided</span>
+      </div>
+    );
+  }
+
   const effectiveMaxPoints = typeof value?.weight === 'number' && Number.isFinite(value.weight) && value.weight > 0
     ? Math.round(value.weight * 100)
     : maxPoints;
