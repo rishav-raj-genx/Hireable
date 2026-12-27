@@ -1,5 +1,8 @@
 import type { JobPosting } from '@/types';
 
+const OFFICIAL_SOURCES = new Set(['msot', 'msot admin', 'hireable admin']);
+
 export function isOfficialJob(job: JobPosting): boolean {
-  return job.source === 'Hireable Admin' || job.source === 'MSOT Admin';
+  if (job.isMsotPost === true) return true;
+  return OFFICIAL_SOURCES.has((job.source ?? '').trim().toLowerCase());
 }
