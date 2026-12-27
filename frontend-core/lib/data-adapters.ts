@@ -144,6 +144,7 @@ export function normalizeDiscoveredJobs(value: unknown): JobPosting[] {
         : clampScore(item.relevance_score),
       matchReason: matchReason || undefined,
       isRemote: typeof item.is_remote === 'boolean' ? item.is_remote : undefined,
+      isMsotPost: item.is_msot_post === true,
       postedAt: readString(item.posted_at) || undefined,
     }];
   });
