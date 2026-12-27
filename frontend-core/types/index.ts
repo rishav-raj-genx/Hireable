@@ -199,6 +199,7 @@ export interface JobPosting {
   matchScore?: number;
   matchReason?: string;
   isRemote?: boolean;
+  isMsotPost?: boolean;
   postedAt?: string;
 }
 
