@@ -23,9 +23,9 @@ Every design choice prioritizes minimal data retention, cryptographic access bou
 | :--- | :--- | :--- | :--- |
 | **Student Profiles & Resumes** | Supabase PostgreSQL (`profiles` table) | Encrypted at rest (AES-256); Row-Level Security (RLS) enabled | Restricted to authenticated student `auth.uid()` |
 | **Interview Transcripts & Scores** | Supabase PostgreSQL (`interview_sessions` table) | Encrypted at rest (AES-256); RLS enabled | Candidate and authorized MSOT faculty auditors |
-| **Voice Audio Recordings** | Supabase Storage (`interview-recordings` bucket) | Private S3-compliant object store; public read disabled | Accessible only via time-bounded, signed URLs (TTL 15 min) |
-| **Tracked Job Applications** | Supabase PostgreSQL (`applications` table) | Encrypted at rest (AES-256); RLS enabled | Strictly private to the candidate |
-| **Institutional Campus Drives** | Supabase PostgreSQL (`msot_jobs` table) | Encrypted at rest (AES-256); Admin RLS | Viewable by eligible students; editable by faculty |
+| **Voice Audio Recordings** | Supabase Storage (`interview_recordings` bucket) | Private S3-compliant object store; public read disabled | Accessible only via time-bounded, signed URLs (TTL 15 min) |
+| **Tracked Job Applications** | Supabase PostgreSQL (`application_tracker` table) | Encrypted at rest (AES-256); RLS enabled | Strictly private to the candidate |
+| **Institutional Campus Drives** | Supabase PostgreSQL (`discovered_jobs` table, `is_msot_post`) | Encrypted at rest (AES-256); Admin RLS | Viewable by eligible students; editable by faculty |
 | **Local Offline State** | Local SQLite (`local_sqlite.db`) | Local workstation disk storage | Stored purely on candidate's local machine ($0.00 mode) |
 | **Active Session Credentials** | Volatile React/Zustand Memory | Ephemeral process RAM | **Zero** persistent storage in browser `localStorage` |
 

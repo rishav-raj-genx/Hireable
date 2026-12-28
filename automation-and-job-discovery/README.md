@@ -36,8 +36,9 @@ This system provides an end-to-end background automation engine that verifies li
   | **Projects (live, documented, well-coded)** | **25%** | Live Link Check (10%) + GitHub Review (10%) + README (5%) |
   | **Mock interview performance** | **20%** | Member 3 (AI Mock Viva) |
   | **GitHub profile and activity** | **10%** | Member 2 (Profile README & commits) |
-  | **LinkedIn profile** | **10%** | Member 2 (Headline & Experience) |
-  | **Co-curricular achievements** | **10%** | Member 2 (Hackathons & Clubs) |
+  | **Coding practice** | **10%** | `coding_practice` input |
+  | **LinkedIn profile** | **5%** | Member 2 (Headline & Experience) |
+  | **Co-curricular achievements** | **5%** | Member 2 (Hackathons & Clubs) |
   | **Total** | **100%** | |
 - **Readiness Tiers**:
   - `0 – 49`: **Not ready**
@@ -79,7 +80,7 @@ uv run python run.py demo
   ```
 - **Start REST API / Webhook server:**
   ```bash
-  uv run python run.py serve --port 8000
+  uv run python run.py serve --port 8003
   ```
 
 ### 4. Run Test Suite
@@ -104,7 +105,9 @@ service-role key to browser code.
 
 ## 🤖 Background Automation & GitHub Actions
 
-Two automated GitHub Actions are included in `.github/workflows/`:
+GitHub only runs workflows from the repository root. The active one is [`.github/workflows/automation-worker.yml`](../.github/workflows/automation-worker.yml), which runs job discovery every 6 hours or on demand.
+
+Two more workflow files are in `automation-and-job-discovery/.github/workflows/`. GitHub ignores them there:
 1. **`daily_job_discovery.yml`**: Scheduled daily cron (`0 6 * * *` at 6 AM UTC) that pulls fresh internship and entry-level listings, filters them, and syncs them to Supabase.
 2. **`live_link_checker.yml`**: On-demand or scheduled headless Playwright runner to verify student project URLs and upload mobile screenshots as artifacts.
 
@@ -112,7 +115,7 @@ Two automated GitHub Actions are included in `.github/workflows/`:
 
 ## 📐 Database Schema for Member 1
 
-Member 1 can execute `src/db/schema.sql` in the Supabase SQL Editor:
+Apply the migrations in [`frontend-core/supabase/migrations/`](../frontend-core/supabase/migrations/) in filename order. They create the tables that this service uses:
 - `project_live_checks`: stores link verification results, console errors, load time, and screenshot URLs.
 - `discovered_jobs`: stores aggregated ATS/RSS jobs with boolean match flags and relevance scores.
 - `readiness_scores`: stores calculated readiness scores (0–100), tiers, and top 5 action items.

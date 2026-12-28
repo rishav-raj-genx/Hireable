@@ -8,10 +8,10 @@
 
 > 📑 **Official Submission Documentation & Evaluation Artifacts**:  
 > - [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md): System flow, 4-microservice topology, AST sandbox isolation, and legal job-sourcing compliance (Greenhouse, Lever, RSS; zero illegal scraping).  
-> - [**docs/TEST_REPORT.md**](docs/TEST_REPORT.md): Full verified test audit (207 unit/integration tests + 14 worker contract tests passing, 100% pass rate), resume ATS accuracy, scoring consistency ($\pm 0.0$ spread), mobile link checks, and Ollama offline mode.  
+> - [**docs/TEST_REPORT.md**](docs/TEST_REPORT.md): Test audit of October 2026 (207 unit/integration tests + 14 worker contract tests passing; the current total is 333, see [Verified Test Report](#verified-test-report--qa-results)), resume ATS accuracy, scoring consistency ($\pm 0.0$ spread), mobile link checks, and Ollama offline mode.  
 > - [**docs/LOAD_TEST_REPORT.md**](docs/LOAD_TEST_REPORT.md): Concurrency benchmarks (50 in-process sessions, zero race conditions), 100–150 concurrent cohort capacity plan for 350 students, and breaking point mitigations.  
 > - [**docs/COST_SHEET.md**](docs/COST_SHEET.md): Comprehensive itemized costing for 350 MSOT students (Free Local: ₹0.00, Hosted Text: ₹1.66, Hosted Voice: ₹7.37 vs ₹500 budget limit).  
-> - [**docs/PRIVACY_POLICY.md**](docs/PRIVACY_POLICY.md): Data retention, Row-Level Security (RLS) access boundaries, SSRF prevention, and atomic cascading hard deletion in <120ms.  
+> - [**docs/PRIVACY_POLICY.md**](docs/PRIVACY_POLICY.md): Data retention, Row-Level Security (RLS) access boundaries, SSRF prevention, and atomic cascading hard deletion.  
 > - [**docs/SUPPORTING_DOCUMENTS_AND_TEST_REPORT.md**](docs/SUPPORTING_DOCUMENTS_AND_TEST_REPORT.md): Extended architectural design document, 7-component canonical mathematical scoring breakdown, 5 sample student reports, and offline execution logs.  
 > - [**docs/PRODUCTION_CAPACITY_AND_PRIVACY_REPORT.md**](docs/PRODUCTION_CAPACITY_AND_PRIVACY_REPORT.md): Extended production capacity benchmarks, AST sandbox boundary definitions, and compliance governance.  
 > - [**Explain It Twice — Offline Lab & Docs**](demo/Explain-It-Twice.html): Standalone offline concurrency & transaction lab (`demo/Explain-It-Twice.html`), [Judge Guide](docs/constructed/judges.md), [Walkthrough Gallery](docs/constructed/platform/README.md), [UI Capture Gallery](docs/constructed/media/README.md), and [Technical Evaluation](docs/constructed/evaluation.md).  
@@ -89,8 +89,8 @@ Every feature listed below has been verified by direct code inspection and autom
 | | Deduplication & Profile Match | `src/job_discovery/aggregator.py` | 🟢 **Verified** | Deduplicates by title and company, ranking postings against student skills (0–100 relevance score). |
 | | Application Tracker (Kanban) | `@dnd-kit/core` Kanban in `frontend-core` | 🟢 **Verified** | 6 stages: Saved, Applied, Shortlisted, Interview, Offer, Rejected; includes follow-up date tracking. |
 | | Auto-Apply Automation | Background automated submission | 🔴 **Not Implemented** | **Intentionally omitted** to comply with job board Terms of Service and protect student accounts. |
-| **Module 6: MSOT Staff Board** | Institutional Job Posting & Audit | `/admin` portal & `msot_jobs` table | 🟢 **Verified** | Faculty/staff post campus-exclusive drives; pinned to top of eligible student feeds with applicant audits. |
-| **Module 7: Data Privacy** | Consent, Audit & Hard Delete | Explicit consent banner & Cascading Delete | 🟢 **Verified** | Students can view, export, and delete all records (`DELETE /api/profile/delete` completes in <120ms). |
+| **Module 6: MSOT Staff Board** | Institutional Job Posting & Audit | `/admin` portal & `discovered_jobs` table (`is_msot_post`) | 🟢 **Verified** | Faculty/staff post campus-exclusive drives; pinned to top of eligible student feeds with applicant audits. |
+| **Module 7: Data Privacy** | Consent, Audit & Hard Delete | Explicit consent banner & Cascading Delete | 🟢 **Verified** | Students can view, export, and delete all records (account deletion uses the `delete_user_account()` database function; open problems are in [#32](https://github.com/rishav-raj-genx/Hireable/issues/32)). |
 | **Module 8: Explain It Twice** | Post-Interview Concept Lab | `/explain-it-twice`, `<ResultsPracticeCard />`, `demo/Explain-It-Twice.html` | 🟢 **Verified** | 50 randomized scenarios, six orderings per scenario, a follow-up exercise and a four-point self-review. The downloaded lesson works offline. |
 
 ---
@@ -276,7 +276,7 @@ graph TD
 ### Database & Storage
 - **Primary Database**: PostgreSQL via Supabase (Row Level Security enabled across all tables)
 - **Offline / Local Database**: Local SQLite fallback (`local_sqlite`) when Supabase credentials are not supplied
-- **Object Storage**: Supabase Storage (`interview-recordings` bucket with 30-day lifecycle auto-purge)
+- **Object Storage**: Supabase Storage (`interview_recordings` bucket with 30-day lifecycle auto-purge)
 
 ---
 
@@ -537,7 +537,7 @@ The authoritative Supabase PostgreSQL schema enforces a strict two-role model vi
 - **`admin` (Faculty & MSOT Placement Officers)**: Reconciles all faculty members and placement staff under the `admin` role. This grants faculty members authoritative permissions across the system:
   - **Portal Access**: Unlocks `/admin-dashboard`, `/admin-jobs` (institutional campus job drive board), and `/admin-interviews` (faculty viva audit workspace).
   - **Row-Level Security (RLS)**: Evaluated through `public.is_msot_admin()`, granting faculty read access across all student `interview_sessions` and `discovered_jobs`.
-  - **Viva Replay & Marking Audit**: Faculty administrators can replay any completed viva audio stream via secure signed storage URLs (`interview-recordings` bucket), inspect timestamped verbatim turn-by-turn transcripts, review granular category scores (technical, communication, behavioral, problem-solving), and record official faculty mark overrides (`POST /api/admin/interviews/override`) without mutating immutable raw AI evidence.
+  - **Viva Replay & Marking Audit**: Faculty administrators can replay any completed viva audio stream via secure signed storage URLs (`interview_recordings` bucket), inspect timestamped verbatim turn-by-turn transcripts, review granular category scores (technical, communication, behavioral, problem-solving), and record official faculty mark overrides (`POST /api/admin/interviews/override`) without mutating immutable raw AI evidence.
 
 ### Core API Endpoint Directory
 
@@ -693,17 +693,17 @@ Hireable enforces a strict data privacy framework to protect student records, au
 
 ### 1. Storage Boundaries & Access Controls
 - **Transcripts & Scores**: Stored in Supabase PostgreSQL protected by Row-Level Security (RLS). Students can only query records linked to their authenticated `auth.uid()`.
-- **Audio Recordings**: Saved to an encrypted private Supabase Storage bucket (`interview-recordings`). Public URL access is disabled; downloads require short-lived, signed URLs generated by authorized faculty/student sessions.
+- **Audio Recordings**: Saved to an encrypted private Supabase Storage bucket (`interview_recordings`). Public URL access is disabled; downloads require short-lived, signed URLs generated by authorized faculty/student sessions.
 - **Credential Storage**: LiveKit tokens and API session keys are retained **strictly in volatile React/Zustand memory**. No authentication tokens or interview keys are written to browser `localStorage` or `sessionStorage`.
 
 ### 2. Cascading Hard Deletion
 In accordance with Module 1 rules (*"The student can see, edit and delete everything stored about them"*):
-- Triggering `DELETE /api/profile/delete` executes an atomic cascade:
+- Deleting the account on the profile page calls the `delete_user_account()` database function. Open problems with it are in [#32](https://github.com/rishav-raj-genx/Hireable/issues/32). It is written to do the following in one transaction:
   1. Purges student profile and resume records from `profiles`.
   2. Deletes all associated transcripts from `interview_sessions`.
-  3. Purges all tracked job applications from `applications`.
-  4. Deletes candidate audio artifacts from the `interview-recordings` storage bucket.
-- Deletion is non-recoverable and completes in `< 120ms`.
+  3. Purges all tracked job applications from `application_tracker`.
+  4. Deletes candidate audio artifacts from the `interview_recordings` storage bucket.
+- Deletion is non-recoverable.
 
 ### 3. Data Retention Lifecycle
 - **Audio Recordings**: Automatically deleted after **30 days** via storage bucket lifecycle rules.
@@ -743,10 +743,10 @@ In strict compliance with evaluation directives, the following items represent v
 The repository includes dedicated submission artifacts and extended audit reports:
 
 - 🏛️ [**Architecture & System Design Document**](docs/ARCHITECTURE.md): System flow, 4-microservice topology, AST sandbox isolation, and legal job-sourcing compliance (Greenhouse, Lever, RSS; zero illegal scraping).
-- 🧪 [**Comprehensive Test Report & QA Results**](docs/TEST_REPORT.md): Full verified test audit (207 unit/integration tests + 14 worker contract tests passing, 100% pass rate), resume ATS accuracy, scoring consistency ($\pm 0.0$ spread), mobile link checks, and Ollama offline mode.
+- 🧪 [**Comprehensive Test Report & QA Results**](docs/TEST_REPORT.md): Test audit of October 2026 (207 unit/integration tests + 14 worker contract tests passing; the current total is 333, see [Verified Test Report](#verified-test-report--qa-results)), resume ATS accuracy, scoring consistency ($\pm 0.0$ spread), mobile link checks, and Ollama offline mode.
 - ⚡ [**Concurrency, Load Test & Capacity Plan**](docs/LOAD_TEST_REPORT.md): Concurrency benchmarks (50 in-process sessions, zero race conditions), 100–150 concurrent cohort capacity plan for 350 students, and breaking point mitigations.
 - 💰 [**Placement Readiness Cost Sheet**](docs/COST_SHEET.md): Comprehensive itemized costing for 350 MSOT students (Free Local: ₹0.00, Hosted Text: ₹1.66, Hosted Voice: ₹7.37 vs ₹500 budget limit).
-- 🛡️ [**Data Privacy, Retention & Security Policy**](docs/PRIVACY_POLICY.md): Data retention, Row-Level Security (RLS) access boundaries, SSRF prevention, and atomic cascading hard deletion in <120ms.
+- 🛡️ [**Data Privacy, Retention & Security Policy**](docs/PRIVACY_POLICY.md): Data retention, Row-Level Security (RLS) access boundaries, SSRF prevention, and atomic cascading hard deletion.
 - 📖 [**Extended Supporting Documents & Comprehensive Audit Dossier**](docs/SUPPORTING_DOCUMENTS_AND_TEST_REPORT.md): 60KB extended architectural design document, 7-component canonical mathematical scoring breakdown, 5 sample student reports, and offline execution logs.
 - 🔒 [**Production Capacity & AST Sandbox Isolation Report**](docs/PRODUCTION_CAPACITY_AND_PRIVACY_REPORT.md): Extended production capacity benchmarks, AST sandbox boundary definitions, and compliance governance.
 

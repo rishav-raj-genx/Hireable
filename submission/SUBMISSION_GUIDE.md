@@ -11,15 +11,15 @@
 
 - **Problem Statement**: Select **`Problem Statement 01` (`PS01`) — AI-Powered Education & Career Intelligence Platform**
 - **Project Title**: `Hireable — Autonomous AI Placement Readiness & Career Intelligence Platform`
-- **Public GitHub Repository Link**: `https://github.com/rishav-raj-genx/Hireable-AI`
+- **Public GitHub Repository Link**: `https://github.com/rishav-raj-genx/Hireable`
   - Public repo starting with `Hireable`
   - Clean commit history (Dec 2026), full source code, root `README.md`, `package.json`, `requirements.txt`, `.env.example`, and zero committed API keys/secrets
   - Links directly to the live deployed app: `https://placement-readiness-copilot.vercel.app`
 - **Project Documentation (1 PDF, max 10 MB)**:
-  - Upload `/Users/apple/Desktop/Hireable-SVC/submission/Hireable_Project_Documentation_SVC_Buildathon_2026.pdf` (~4.2 MB)
+  - Upload `submission/Hireable_Project_Documentation_SVC_Buildathon_2026.pdf` (~4.2 MB)
   - Covers all 12 required checklist sections (`Project Overview` through `Future Enhancements`) + embedded architecture diagram & all 8 screenshots.
 - **Project Screenshots (up to 8 files, PNG/JPG/JPEG, max 5 MB each)**:
-  - Upload all 8 files from `/Users/apple/Desktop/Hireable-SVC/submission/screenshots/`:
+  - Upload all 8 files from `submission/screenshots/`:
     1. `01-candidate-signin.png` (1.5 MB)
     2. `02-candidate-signup.png` (1.5 MB)
     3. `03-tour-profile-intake.jpg` (46 KB)

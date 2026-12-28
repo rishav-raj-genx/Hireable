@@ -44,7 +44,7 @@ graph TD
 
     subgraph StorageLayer["Persistence & Database Layer"]
         SupabaseDB[("Supabase PostgreSQL / SQLite Fallback")]
-        StorageBucket[("Supabase Storage: interview-recordings")]
+        StorageBucket[("Supabase Storage: interview_recordings")]
     end
 
     subgraph ExternalProviders["External Cloud APIs & Local Fallbacks"]
@@ -138,8 +138,8 @@ To evaluate student coding submissions without compromising host infrastructure:
 Hireable implements a relational schema on PostgreSQL (Supabase) with local SQLite fallback:
 - **`profiles`**: Stores student metadata, target roles, scores jsonb, and freemium interview credits.
 - **`interview_sessions`**: Persists conversation transcripts, timing metrics, and canonical `v0` scoring results.
-- **`readiness_evaluations`**: Records historical 7-component score breakdowns and top 5 prioritized fixes.
-- **`applications`**: Powers the 6-stage Kanban application tracker (`Saved`, `Applied`, `Shortlisted`, `Interview`, `Offer`, `Rejected`).
-- **`msot_jobs`**: Allows campus placement faculty to post institution-exclusive drives directly to students.
+- **`readiness_scores`**: Records historical 7-component score breakdowns and top 5 prioritized fixes.
+- **`application_tracker`**: Powers the 6-stage Kanban application tracker (`Saved`, `Applied`, `Shortlisted`, `Interview`, `Offer`, `Rejected`).
+- **`discovered_jobs`**: Stores aggregated job postings. Rows with `is_msot_post = true` allow campus placement faculty to post institution-exclusive drives directly to students.
 - **Row-Level Security (RLS)**: Enforces that students can read and modify only records where `auth.uid() = student_id`.
-- **Private Audio Storage**: Audio recordings are written to a private bucket (`interview-recordings`) accessible only via signed short-lived URLs.
+- **Private Audio Storage**: Audio recordings are written to a private bucket (`interview_recordings`) accessible only via signed short-lived URLs.

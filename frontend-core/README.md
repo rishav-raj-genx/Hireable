@@ -45,13 +45,13 @@ AUTOMATION_API_URL=http://127.0.0.1:8003
 
 ## Database migration
 
-Apply migrations in filename order through the Supabase CLI or dashboard SQL editor. The redesign migration is:
+Apply migrations in filename order through the Supabase CLI or dashboard SQL editor. The latest migration is:
 
 ```text
-supabase/migrations/20261019000000_unified_onboarding_and_reviews.sql
+supabase/migrations/20261022130000_add_linkedin_text_to_profiles.sql
 ```
 
-It adds unified profile fields and the server-written `candidate_profile_reviews` table. The UI stores the private LinkedIn PDF path and does not collect a public LinkedIn URL.
+Run every file in the folder, not only the last one. The UI collects a public LinkedIn URL, pasted LinkedIn text, or a private LinkedIn PDF.
 
 ## Local commands
 

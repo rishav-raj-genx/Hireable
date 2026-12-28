@@ -30,12 +30,12 @@ uv sync --dev --extra voice
 uv run python livekit_worker.py dev
 ```
 
-Configured LiveKit project:
+LiveKit project settings (use the values of your own project):
 
-- Project ID: `p_11cdaf29hpo`
-- WebSocket URL: `wss://interviewxai-owtcvxdw.livekit.cloud`
+- Project ID: `<livekit-project-id>`
+- WebSocket URL: `wss://<your-project>.livekit.cloud`
 - Agent name: `mock-interview`
-- SIP URI: `sip:11cdaf29hpo.sip.livekit.cloud`
+- SIP URI: `sip:<your-project>.sip.livekit.cloud`
 
 The SIP URI is reserved for a later phone-interview integration; the current
 browser flow uses WebRTC rooms.
