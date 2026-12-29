@@ -28,6 +28,7 @@ import { useInterviewStore } from '@/stores/interview-store';
 import { useLiveKitInterviewStore } from '@/stores/livekit-interview-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { supabase } from '@/lib/supabase-client';
+import { buildInterviewResultStorageKey, readRound2Summary } from '@/lib/coding-ide';
 import { compileInterviewResults } from '@/lib/voice-speech-engine';
 import {
   RadarChart,
@@ -123,9 +124,11 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
       hasCachedResults = true;
     }
 
-    // 2. Check session / local storage directly
-    if (!hasCachedResults && typeof window !== 'undefined') {
-      const fromSession = sessionStorage.getItem(`interview_result_${id}`);
+    // 2. Check session / local storage strictly scoped to the current user
+    const activeUserId = user?.id?.trim();
+    const scopedResultKey = activeUserId ? buildInterviewResultStorageKey(activeUserId, id) : null;
+    if (!hasCachedResults && typeof window !== 'undefined' && scopedResultKey) {
+      const fromSession = sessionStorage.getItem(scopedResultKey);
       if (fromSession) {
         try {
           const parsed = JSON.parse(fromSession) as LiveKitResultsPayload;
@@ -135,7 +138,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
           // ignore parse error
         }
       }
-      const fromLocal = !hasCachedResults ? localStorage.getItem(`interview_result_${id}`) : null;
+      const fromLocal = !hasCachedResults ? localStorage.getItem(scopedResultKey) : null;
       if (fromLocal) {
         try {
           const parsed = JSON.parse(fromLocal) as LiveKitResultsPayload;
@@ -217,8 +220,8 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
             const role = stored?.targetRole || 'Software Engineer';
             const synthesized = compileInterviewResults(role, stored?.transcripts || []);
             setLiveKitResults(synthesized);
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(`interview_result_${id}`, JSON.stringify(synthesized));
+            if (typeof window !== 'undefined' && scopedResultKey) {
+              sessionStorage.setItem(scopedResultKey, JSON.stringify(synthesized));
             }
           }
           setLiveKitLoading(false);
@@ -264,6 +267,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
     return (
       <LiveKitResultsView
         id={id}
+        userId={user?.id}
         results={liveKitResults}
         loading={liveKitLoading}
         audioUrl={audioUrl}
@@ -561,6 +565,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
 
 function LiveKitResultsView({
   id,
+  userId,
   results,
   loading,
   audioUrl,
@@ -573,6 +578,7 @@ function LiveKitResultsView({
   sessionConfig,
 }: {
   id: string;
+  userId?: string;
   results: LiveKitResultsPayload | null;
   loading: boolean;
   audioUrl?: string | null;
@@ -597,23 +603,12 @@ function LiveKitResultsView({
   const [round2Score, setRound2Score] = useState<number | null>(null);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const isR2Done =
-        localStorage.getItem('interview_round2_completed') === 'true' ||
-        sessionStorage.getItem('interview_round2_completed') === 'true';
-      setRound2Completed(isR2Done);
-      const evals = localStorage.getItem('interview_round2_evaluations');
-      if (evals) {
-        try {
-          setRound2Evaluations(JSON.parse(evals));
-        } catch {}
-      }
-      const score = localStorage.getItem('interview_round2_average_score');
-      if (score) {
-        setRound2Score(parseInt(score, 10));
-      }
-    }
-  }, []);
+    if (typeof window === 'undefined') return;
+    const summary = readRound2Summary(userId);
+    setRound2Completed(summary.completed);
+    setRound2Evaluations(summary.evaluations);
+    setRound2Score(summary.averageScore);
+  }, [userId]);
 
   if (loading) {
     return (

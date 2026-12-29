@@ -20,6 +20,7 @@ interface JobState {
   deleteJob: (id: string) => Promise<void>;
   togglePublish: (id: string) => Promise<void>;
   getPublishedJobs: () => JobPosting[];
+  reset: () => void;
 }
 
 function toDatabasePayload(job: NewJobPosting | JobPosting | Partial<JobPosting>): Record<string, unknown> {
@@ -196,4 +197,8 @@ export const useJobStore = create<JobState>((set, get) => ({
   },
 
   getPublishedJobs: () => get().jobs.filter((job) => job.status === 'published'),
+
+  reset: () => {
+    set({ jobs: [], matchedJobs: [], isHydrated: false, error: null });
+  },
 }));

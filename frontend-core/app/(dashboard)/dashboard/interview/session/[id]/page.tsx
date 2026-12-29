@@ -41,6 +41,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { toast } from '@/lib/toast';
 import { supabase } from '@/lib/supabase-client';
+import { buildInterviewResultStorageKey } from '@/lib/coding-ide';
 import { markRound1Completed } from '@/lib/round-status';
 import { normalizeRoundFormat } from '@/lib/interview-config';
 import type { RoundFormat } from '@/types';
@@ -181,11 +182,12 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
       const vivaCompleted = readCompletionStatus(completionPayload) === 'completed';
       setUnsavedCompletion(null);
 
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem(`interview_result_${id}`, JSON.stringify(resultsPayload));
-        localStorage.setItem(`interview_result_${id}`, JSON.stringify(resultsPayload));
+      if (typeof window !== 'undefined' && user?.id) {
+        const resultStorageKey = buildInterviewResultStorageKey(user.id, id);
+        sessionStorage.setItem(resultStorageKey, JSON.stringify(resultsPayload));
+        localStorage.setItem(resultStorageKey, JSON.stringify(resultsPayload));
       }
-      liveKitStore.setResults(resultsPayload);
+      liveKitStore.setResults(resultsPayload, user?.id);
       if (vivaCompleted) {
         markRound1Completed(user?.id);
         if (user?.id) {

@@ -23,6 +23,7 @@ interface ApplicationState {
   updateApplication: (id: string, updates: Partial<JobApplication>) => Promise<void>;
   deleteApplication: (id: string) => Promise<void>;
   moveApplication: (id: string, status: ApplicationStatus) => Promise<void>;
+  reset: () => void;
 }
 
 const inFlightAdds = new Map<string, Promise<void>>();
@@ -362,5 +363,11 @@ export const useApplicationStore = create<ApplicationState>((set, get) => ({
 
   moveApplication: async (id, status) => {
     await get().updateApplication(id, { status });
+  },
+
+  reset: () => {
+    inFlightAdds.clear();
+    pendingInsertIds.clear();
+    set({ applications: [], isHydrated: false, error: null });
   },
 }));

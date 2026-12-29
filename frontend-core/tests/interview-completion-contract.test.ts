@@ -373,8 +373,8 @@ describe('InterviewSessionPage failed completion persistence', () => {
     expect(alert.textContent).toContain('Failed to update interview session.');
     expect(alert.textContent).toContain('1 transcript turns kept for retry');
 
-    expect(sessionStorage.getItem('interview_result_intv_123')).toBeNull();
-    expect(localStorage.getItem('interview_result_intv_123')).toBeNull();
+    expect(sessionStorage.getItem('interview_result_user-1_intv_123')).toBeNull();
+    expect(localStorage.getItem('interview_result_user-1_intv_123')).toBeNull();
     expect(mockSetResults).not.toHaveBeenCalled();
     expect(mockMarkRound1Completed).not.toHaveBeenCalled();
     expect(mockAnalyze).not.toHaveBeenCalled();
@@ -386,8 +386,8 @@ describe('InterviewSessionPage failed completion persistence', () => {
       expect(mockPush).toHaveBeenCalledWith('/dashboard/interview/results/intv_123')
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sessionStorage.getItem('interview_result_intv_123')).not.toBeNull();
-    expect(localStorage.getItem('interview_result_intv_123')).not.toBeNull();
+    expect(sessionStorage.getItem('interview_result_user-1_intv_123')).not.toBeNull();
+    expect(localStorage.getItem('interview_result_user-1_intv_123')).not.toBeNull();
     expect(mockSetResults).toHaveBeenCalledTimes(1);
     expect(mockMarkRound1Completed).toHaveBeenCalledWith('user-1');
     expect(mockAnalyze).toHaveBeenCalledWith('user-1');
@@ -415,8 +415,8 @@ describe('InterviewSessionPage failed completion persistence', () => {
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toContain('Interview results not saved yet');
     expect(alert.textContent).toContain('server evaluation is not ready');
-    expect(sessionStorage.getItem('interview_result_intv_123')).toBeNull();
-    expect(localStorage.getItem('interview_result_intv_123')).toBeNull();
+    expect(sessionStorage.getItem('interview_result_user-1_intv_123')).toBeNull();
+    expect(localStorage.getItem('interview_result_user-1_intv_123')).toBeNull();
     expect(mockSetResults).not.toHaveBeenCalled();
     expect(mockMarkRound1Completed).not.toHaveBeenCalled();
     expect(mockPush).not.toHaveBeenCalled();

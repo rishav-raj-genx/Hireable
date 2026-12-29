@@ -10,11 +10,12 @@ import type {
   LiveKitQuestionPayload,
   RoundFormat,
 } from '@/types';
+import { buildInterviewResultStorageKey } from '@/lib/coding-ide';
 import {
   INTERVIEW_SETUP_DRAFT_KEY,
   type InterviewSetupDraft,
 } from '@/lib/interview-config';
-import { loadFromStorage, saveToStorage } from '@/lib/storage';
+import { loadFromStorage, removeFromStorage, saveToStorage } from '@/lib/storage';
 
 export type LiveKitInterviewStatus =
   | 'idle'
@@ -85,7 +86,7 @@ interface LiveKitInterviewState {
   updateDraftAnswer: (draftAnswer: string) => void;
   updateSessionConnection: (serverUrl: string, token: string, roomName?: string) => void;
   addTranscript: (entry: LiveKitTranscriptEntry) => void;
-  setResults: (results: LiveKitResultsPayload) => void;
+  setResults: (results: LiveKitResultsPayload, userId?: string) => void;
   setStatus: (status: LiveKitInterviewStatus) => void;
   completeInterview: () => void;
   abandonInterview: () => void;
@@ -95,7 +96,7 @@ interface LiveKitInterviewState {
 
 function persistState(record: LiveKitInterviewRecord | null) {
   if (!record || record.status === 'abandoned') {
-    saveToStorage('livekit-current-interview', null);
+    removeFromStorage('livekit-current-interview');
     return;
   }
   // Never persist LiveKit access tokens in localStorage; minimize transcript retention
@@ -244,7 +245,7 @@ export const useLiveKitInterviewStore = create<LiveKitInterviewState>((set, get)
     set({ currentInterview: updated });
   },
 
-  setResults: (results: LiveKitResultsPayload) => {
+  setResults: (results: LiveKitResultsPayload, userId?: string) => {
     const current = get().currentInterview;
     const fallbackRecord: LiveKitInterviewRecord = {
       interviewId: '',
@@ -269,8 +270,9 @@ export const useLiveKitInterviewStore = create<LiveKitInterviewState>((set, get)
       completedAt: new Date().toISOString(),
     };
     persistState(updated);
-    if (updated.interviewId) {
-      saveToStorage(`interview_result_${updated.interviewId}`, results);
+    const cleanUserId = userId?.trim();
+    if (updated.interviewId && cleanUserId) {
+      saveToStorage(buildInterviewResultStorageKey(cleanUserId, updated.interviewId), results);
     }
     set({ currentInterview: updated });
   },
