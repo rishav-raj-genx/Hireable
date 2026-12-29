@@ -8,6 +8,108 @@ import {
   personalizeAndRankDiscoveredJobs,
 } from '@/lib/discovered-jobs';
 
+export const FORBIDDEN_JOB_HOSTS: ReadonlySet<string> = new Set([
+  'linkedin.com',
+  'www.linkedin.com',
+]);
+
+export function isForbiddenJobHost(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return true;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    return FORBIDDEN_JOB_HOSTS.has(hostname) || hostname.endsWith('.linkedin.com');
+  } catch {
+    return true;
+  }
+}
+
+export function readPermittedJobUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || isForbiddenJobHost(trimmed)) return null;
+  return new URL(trimmed).toString();
+}
+
+export function normalizeJSearchJobs(
+  rawJobs: ReadonlyArray<Record<string, unknown>>,
+  effectiveRole: string,
+  skills: ReadonlyArray<string>,
+): DiscoveredJob[] {
+  const results: DiscoveredJob[] = [];
+
+  for (let idx = 0; idx < rawJobs.length; idx += 1) {
+    const raw = rawJobs[idx];
+    const rawApply = typeof raw.job_apply_link === 'string' ? raw.job_apply_link.trim() : '';
+    const rawGoogle = typeof raw.job_google_link === 'string' ? raw.job_google_link.trim() : '';
+
+    // Reject LinkedIn or invalid apply URLs immediately instead of falling back.
+    if (rawApply && isForbiddenJobHost(rawApply)) continue;
+    const applyLink = rawApply ? readPermittedJobUrl(rawApply) : readPermittedJobUrl(rawGoogle);
+    if (!applyLink) continue;
+
+    const rawId = String(raw.job_id || `${Date.now()}_${idx}`);
+    const title = String(raw.job_title || effectiveRole);
+    const company = String(raw.employer_name || 'Technology Company');
+    const isRemote = Boolean(raw.job_is_remote);
+    const city = String(raw.job_city || '');
+    const country = String(raw.job_country || '');
+    const loc = isRemote ? 'Remote' : ([city, country].filter(Boolean).join(', ') || 'India / Remote');
+
+    const meta = extractJobStructuredMetadata(raw, effectiveRole);
+    const highlights = (raw.job_highlights as Record<string, unknown>) || {};
+    const qualifications = Array.isArray(highlights.Qualifications)
+      ? (highlights.Qualifications as string[])
+      : [];
+
+    const desc = String(raw.job_description || '').slice(0, 3000);
+    const matchedSkills = skills.filter((s) => desc.toLowerCase().includes(s.toLowerCase()));
+    const sourcePublisher = typeof raw.job_publisher === 'string' && raw.job_publisher.trim()
+      ? raw.job_publisher.trim()
+      : null;
+    const sourceAttributionUrl = readPermittedJobUrl(rawGoogle);
+
+    results.push({
+      id: `jsearch_${rawId.slice(0, 24).replace(/[^a-zA-Z0-9_-]/g, '')}_${idx}`,
+      student_id: null,
+      title,
+      company,
+      location: loc,
+      url: applyLink,
+      source: 'jsearch_api',
+      source_publisher: sourcePublisher,
+      source_attribution_url: sourceAttributionUrl,
+      description: desc || `Opportunity for ${title} at ${company}.`,
+      required_skills: qualifications.length > 0 ? qualifications.slice(0, 6) : skills.slice(0, 5),
+      matched_skills: matchedSkills,
+      relevance_score: Math.min(98, Math.max(75, 80 + matchedSkills.length * 4)),
+      match_reason: `Live ATS match from JSearch for '${effectiveRole}'`,
+      is_remote: isRemote,
+      job_type: meta.employment_type === 'internship' ? 'internship/entry-level' : meta.employment_type,
+      employment_type: meta.employment_type,
+      compensation_type: meta.compensation_type,
+      compensation_currency: meta.compensation_currency,
+      compensation_min: meta.compensation_min,
+      compensation_max: meta.compensation_max,
+      application_deadline: meta.application_deadline,
+      experience_level: meta.experience_level,
+      field: meta.field,
+      work_mode: meta.work_mode,
+      remote_eligibility: meta.remote_eligibility,
+      publication_status: 'published',
+      boolean_matched: true,
+      is_msot_post: false,
+      posted_at: String(raw.job_posted_at_datetime_utc || new Date().toISOString()),
+    } as DiscoveredJob);
+  }
+
+  return results;
+}
+
 export interface DiscoverAndCacheOptions {
   supabase:
     | ReturnType<typeof createServerSessionClient>
@@ -150,57 +252,7 @@ export async function discoverAndCacheJobs({
         }
 
         if (rawJobs.length > 0) {
-          discoveredJobs = rawJobs.map((raw, idx) => {
-            const rawId = String(raw.job_id || `${Date.now()}_${idx}`);
-            const title = String(raw.job_title || effectiveRole);
-            const company = String(raw.employer_name || 'Technology Company');
-            const applyLink = String(raw.job_apply_link || raw.job_google_link || `https://www.google.com/search?q=${encodeURIComponent(`${title} ${company} careers`)}`);
-            const isRemote = Boolean(raw.job_is_remote);
-            const city = String(raw.job_city || '');
-            const country = String(raw.job_country || '');
-            const loc = isRemote ? 'Remote' : ([city, country].filter(Boolean).join(', ') || 'India / Remote');
-
-            const meta = extractJobStructuredMetadata(raw, effectiveRole);
-
-            const highlights = (raw.job_highlights as Record<string, unknown>) || {};
-            const qualifications = Array.isArray(highlights.Qualifications)
-              ? (highlights.Qualifications as string[])
-              : [];
-
-            const desc = String(raw.job_description || '').slice(0, 3000);
-            const matchedSkills = skills.filter((s) => desc.toLowerCase().includes(s.toLowerCase()));
-
-            return {
-              id: `jsearch_${rawId.slice(0, 24).replace(/[^a-zA-Z0-9_-]/g, '')}_${idx}`,
-              student_id: null,
-              title,
-              company,
-              location: loc,
-              url: applyLink,
-              source: 'jsearch_api',
-              description: desc || `Opportunity for ${title} at ${company}.`,
-              required_skills: qualifications.length > 0 ? qualifications.slice(0, 6) : skills.slice(0, 5),
-              matched_skills: matchedSkills,
-              relevance_score: Math.min(98, Math.max(75, 80 + matchedSkills.length * 4)),
-              match_reason: `Live ATS match from JSearch for '${effectiveRole}'`,
-              is_remote: isRemote,
-              job_type: meta.employment_type === 'internship' ? 'internship/entry-level' : meta.employment_type,
-              employment_type: meta.employment_type,
-              compensation_type: meta.compensation_type,
-              compensation_currency: meta.compensation_currency,
-              compensation_min: meta.compensation_min,
-              compensation_max: meta.compensation_max,
-              application_deadline: meta.application_deadline,
-              experience_level: meta.experience_level,
-              field: meta.field,
-              work_mode: meta.work_mode,
-              remote_eligibility: meta.remote_eligibility,
-              publication_status: 'published',
-              boolean_matched: true,
-              is_msot_post: false,
-              posted_at: String(raw.job_posted_at_datetime_utc || new Date().toISOString()),
-            };
-          });
+          discoveredJobs = normalizeJSearchJobs(rawJobs, effectiveRole, skills);
         }
       } else {
         console.warn(`JSearch API returned HTTP ${res.status}: ${res.statusText}`);

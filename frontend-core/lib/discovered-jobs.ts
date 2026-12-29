@@ -26,6 +26,8 @@ export const DISCOVERED_JOB_COLUMNS = [
   'field',
   'work_mode',
   'remote_eligibility',
+  'source_publisher',
+  'source_attribution_url',
   'publication_status',
   'is_msot_post',
   'posted_at',
@@ -373,6 +375,12 @@ export function normalizeDiscoveredJob(value: unknown): DiscoveredJob | null {
   }
   if ('remote_eligibility' in value) {
     job.remote_eligibility = normalizeNullableString(value.remote_eligibility);
+  }
+  if ('source_publisher' in value) {
+    job.source_publisher = normalizeNullableString(value.source_publisher);
+  }
+  if ('source_attribution_url' in value) {
+    job.source_attribution_url = readHttpUrl(value.source_attribution_url) || null;
   }
 
   return job;

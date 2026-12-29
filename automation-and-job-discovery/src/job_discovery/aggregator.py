@@ -268,6 +268,8 @@ class JobAggregator:
             "field": job.get("field"),
             "work_mode": job.get("work_mode"),
             "remote_eligibility": job.get("remote_eligibility"),
+            "source_publisher": job.get("source_publisher"),
+            "source_attribution_url": job.get("source_attribution_url"),
         }
 
     def _score_jsearch_jobs(

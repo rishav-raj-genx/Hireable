@@ -188,6 +188,8 @@ export interface DiscoveredJob {
   field?: string | null;
   work_mode?: WorkMode | null;
   remote_eligibility?: string | null;
+  source_publisher?: string | null;
+  source_attribution_url?: string | null;
   publication_status: JobStatus;
   is_msot_post: boolean;
   posted_at: string;
@@ -221,6 +223,8 @@ export interface JobPosting {
   field?: string | null;
   workMode?: WorkMode | null;
   remoteEligibility?: string | null;
+  sourcePublisher?: string | null;
+  sourceAttributionUrl?: string | null;
 }
 
 export type ChatMessageRole = 'user' | 'assistant';

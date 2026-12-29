@@ -154,12 +154,54 @@ function resolveDisplayMatchReason(job: DiscoveredJob, displayEmploymentType: Di
   return reason;
 }
 
+const DEFAULT_SOURCE_ATTRIBUTION: Record<string, { label: string; url: string | null }> = {
+  weworkremotely_rss: { label: 'We Work Remotely', url: 'https://weworkremotely.com' },
+  jobicy_rss: { label: 'Jobicy', url: 'https://jobicy.com' },
+  greenhouse_ats: { label: 'Greenhouse', url: null },
+  lever_ats: { label: 'Lever', url: null },
+  jsearch_api: { label: 'JSearch', url: null },
+};
+
+function readSafeAttributionUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'linkedin.com' || host === 'www.linkedin.com' || host.endsWith('.linkedin.com')) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function resolveSourceAttribution(job: DiscoveredJob): { label: string; url: string | null } {
+  if (job.is_msot_post) {
+    return { label: 'MSOT placement office', url: null };
+  }
+  const sourceKey = (job.source || '').trim().toLowerCase();
+  const defaults = DEFAULT_SOURCE_ATTRIBUTION[sourceKey];
+  const publisher = job.source_publisher?.trim();
+  const label = publisher
+    ? sourceKey === 'jsearch_api'
+      ? `JSearch · ${publisher}`
+      : publisher
+    : defaults?.label || job.source || 'Verified ATS';
+  const url = readSafeAttributionUrl(job.source_attribution_url) ?? defaults?.url ?? null;
+  return { label, url };
+}
+
 function JobCard({ job }: JobCardProps) {
   const matchScore = clampScore(job.relevance_score);
   const matchedSkills = new Set(job.matched_skills.map(normalizeSkill));
   const displayEmploymentType = resolveDisplayEmploymentType(job);
   const displayMatchReason = resolveDisplayMatchReason(job, displayEmploymentType);
   const hasAdminOnlyUrl = isAdminOnlyUrl(job.url);
+  const attribution = resolveSourceAttribution(job);
   const location = job.is_remote
     ? job.location ? `Remote · ${job.location}` : 'Remote'
     : job.location || 'Location not specified';
@@ -179,7 +221,18 @@ function JobCard({ job }: JobCardProps) {
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-stone-100">{job.company}</p>
             <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-wider text-stone-400">
-              {job.is_msot_post ? 'MSOT placement office' : job.source || 'Verified ATS'}
+              {attribution.url ? (
+                <a
+                  href={attribution.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline decoration-stone-600 underline-offset-2 transition-colors hover:text-stone-200 hover:decoration-stone-400"
+                >
+                  {attribution.label}
+                </a>
+              ) : (
+                attribution.label
+              )}
             </p>
           </div>
         </div>

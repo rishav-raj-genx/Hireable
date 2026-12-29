@@ -97,6 +97,15 @@ class RSSJobFetcher:
                 # Generate reproducible unique ID
                 unique_hash = hashlib.md5((link or title).encode("utf-8")).hexdigest()[:12]
 
+                publisher_map = {
+                    "weworkremotely_rss": ("We Work Remotely", "https://weworkremotely.com"),
+                    "jobicy_rss": ("Jobicy", "https://jobicy.com"),
+                }
+                default_publisher, default_attribution_url = publisher_map.get(
+                    source_name,
+                    (feed_info.get("name"), link if str(link).startswith(("http://", "https://")) else None),
+                )
+
                 jobs.append(
                     {
                         "id": f"rss_{unique_hash}",
@@ -105,6 +114,8 @@ class RSSJobFetcher:
                         "location": "Remote / Worldwide",
                         "url": link,
                         "source": source_name,
+                        "source_publisher": default_publisher,
+                        "source_attribution_url": default_attribution_url,
                         "description": clean_desc[:2000],
                         "is_remote": True,
                         "posted_at": published,

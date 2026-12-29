@@ -169,6 +169,8 @@ export function normalizeDiscoveredJobs(value: unknown): JobPosting[] {
       field: 'field' in item ? (readString(item.field).trim() || null) : undefined,
       workMode: 'work_mode' in item ? normalizeWorkMode(item.work_mode, item.is_remote === true) : undefined,
       remoteEligibility: 'remote_eligibility' in item ? (readString(item.remote_eligibility).trim() || null) : undefined,
+      sourcePublisher: 'source_publisher' in item ? (readString(item.source_publisher).trim() || null) : undefined,
+      sourceAttributionUrl: 'source_attribution_url' in item ? (readString(item.source_attribution_url).trim() || null) : undefined,
     }];
   });
 }

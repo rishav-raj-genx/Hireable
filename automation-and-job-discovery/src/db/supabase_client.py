@@ -101,6 +101,8 @@ class SupabaseHandler:
             field TEXT,
             work_mode TEXT,
             remote_eligibility TEXT,
+            source_publisher TEXT,
+            source_attribution_url TEXT,
             posted_at TEXT,
             created_at TEXT
         )
@@ -142,6 +144,8 @@ class SupabaseHandler:
             ("field", "TEXT"),
             ("work_mode", "TEXT"),
             ("remote_eligibility", "TEXT"),
+            ("source_publisher", "TEXT"),
+            ("source_attribution_url", "TEXT"),
         ]:
             if col_name not in job_columns:
                 cursor.execute(f"ALTER TABLE discovered_jobs ADD COLUMN {col_name} {col_type}")
@@ -333,6 +337,8 @@ class SupabaseHandler:
                 "field",
                 "work_mode",
                 "remote_eligibility",
+                "source_publisher",
+                "source_attribution_url",
             ]
             present_optional = [c for c in optional_cols if c in cols]
             all_select_cols = select_cols + present_optional
@@ -404,6 +410,8 @@ class SupabaseHandler:
             "field",
             "work_mode",
             "remote_eligibility",
+            "source_publisher",
+            "source_attribution_url",
             "publication_status",
             "is_msot_post",
             "boolean_matched",
@@ -467,9 +475,10 @@ class SupabaseHandler:
                             compensation_type, compensation_currency,
                             compensation_min, compensation_max,
                             application_deadline, experience_level, field,
-                            work_mode, remote_eligibility, posted_at,
+                            work_mode, remote_eligibility, source_publisher,
+                            source_attribution_url, posted_at,
                             created_at
-                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         (
                             job.get("id"),
@@ -494,6 +503,8 @@ class SupabaseHandler:
                             job.get("field"),
                             job.get("work_mode"),
                             job.get("remote_eligibility"),
+                            job.get("source_publisher"),
+                            job.get("source_attribution_url"),
                             job.get("posted_at", now_iso),
                             job.get("created_at", now_iso),
                         ),

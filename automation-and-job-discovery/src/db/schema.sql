@@ -100,6 +100,8 @@ CREATE TABLE IF NOT EXISTS discovered_jobs (
     field TEXT,
     work_mode TEXT CHECK (work_mode IS NULL OR work_mode IN ('remote', 'hybrid', 'onsite')),
     remote_eligibility TEXT,
+    source_publisher TEXT,
+    source_attribution_url TEXT,
     publication_status TEXT DEFAULT 'published',
     boolean_matched BOOLEAN DEFAULT false,
     is_msot_post BOOLEAN DEFAULT false,       -- true = admin-posted job, false = JSearch discovered
@@ -122,6 +124,8 @@ ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS experience_level TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS field TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS work_mode TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS remote_eligibility TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS source_publisher TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS source_attribution_url TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS publication_status TEXT DEFAULT 'published';
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS boolean_matched BOOLEAN DEFAULT false;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS is_msot_post BOOLEAN DEFAULT false;

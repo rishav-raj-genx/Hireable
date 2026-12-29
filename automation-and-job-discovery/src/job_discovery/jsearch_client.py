@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import time
+import urllib.parse
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -17,6 +18,7 @@ logger = logging.getLogger("jsearch_client")
 
 JSEARCH_BASE_URL = "https://jsearch.p.rapidapi.com/search-v2"
 JSEARCH_HOST = "jsearch.p.rapidapi.com"
+FORBIDDEN_JOB_HOSTS = frozenset({"linkedin.com", "www.linkedin.com"})
 
 
 class JSearchClient:
@@ -108,7 +110,14 @@ class JSearchClient:
                 return []
 
             raw_jobs = data.get("data", {}).get("jobs", []) or []
-            return [self._normalize_job(job) for job in raw_jobs if job]
+            normalized_jobs: List[Dict[str, Any]] = []
+            for job in raw_jobs:
+                if not job:
+                    continue
+                normalized = self._normalize_job(job)
+                if normalized is not None:
+                    normalized_jobs.append(normalized)
+            return normalized_jobs
 
         except requests.exceptions.Timeout:
             logger.error("JSearch request timed out for query: '%s'", query)
@@ -329,8 +338,43 @@ class JSearchClient:
         return work_mode, None
 
     @staticmethod
-    def _normalize_job(raw: Dict[str, Any]) -> Dict[str, Any]:
+    def _is_valid_permitted_url(raw_url: str) -> bool:
+        cleaned = raw_url.strip()
+        if not cleaned:
+            return False
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        hostname = parsed.hostname.lower()
+        return hostname not in FORBIDDEN_JOB_HOSTS and not hostname.endswith(".linkedin.com")
+
+    @staticmethod
+    def _normalize_job(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Convert a raw JSearch job object to our internal schema."""
+        raw_apply_link = str(raw.get("job_apply_link") or "").strip()
+        raw_google_link = str(raw.get("job_google_link") or "").strip()
+
+        if raw_apply_link:
+            if not JSearchClient._is_valid_permitted_url(raw_apply_link):
+                logger.warning("Rejected disallowed or invalid JSearch apply URL host")
+                return None
+            apply_link = raw_apply_link
+        elif raw_google_link:
+            if not JSearchClient._is_valid_permitted_url(raw_google_link):
+                logger.warning("Rejected disallowed or invalid JSearch google URL host")
+                return None
+            apply_link = raw_google_link
+        else:
+            logger.warning("Skipped JSearch job missing apply and attribution links")
+            return None
+
+        source_publisher = str(raw.get("job_publisher") or "").strip() or None
+        source_attribution_url = (
+            raw_google_link
+            if raw_google_link and JSearchClient._is_valid_permitted_url(raw_google_link)
+            else None
+        )
+
         job_id = raw.get("job_id", "")
         uid = (
             hashlib.md5(job_id.encode("utf-8")).hexdigest()[:16]
@@ -341,7 +385,6 @@ class JSearchClient:
         title = raw.get("job_title", "") or ""
         company = raw.get("employer_name", "") or "Unknown"
         description = raw.get("job_description", "") or ""
-        apply_link = raw.get("job_apply_link", "") or ""
 
         # Build a clean location string
         city = raw.get("job_city", "") or ""
@@ -385,6 +428,8 @@ class JSearchClient:
             "location": location,
             "url": apply_link,
             "source": "jsearch_api",
+            "source_publisher": source_publisher,
+            "source_attribution_url": source_attribution_url,
             "description": description[:2000],
             "required_skills": required_skills,
             "is_remote": is_remote,

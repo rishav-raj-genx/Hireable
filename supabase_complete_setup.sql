@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS public.discovered_jobs (
   field text,
   work_mode text CHECK (work_mode IS NULL OR work_mode IN ('remote', 'hybrid', 'onsite')),
   remote_eligibility text,
+  source_publisher text,
+  source_attribution_url text,
   publication_status text DEFAULT 'published',
   boolean_matched boolean DEFAULT false,
   is_msot_post boolean DEFAULT false,
@@ -232,6 +234,8 @@ ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS experience_level TEX
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS field TEXT;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS work_mode TEXT;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS remote_eligibility TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS source_publisher TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS source_attribution_url TEXT;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS publication_status TEXT DEFAULT 'published';
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS boolean_matched BOOLEAN DEFAULT false;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS is_msot_post BOOLEAN DEFAULT false;
