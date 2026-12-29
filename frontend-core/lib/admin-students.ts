@@ -14,6 +14,44 @@ import {
 type UnknownRecord = Record<string, unknown>;
 
 export const ADMIN_STUDENT_DOCUMENT_SIGNED_URL_TTL_SECONDS = 900;
+export const ADMIN_STUDENTS_PAGE_SIZE = 25;
+export const ADMIN_STUDENTS_MAX_QUERY_LENGTH = 120;
+
+export type StudentDirectorySort = 'name_asc' | 'name_desc' | 'newest' | 'updated';
+
+export const ADMIN_STUDENT_DIRECTORY_COLUMNS = [
+  'id',
+  'display_name',
+  'name',
+  'email',
+  'target_role',
+  'onboarding_completed_at',
+  'is_premium',
+  'created_at',
+  'updated_at',
+].join(',');
+
+export const ADMIN_STUDENT_DIRECTORY_READINESS_COLUMNS = [
+  'student_id',
+  'total_score',
+  'readiness_level',
+  'updated_at',
+].join(',');
+
+export const ADMIN_STUDENT_DIRECTORY_INTERVIEW_COLUMNS = [
+  'id',
+  'student_id',
+  'user_id',
+  'status',
+  'config',
+  'parent_interview_id',
+  'interview_score',
+  'admin_score',
+  'completed_at',
+  'created_at',
+  'abandoned:result->>is_abandoned',
+  'result_status:result->>session_status',
+].join(',');
 
 export const ADMIN_STUDENT_PROFILE_COLUMNS = [
   'id',
@@ -717,6 +755,264 @@ function normalizeOwnedStoragePath(rawPath: unknown, studentId: string): {
     return { status: 'invalid', objectPath: null };
   }
   return { status: 'ok', objectPath: stripped };
+}
+
+export interface StudentDirectoryRow {
+  id: string;
+  displayName: string;
+  email: string;
+  targetRole: string;
+  onboardingCompletedAt: string;
+  isPremium: boolean;
+  createdAt: string;
+  updatedAt: string;
+  readinessScore: number | null;
+  readinessLevel: string;
+  totalInterviews: number;
+  completedInterviews: number;
+  countableLogicalInterviews: number;
+  lastCompletedScore: number | null;
+  lastCompletedAt: string;
+  hasDuplicateName: boolean;
+}
+
+export interface DirectorySearchFilter {
+  rawQuery: string;
+  isEmpty: boolean;
+  hasInvalidOnlyQuery: boolean;
+  orFilter: string | null;
+}
+
+export interface DirectorySortOrder {
+  column: 'display_name' | 'created_at' | 'updated_at';
+  ascending: boolean;
+}
+
+export interface AdminStudentBackLink {
+  href: string;
+  label: string;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseStudentDirectoryPage(rawPage: unknown): number {
+  const raw = Array.isArray(rawPage) ? rawPage[0] : rawPage;
+  const parsed = typeof raw === 'string' ? Number.parseInt(raw, 10) : typeof raw === 'number' ? raw : Number.NaN;
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.floor(parsed);
+}
+
+export function parseStudentDirectoryQuery(rawQuery: unknown): string {
+  const raw = Array.isArray(rawQuery) ? rawQuery[0] : rawQuery;
+  return typeof raw === 'string' ? raw.trim().slice(0, ADMIN_STUDENTS_MAX_QUERY_LENGTH) : '';
+}
+
+export function parseStudentDirectorySort(rawSort: unknown): StudentDirectorySort {
+  const raw = Array.isArray(rawSort) ? rawSort[0] : rawSort;
+  if (raw === 'name_desc' || raw === 'newest' || raw === 'updated') return raw;
+  return 'name_asc';
+}
+
+export function getStudentDirectorySortOrder(sort: StudentDirectorySort): DirectorySortOrder {
+  switch (sort) {
+    case 'name_desc':
+      return { column: 'display_name', ascending: false };
+    case 'newest':
+      return { column: 'created_at', ascending: false };
+    case 'updated':
+      return { column: 'updated_at', ascending: false };
+    default:
+      return { column: 'display_name', ascending: true };
+  }
+}
+
+export function buildStudentDirectorySearchFilter(rawQuery: string): DirectorySearchFilter {
+  const trimmed = rawQuery.trim().slice(0, ADMIN_STUDENTS_MAX_QUERY_LENGTH);
+  if (!trimmed) {
+    return { rawQuery: '', isEmpty: true, hasInvalidOnlyQuery: false, orFilter: null };
+  }
+  if (UUID_PATTERN.test(trimmed)) {
+    return {
+      rawQuery: trimmed,
+      isEmpty: false,
+      hasInvalidOnlyQuery: false,
+      orFilter: `id.eq.${trimmed},display_name.ilike.%${trimmed}%,name.ilike.%${trimmed}%,email.ilike.%${trimmed}%`,
+    };
+  }
+  const sanitized = trimmed
+    .replace(/[,()\\"'*:%]/g, '')
+    .replace(/_/g, '\\_')
+    .trim();
+  if (!sanitized) {
+    return { rawQuery: trimmed, isEmpty: false, hasInvalidOnlyQuery: true, orFilter: null };
+  }
+  return {
+    rawQuery: trimmed,
+    isEmpty: false,
+    hasInvalidOnlyQuery: false,
+    orFilter: `display_name.ilike.%${sanitized}%,name.ilike.%${sanitized}%,email.ilike.%${sanitized}%`,
+  };
+}
+
+export function buildStudentDirectoryHref(params: {
+  query?: string;
+  page?: number;
+  sort?: StudentDirectorySort;
+}): string {
+  const search = new URLSearchParams();
+  const query = params.query?.trim() ?? '';
+  if (query) search.set('q', query);
+  if (params.sort && params.sort !== 'name_asc') search.set('sort', params.sort);
+  if (params.page && params.page > 1) search.set('page', String(params.page));
+  const qs = search.toString();
+  return qs ? `/admin-students?${qs}` : '/admin-students';
+}
+
+export function buildStudentDetailHref(studentId: string, returnTo: string): string {
+  const safeReturn = resolveAdminStudentBackLink(returnTo).href;
+  const search = new URLSearchParams({ returnTo: safeReturn });
+  return `/admin-students/${encodeURIComponent(studentId)}?${search.toString()}`;
+}
+
+export function resolveAdminStudentBackLink(rawReturnTo: unknown): AdminStudentBackLink {
+  const defaultLink: AdminStudentBackLink = {
+    href: '/admin-interviews',
+    label: 'Back to viva reviews',
+  };
+  const raw = Array.isArray(rawReturnTo) ? rawReturnTo[0] : rawReturnTo;
+  const candidate = readString(raw);
+  if (!candidate) return defaultLink;
+  if (
+    !candidate.startsWith('/') ||
+    candidate.startsWith('//') ||
+    candidate.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(candidate)
+  ) {
+    return defaultLink;
+  }
+  try {
+    const parsed = new URL(candidate, 'https://hireable.local');
+    if (parsed.origin !== 'https://hireable.local') return defaultLink;
+    const normalized = `${parsed.pathname}${parsed.search}`;
+    if (parsed.pathname === '/admin-students') {
+      return { href: normalized, label: 'Back to students' };
+    }
+    if (parsed.pathname === '/admin-interviews') {
+      return { href: normalized, label: 'Back to viva reviews' };
+    }
+    return defaultLink;
+  } catch {
+    return defaultLink;
+  }
+}
+
+export function normalizeStudentDirectoryRows(
+  profilesValue: unknown,
+  readinessValue: unknown,
+  interviewsValue: unknown,
+): StudentDirectoryRow[] {
+  if (!Array.isArray(profilesValue)) return [];
+  const profileRows = profilesValue.filter(isRecord).flatMap((row) => {
+    const id = readString(row.id);
+    if (!id) return [];
+    return [{
+      id,
+      displayName: readString(row.display_name) || readString(row.name) || 'Unnamed student',
+      email: readString(row.email),
+      targetRole: readString(row.target_role) || 'Not specified',
+      onboardingCompletedAt: readString(row.onboarding_completed_at),
+      isPremium: row.is_premium === true,
+      createdAt: readString(row.created_at),
+      updatedAt: readString(row.updated_at),
+    }];
+  });
+
+  const studentIdSet = new Set(profileRows.map((row) => row.id));
+  const readinessByStudent = new Map<string, { score: number | null; level: string }>();
+  if (Array.isArray(readinessValue)) {
+    for (const item of readinessValue) {
+      if (!isRecord(item)) continue;
+      const studentId = readString(item.student_id);
+      if (!studentId || !studentIdSet.has(studentId)) continue;
+      readinessByStudent.set(studentId, {
+        score: parseStrictScore(item.total_score),
+        level: readString(item.readiness_level),
+      });
+    }
+  }
+
+  const interviewsByStudent = new Map<string, UnknownRecord[]>();
+  if (Array.isArray(interviewsValue)) {
+    for (const item of interviewsValue) {
+      if (!isRecord(item)) continue;
+      const primaryId = readString(item.student_id);
+      const fallbackId = readString(item.user_id);
+      const ownerId = studentIdSet.has(primaryId)
+        ? primaryId
+        : studentIdSet.has(fallbackId)
+          ? fallbackId
+          : '';
+      if (!ownerId) continue;
+      const bucket = interviewsByStudent.get(ownerId);
+      if (bucket) bucket.push(item);
+      else interviewsByStudent.set(ownerId, [item]);
+    }
+  }
+
+  const nameCounts = new Map<string, number>();
+  for (const row of profileRows) {
+    const key = row.displayName.trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+
+  return profileRows.map((row): StudentDirectoryRow => {
+    const readiness = readinessByStudent.get(row.id);
+    const studentInterviews = interviewsByStudent.get(row.id) ?? [];
+    const creditRows: InterviewCreditSessionRow[] = studentInterviews.map((item) => ({
+      id: typeof item.id === 'string' ? item.id : null,
+      status: item.status,
+      config: item.config,
+      parent_interview_id: item.parent_interview_id,
+      abandoned: item.abandoned,
+      result_status: item.result_status,
+    }));
+
+    const completedRows: Array<{ row: UnknownRecord; completedAt: string; time: number }> = [];
+    for (const item of studentInterviews) {
+      const status = readString(item.status).toLowerCase();
+      const resultStatus = readString(item.result_status).toLowerCase();
+      const isAbandoned = item.abandoned === true || readString(item.abandoned).toLowerCase() === 'true';
+      const failedOrAbandoned =
+        status === 'abandoned' ||
+        status === 'error' ||
+        status === 'cancelled' ||
+        status === 'canceled' ||
+        isAbandoned ||
+        NON_COUNTABLE_RESULT_STATUSES.has(resultStatus);
+      if (status === 'completed' && !failedOrAbandoned) {
+        const completedAt = readString(item.completed_at) || readString(item.created_at);
+        completedRows.push({ row: item, completedAt, time: timestampMs(completedAt) });
+      }
+    }
+    completedRows.sort((a, b) => b.time - a.time);
+    const latest = completedRows[0] ?? null;
+    const lastCompletedScore = latest
+      ? parseStrictScore(latest.row.admin_score) ?? parseStrictScore(latest.row.interview_score)
+      : null;
+
+    const normalizedNameKey = row.displayName.trim().toLowerCase();
+    return {
+      ...row,
+      readinessScore: readiness?.score ?? null,
+      readinessLevel: readiness?.level ?? '',
+      totalInterviews: studentInterviews.length,
+      completedInterviews: completedRows.length,
+      countableLogicalInterviews: countCompletedLogicalInterviews(creditRows),
+      lastCompletedScore,
+      lastCompletedAt: latest?.completedAt ?? '',
+      hasDuplicateName: (nameCounts.get(normalizedNameKey) ?? 0) > 1,
+    };
+  });
 }
 
 export async function resolveStudentDocument(

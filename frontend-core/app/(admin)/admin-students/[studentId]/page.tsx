@@ -13,6 +13,7 @@ import {
   normalizeProfileReview,
   normalizeReadinessSummary,
   normalizeStudentProfile,
+  resolveAdminStudentBackLink,
   resolveStudentDocument,
   type StudentAccessStatus,
   type StudentDocumentStatus,
@@ -29,6 +30,7 @@ export const revalidate = 0;
 
 interface AdminStudentProfilePageProps {
   params: { studentId: string };
+  searchParams?: { returnTo?: string | string[] };
 }
 
 interface StudentDetailData {
@@ -243,7 +245,11 @@ function SectionError({ message }: { message: string }) {
   );
 }
 
-export default async function AdminStudentProfilePage({ params }: AdminStudentProfilePageProps) {
+export default async function AdminStudentProfilePage({
+  params,
+  searchParams,
+}: AdminStudentProfilePageProps) {
+  const backLink = resolveAdminStudentBackLink(searchParams?.returnTo);
   const result = await loadStudentDetail(params.studentId);
   if (result.kind === 'not_found') {
     notFound();
@@ -253,11 +259,11 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
     return (
       <div className="space-y-6 pb-16">
         <Link
-          href="/admin-interviews"
+          href={backLink.href}
           className="inline-flex items-center gap-2 text-sm font-medium text-stone-400 transition hover:text-orange-300"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          Back to viva reviews
+          {backLink.label}
         </Link>
 
         <section
@@ -272,17 +278,17 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
               <p className="font-mono text-xs uppercase tracking-wider text-red-300">Load error</p>
               <h1 className="text-xl font-semibold text-stone-100">{result.message}</h1>
               <p className="text-sm text-stone-400">
-                A database error prevented loading this student record. Retry the request or return to viva reviews.
+                A database error prevented loading this student record. Retry the request or return to the previous page.
               </p>
             </div>
           </div>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <AdminRetryButton />
             <Link
-              href="/admin-interviews"
+              href={backLink.href}
               className="inline-flex items-center rounded-lg border border-stone-700 bg-stone-950 px-4 py-2 text-xs font-medium text-stone-200 transition hover:border-orange-500/50 hover:text-orange-300"
             >
-              Back to viva reviews
+              {backLink.label}
             </Link>
           </div>
         </section>
@@ -316,11 +322,11 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
   return (
     <div className="space-y-6 pb-16">
       <Link
-        href="/admin-interviews"
+        href={backLink.href}
         className="inline-flex items-center gap-2 text-sm font-medium text-stone-400 transition hover:text-orange-300"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-        Back to viva reviews
+        {backLink.label}
       </Link>
 
       <section className="rounded-2xl border border-stone-800 bg-stone-900 p-6 shadow-md shadow-black/40 sm:p-8">

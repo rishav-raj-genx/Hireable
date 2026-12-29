@@ -14,6 +14,7 @@ import {
   Menu,
   Mic2,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { HireableLogo } from '@/components/brand/hireable-logo';
@@ -24,6 +25,7 @@ import { useAuthStore } from '@/stores/auth-store';
 
 export const ADMIN_NAV_ITEMS = [
   { href: '/admin-dashboard', label: 'Command center', icon: Building2 },
+  { href: '/admin-students', label: 'Students', icon: Users },
   { href: '/admin-jobs', label: 'Post jobs', icon: BriefcaseBusiness },
   { href: '/admin-interviews', label: 'Review vivas', icon: Mic2 },
 ] as const;
