@@ -11,9 +11,27 @@ import re
 from collections.abc import Mapping
 from urllib import error, request
 
+from typing import Literal
+
 from pypdf import PdfReader
 
 from scoring.schemas import CONTRACT_VERSION, InterviewContext
+
+_PLACEHOLDER_RESUME_PATTERNS = (
+    re.compile(r"^\s*resume\s+reference\s*:", re.IGNORECASE),
+    re.compile(r"^\s*\[(?:provisional|unknown|placeholder|unparsed|missing|todo|n/?a)\b[^\]]*\]\s*$", re.IGNORECASE),
+    re.compile(r"\bcandidate\s+resume\s+pdf\s+not\s+uploaded\b", re.IGNORECASE),
+)
+
+
+def is_placeholder_resume_text(value: str | None) -> bool:
+    """Return True when text is blank or an internal unparsed-resume placeholder."""
+    if not isinstance(value, str):
+        return True
+    cleaned = value.strip()
+    if not cleaned:
+        return True
+    return any(pattern.search(cleaned) for pattern in _PLACEHOLDER_RESUME_PATTERNS)
 
 SECTION_HEADINGS = {
     "education",
@@ -96,8 +114,10 @@ def adapt_resume(resume: object | None) -> InterviewContext:
     experience = _texts(resume_data.get("experience")) or _section_lines(parsed_text, "experience")
     education = _texts(resume_data.get("education")) or _section_lines(parsed_text, "education")
 
-    if not parsed_text or parsed_text.startswith("Resume reference:"):
-        parsed_text = "[Provisional - candidate resume PDF not uploaded or parsed; using profile claims]"
+    resume_status: Literal["parsed", "unknown"] = "parsed"
+    if is_placeholder_resume_text(parsed_text):
+        parsed_text = ""
+        resume_status = "unknown"
 
     return InterviewContext(
         contract_version=CONTRACT_VERSION,
@@ -115,6 +135,7 @@ def adapt_resume(resume: object | None) -> InterviewContext:
             or job.get("title")
         ),
         summary=parsed_text,
+        resume_status=resume_status,
         skills=skills,
         projects=projects,
         experience=experience,

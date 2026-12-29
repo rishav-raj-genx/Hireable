@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 
+from agent.context_adapter import is_placeholder_resume_text
 from agent.providers import InterviewLLM
 from scoring.prompt import (
     SCORING_SYSTEM_PROMPT,
@@ -101,11 +102,15 @@ class InterviewSession:
             raise ValueError(f"cannot start session in state '{self.state.value}'")
         self.state = SessionState.IN_PROGRESS
         name = f" {self.context.candidate_name}" if self.context.candidate_name else ""
+        focus_summary = (
+            "your background, technical depth, architectural trade-offs, and teamwork experience"
+            if is_engineering_role(self.context, self.config)
+            else "your background, practical problem-solving, judgment, and teamwork experience"
+        )
         text = (
             f"Hi{name}, welcome to your mock interview. "
             f"This session is configured for about {self.target_duration_minutes} minutes. "
-            "We will explore your background, technical depth, architectural trade-offs, "
-            "and teamwork experience with adaptive follow-ups where helpful. "
+            f"We will explore {focus_summary} with adaptive follow-ups where helpful. "
             "Let’s begin."
         )
         self._record_turn(speaker="ai", text=text)
@@ -964,6 +969,11 @@ def build_agent_system_prompt(context: InterviewContext, config: SessionConfig) 
     session_label = "technical and behavioral" if is_eng else "role-specific and behavioral"
     closing_instruction = build_coding_round_instruction(context, config)
     role_job_context = build_role_and_job_context_block(context, config)
+    resume_unknown_note = (
+        "- Resume status: unknown (not uploaded or parsed). Treat missing resume details as unknown and never fabricate or read bracketed placeholders aloud.\n"
+        if context.resume_status == "unknown" or is_placeholder_resume_text(context.summary)
+        else ""
+    )
 
     return (
         f"You are an experienced, empathetic, and professional mock interviewer conducting a {config.target_duration_minutes}-minute "
@@ -979,21 +989,33 @@ def build_agent_system_prompt(context: InterviewContext, config: SessionConfig) 
         f"{difficulty_instructions}"
         f"- Target {config.target_duration_minutes} minutes and wrap up by {config.effective_max_minutes} minutes.\n"
         "- Never reveal live scores or grading during the conversation.\n"
+        f"{resume_unknown_note}"
         f"{closing_instruction}"
     )
+
+
+def _clean_spoken_claim(value: str, limit: int = 180) -> str:
+    if is_placeholder_resume_text(value):
+        return ""
+    return _shorten(value, limit=limit)
 
 
 def build_question_plan(context: InterviewContext, config: SessionConfig) -> list[QuestionItem]:
     """Build a structured, configurable question plan with one concise question per turn."""
     is_eng = is_engineering_role(context, config)
     is_frontend = _is_frontend_role(context, config)
-    role = _shorten(context.target_role) or "your target role"
-    project = _shorten(context.projects[0]) if context.projects else ""
-    skill = _shorten(config.focus_topics[0]) if config.focus_topics else (
-        _shorten(context.skills[0]) if context.skills else ""
+    role = _clean_spoken_claim(context.target_role) or "your target role"
+    verified_projects = [
+        cleaned
+        for item in context.projects
+        if (cleaned := _clean_spoken_claim(item))
+    ]
+    project = verified_projects[0] if verified_projects else ""
+    skill = _clean_spoken_claim(config.focus_topics[0]) if config.focus_topics else (
+        _clean_spoken_claim(context.skills[0]) if context.skills else ""
     )
-    experience = _shorten(context.experience[0]) if context.experience else ""
-    resume_detail = _shorten(context.summary)
+    experience = _clean_spoken_claim(context.experience[0]) if context.experience else ""
+    resume_detail = _clean_spoken_claim(context.summary)
 
     project_focus = project or resume_detail or "the strongest project on your resume"
     skill_focus = skill or ("your primary technical skill" if is_eng else "your primary skill")
@@ -1013,7 +1035,7 @@ def build_question_plan(context: InterviewContext, config: SessionConfig) -> lis
 
     # 2. Project Deep-Dive(s) - Supports up to 3 deep-dives matching SessionConfig
     for idx in range(config.project_deep_dive_count):
-        proj_text = (_shorten(context.projects[idx]) if idx < len(context.projects) else "") or project_focus
+        proj_text = (verified_projects[idx] if idx < len(verified_projects) else "") or project_focus
         if idx == 0:
             items.append(
                 QuestionItem(
@@ -1135,7 +1157,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
     ]
     if any(phrase in clean for phrase in unsure_phrases):
         return (
-            "Understood, that's completely fair! In engineering, knowing the bounds of your "
+            "Understood, that's completely fair! Knowing the bounds of your "
             "experience is valuable. Let's explore another area."
         )
 

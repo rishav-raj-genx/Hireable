@@ -45,7 +45,7 @@ except ImportError:
     inference = None  # type: ignore[assignment]
     ChatMessage = object  # type: ignore[misc,assignment]
 
-from agent.context_adapter import adapt_resume
+from agent.context_adapter import adapt_resume, is_placeholder_resume_text
 from agent.finalizer import InterviewFinalizer
 from agent.livekit_events import (
     encode_event,
@@ -986,7 +986,7 @@ def _session_config_from_metadata(
         technical_question_count=technical_count,
         project_deep_dive_count=project_count,
         hr_question_count=hr_count,
-        role_category=context.target_role or "backend",
+        role_category=context.target_role.strip(),
         difficulty=difficulty,
         focus_topics=focus_topics,
         experience_level=experience_level,
@@ -1065,6 +1065,18 @@ def _interview_instructions(context: InterviewContext, config: SessionConfig) ->
     closing_instruction = build_coding_round_instruction(context, config)
     role_job_context = build_role_and_job_context_block(context, config)
 
+    resume_unknown = context.resume_status == "unknown" or is_placeholder_resume_text(context.summary)
+    prompt_context = (
+        context.model_copy(update={"summary": "", "resume_status": "unknown"})
+        if resume_unknown
+        else context
+    )
+    resume_unknown_note = (
+        "- Resume status: unknown (not uploaded or parsed). Treat missing resume details as unknown and never fabricate or read internal bracketed placeholders aloud.\n"
+        if resume_unknown
+        else ""
+    )
+
     return (
         f"You are an experienced, empathetic, and professional mock interviewer conducting a {config.target_duration_minutes}-minute "
         f"{session_label} session for the {role_label} position.\n\n"
@@ -1081,8 +1093,9 @@ def _interview_instructions(context: InterviewContext, config: SessionConfig) ->
         f"{difficulty_instructions}"
         f"- Target {config.target_duration_minutes} minutes and wrap up by {config.effective_max_minutes} minutes.\n"
         "- Never reveal live scores or grading during the conversation.\n"
+        f"{resume_unknown_note}"
         f"{closing_instruction}"
-        f"- Verified Candidate Context: {context.model_dump_json(exclude_none=True)}\n\n"
+        f"- Verified Candidate Context: {prompt_context.model_dump_json(exclude_none=True)}\n\n"
         "When all questions are answered or when the candidate asks to finish, warmly thank them for their time, acknowledge the conclusion of the session, and explain that detailed diagnostic feedback is ready on their dashboard."
     )
 

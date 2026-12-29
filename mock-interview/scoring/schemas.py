@@ -21,6 +21,7 @@ class InterviewContext(BaseModel):
     candidate_name: str = ""
     target_role: str = ""
     summary: str = ""
+    resume_status: Literal["parsed", "unknown"] | None = None
     skills: list[str] = Field(default_factory=list)
     projects: list[str] = Field(default_factory=list)
     experience: list[str] = Field(default_factory=list)
@@ -45,7 +46,7 @@ class SessionConfig(BaseModel):
     technical_question_count: int = Field(default=6, ge=1, le=12)
     project_deep_dive_count: int = Field(default=1, ge=1, le=3)
     hr_question_count: int = Field(default=1, ge=1, le=3)
-    role_category: str = "backend"
+    role_category: str = ""
     difficulty: Literal["easy", "medium", "hard", "adaptive"] = "medium"
     focus_topics: list[str] = Field(default_factory=list, max_length=8)
     experience_level: str = "entry_level"
