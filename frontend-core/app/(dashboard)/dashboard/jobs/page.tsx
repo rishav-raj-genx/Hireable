@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { Radar } from 'lucide-react';
 import {
   DISCOVERED_JOB_COLUMNS,
@@ -9,16 +10,33 @@ import {
 import { createServerSessionClient } from '@/lib/supabase-session-server';
 import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 import { discoverAndCacheJobs } from '@/lib/jsearch-service';
-import { JobsFeedClient, type CandidateMatchProfile } from '@/components/jobs/JobsFeedClient';
+import {
+  JobsFeedClient,
+  type CandidateMatchProfile,
+  type JobFeedFilters,
+} from '@/components/jobs/JobsFeedClient';
 import type { DiscoveredJob } from '@/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+interface JobsPageProps {
+  searchParams?: {
+    role?: string | string[];
+    city?: string | string[];
+    source?: string | string[];
+  };
+}
+
 interface JobDiscoveryResult {
   profile: CandidateMatchProfile | null;
   jobs: DiscoveredJob[];
   error: string | null;
+}
+
+function readQueryParam(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 function readTargetRole(value: unknown): string {
@@ -33,7 +51,7 @@ function readProfileSkills(value: unknown): string[] {
   return normalizeProfileSkills(record.skills);
 }
 
-async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
+async function loadJobDiscovery(initialFilters: JobFeedFilters): Promise<JobDiscoveryResult> {
   try {
     const supabase = createServerSessionClient();
     const { data: authData } = await supabase.auth.getUser();
@@ -122,7 +140,12 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       }
     }
 
-    const effectiveJobs = roleFilteredJobs.length > 0 ? roleFilteredJobs : normalizedJobs;
+    const hasExplicitFilters = Boolean(initialFilters.role || initialFilters.city || initialFilters.source);
+    const effectiveJobs = hasExplicitFilters
+      ? normalizedJobs
+      : roleFilteredJobs.length > 0
+        ? roleFilteredJobs
+        : normalizedJobs;
     return {
       profile,
       jobs: personalizeAndRankDiscoveredJobs(effectiveJobs, profile?.skills ?? []),
@@ -137,8 +160,13 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
   }
 }
 
-export default async function JobsPage() {
-  const { profile, jobs, error } = await loadJobDiscovery();
+export default async function JobsPage({ searchParams }: JobsPageProps) {
+  const initialFilters: JobFeedFilters = {
+    role: readQueryParam(searchParams?.role),
+    city: readQueryParam(searchParams?.city),
+    source: readQueryParam(searchParams?.source),
+  };
+  const { profile, jobs, error } = await loadJobDiscovery(initialFilters);
 
   return (
     <div className="relative min-h-screen pb-24">
@@ -168,11 +196,14 @@ export default async function JobsPage() {
         </div>
       </header>
 
-      <JobsFeedClient
-        profile={profile}
-        initialJobs={jobs}
-        initialError={error}
-      />
+      <Suspense fallback={null}>
+        <JobsFeedClient
+          profile={profile}
+          initialJobs={jobs}
+          initialError={error}
+          initialFilters={initialFilters}
+        />
+      </Suspense>
     </div>
   );
 }

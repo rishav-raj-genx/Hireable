@@ -1,7 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { BriefcaseBusiness, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/shared/page-header';
@@ -19,9 +19,34 @@ import { matchesJobProfile } from '@/lib/job-matching';
 
 type JobsTab = 'matched' | 'official' | 'tracker';
 
+function parseJobsTab(raw: string | null): JobsTab {
+  if (raw === 'official' || raw === 'tracker') return raw;
+  return 'matched';
+}
+
 function JobsWorkspace() {
   const params = useSearchParams();
-  const [tab, setTab] = useState<JobsTab>(params.get('tab') === 'tracker' ? 'tracker' : 'matched');
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchKey = params.toString();
+  const [tab, setTab] = useState<JobsTab>(() => parseJobsTab(params.get('tab')));
+
+  useEffect(() => {
+    const nextTab = parseJobsTab(new URLSearchParams(searchKey).get('tab'));
+    setTab((current) => (current === nextTab ? current : nextTab));
+  }, [searchKey]);
+
+  const selectTab = useCallback((nextTab: JobsTab) => {
+    setTab(nextTab);
+    const nextParams = new URLSearchParams(params.toString());
+    if (nextTab === 'matched') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', nextTab);
+    }
+    const query = nextParams.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [params, pathname, router]);
   const [discoveredMatches, setDiscoveredMatches] = useState<JobPosting[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
@@ -144,7 +169,7 @@ function JobsWorkspace() {
             type="button"
             role="tab"
             aria-selected={tab === item.id}
-            onClick={() => setTab(item.id)}
+            onClick={() => selectTab(item.id)}
             className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
               tab === item.id
                 ? 'border border-stone-700 bg-stone-800 text-stone-100 shadow-none'
@@ -194,7 +219,7 @@ function JobsWorkspace() {
             description="Apply to a matched opportunity or log an application to view your stage progression."
             action={
               <Button
-                onClick={() => setTab('matched')}
+                onClick={() => selectTab('matched')}
                 className="rounded-lg bg-[#D93829] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#C22F21]"
               >
                 Discover Jobs
