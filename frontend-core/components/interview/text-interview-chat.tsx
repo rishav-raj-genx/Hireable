@@ -28,9 +28,10 @@ import {
 import { CountdownTimer } from '@/components/interview/countdown-timer';
 import { supabase } from '@/lib/supabase-client';
 import { normalizeInterviewResult } from '@/lib/interview-result-adapter';
-import { compileInterviewResults } from '@/lib/voice-speech-engine';
 import type { LiveKitResultsPayload, LiveKitTranscriptEntry } from '@/types';
 import { toast } from 'sonner';
+
+const FINISH_RESULT_TIMEOUT_MS = 30_000;
 
 interface TextInterviewChatProps {
   interviewId: string;
@@ -171,8 +172,9 @@ export function TextInterviewChat({
     () => initialSnapshotRef.current?.draftAnswer ?? ''
   );
   const [isWaitingResponse, setIsWaitingResponse] = useState(false);
-  const [status, setStatus] = useState<'connecting' | 'connected' | 'finishing' | 'error'>('connecting');
+  const [status, setStatus] = useState<'connecting' | 'connected' | 'finishing' | 'pending_scoring' | 'error'>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [finishPendingError, setFinishPendingError] = useState<string | null>(null);
   const [readyToFinish, setReadyToFinish] = useState(
     () => initialSnapshotRef.current?.readyToFinish ?? false
   );
@@ -192,6 +194,21 @@ export function TextInterviewChat({
   const questionCountRef = useRef(questionCount);
   const startedAtRef = useRef(startedAt);
   const onFinishRef = useRef(onFinish);
+  const sessionMetaRef = useRef({
+    targetRole,
+    durationMinutes,
+    topics,
+    difficulty,
+    experienceLevel,
+    jobId,
+    targetCompany,
+    companyType,
+    customInstructions,
+    jobDescription,
+    jobLocation,
+    candidateName,
+    userId,
+  });
   const finishRequestedRef = useRef(false);
   const finishDeliveredRef = useRef(false);
   const finishFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -201,6 +218,21 @@ export function TextInterviewChat({
   questionCountRef.current = questionCount;
   startedAtRef.current = startedAt;
   onFinishRef.current = onFinish;
+  sessionMetaRef.current = {
+    targetRole,
+    durationMinutes,
+    topics,
+    difficulty,
+    experienceLevel,
+    jobId,
+    targetCompany,
+    companyType,
+    customInstructions,
+    jobDescription,
+    jobLocation,
+    candidateName,
+    userId,
+  };
   const statusRef = useRef(status);
   statusRef.current = status;
 
@@ -262,35 +294,36 @@ export function TextInterviewChat({
           const existingMessages = messagesRef.current;
           const existingQuestionCount = questionCountRef.current;
           const shouldResume = existingQuestionCount > 0 || existingMessages.length > 0;
+          const meta = sessionMetaRef.current;
           const sessionConfigPayload = {
-            target_duration_minutes: durationMinutes,
-            role_category: targetRole,
-            difficulty,
-            focus_topics: topics || [],
-            experience_level: experienceLevel,
-            job_id: jobId || '',
-            target_company: targetCompany || '',
-            company_type: companyType || '',
-            custom_instructions: customInstructions || '',
-            job_description: jobDescription || '',
+            target_duration_minutes: meta.durationMinutes,
+            role_category: meta.targetRole,
+            difficulty: meta.difficulty,
+            focus_topics: meta.topics || [],
+            experience_level: meta.experienceLevel,
+            job_id: meta.jobId || '',
+            target_company: meta.targetCompany || '',
+            company_type: meta.companyType || '',
+            custom_instructions: meta.customInstructions || '',
+            job_description: meta.jobDescription || '',
           };
           const resumePayload = {
-            name: candidateName?.trim() || 'Candidate',
-            target_role: targetRole,
-            text: topics?.length ? `Key topics: ${topics.join(', ')}` : targetRole,
-            jobId: jobId || undefined,
-            targetCompany: targetCompany || undefined,
-            companyType: companyType || undefined,
-            customInstructions: customInstructions || undefined,
-            jobDescription: jobDescription || undefined,
+            name: meta.candidateName?.trim() || 'Candidate',
+            target_role: meta.targetRole,
+            text: meta.topics?.length ? `Key topics: ${meta.topics.join(', ')}` : meta.targetRole,
+            jobId: meta.jobId || undefined,
+            targetCompany: meta.targetCompany || undefined,
+            companyType: meta.companyType || undefined,
+            customInstructions: meta.customInstructions || undefined,
+            jobDescription: meta.jobDescription || undefined,
             job:
-              jobId || targetCompany || jobDescription || jobLocation
+              meta.jobId || meta.targetCompany || meta.jobDescription || meta.jobLocation
                 ? {
-                    id: jobId || undefined,
-                    title: targetRole,
-                    company: targetCompany || undefined,
-                    location: jobLocation || undefined,
-                    description: jobDescription || undefined,
+                    id: meta.jobId || undefined,
+                    title: meta.targetRole,
+                    company: meta.targetCompany || undefined,
+                    location: meta.jobLocation || undefined,
+                    description: meta.jobDescription || undefined,
                   }
                 : undefined,
           };
@@ -306,7 +339,7 @@ export function TextInterviewChat({
                 event: 'resume',
                 interview_id: interviewId,
                 auth_token: authToken,
-                student_id: userId,
+                student_id: meta.userId,
                 question_number: existingQuestionCount,
                 transcript: toBackendTranscriptTurns(existingMessages, currentStartedAt),
                 elapsed_seconds: Number.isFinite(elapsedSeconds) ? elapsedSeconds : undefined,
@@ -320,7 +353,7 @@ export function TextInterviewChat({
                 event: 'start',
                 interview_id: interviewId,
                 auth_token: authToken,
-                student_id: userId,
+                student_id: meta.userId,
                 session_config: sessionConfigPayload,
                 resume: resumePayload,
               })
@@ -391,6 +424,7 @@ export function TextInterviewChat({
             } else if (data.event === 'result') {
               if (finishDeliveredRef.current) return;
               finishDeliveredRef.current = true;
+              setFinishPendingError(null);
               if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
               const rawResult = data.result || data;
               const normalized = normalizeInterviewResult(rawResult);
@@ -405,7 +439,14 @@ export function TextInterviewChat({
               })();
             } else if (data.event === 'error') {
               const msg = String(data.message || 'Interview socket error');
-              setErrorMessage(msg);
+              if (statusRef.current === 'finishing' && !finishDeliveredRef.current) {
+                if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
+                finishRequestedRef.current = false;
+                setStatus('pending_scoring');
+                setFinishPendingError(msg);
+              } else {
+                setErrorMessage(msg);
+              }
               toast.error(msg);
               setIsWaitingResponse(false);
             }
@@ -421,21 +462,30 @@ export function TextInterviewChat({
         };
 
         ws.onclose = () => {
-          if (!isCancelled && statusRef.current !== 'finishing' && !finishDeliveredRef.current) {
-            setStatus('error');
-            setErrorMessage((prev) =>
-              prev || 'Connection lost. Your draft and answers are saved — reconnect to resume.'
+          if (isCancelled || finishDeliveredRef.current) return;
+          if (statusRef.current === 'finishing') {
+            if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
+            finishRequestedRef.current = false;
+            setStatus('pending_scoring');
+            setFinishPendingError(
+              'Connection dropped while waiting for server scoring. Your transcript is saved — retry scoring or reconnect.'
             );
             setIsWaitingResponse(false);
-            if (!hasAutoRetriedRef.current && (questionCountRef.current > 0 || messagesRef.current.length > 0)) {
-              hasAutoRetriedRef.current = true;
-              autoReconnectTimerRef.current = setTimeout(() => {
-                if (!isCancelled && !finishDeliveredRef.current) {
-                  setStatus('connecting');
-                  setReconnectAttempt((attempt) => attempt + 1);
-                }
-              }, 1000);
-            }
+            return;
+          }
+          setStatus('error');
+          setErrorMessage((prev) =>
+            prev || 'Connection lost. Your draft and answers are saved — reconnect to resume.'
+          );
+          setIsWaitingResponse(false);
+          if (!hasAutoRetriedRef.current && (questionCountRef.current > 0 || messagesRef.current.length > 0)) {
+            hasAutoRetriedRef.current = true;
+            autoReconnectTimerRef.current = setTimeout(() => {
+              if (!isCancelled && !finishDeliveredRef.current) {
+                setStatus('connecting');
+                setReconnectAttempt((attempt) => attempt + 1);
+              }
+            }, 1000);
           }
         };
       } catch (err) {
@@ -456,16 +506,7 @@ export function TextInterviewChat({
       if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
       if (autoReconnectTimerRef.current) clearTimeout(autoReconnectTimerRef.current);
     };
-  }, [candidateName, companyType, customInstructions, difficulty, durationMinutes, experienceLevel, interviewId, jobDescription, jobId, jobLocation, reconnectAttempt, targetCompany, targetRole, topics, userId]);
-
-  const deliverFinishedResults = useCallback(async (payload: LiveKitResultsPayload) => {
-    try {
-      await onFinishRef.current(payload, messagesRef.current);
-      clearPersistedTextState(interviewId);
-    } catch {
-      // Preserve persisted draft/transcript when completion persistence fails
-    }
-  }, [interviewId]);
+  }, [interviewId, reconnectAttempt]);
 
   const handleSendAnswer = () => {
     const text = inputAnswer.trim();
@@ -498,36 +539,61 @@ export function TextInterviewChat({
 
   const handleFinish = async () => {
     if (finishRequestedRef.current || finishDeliveredRef.current) return;
-    finishRequestedRef.current = true;
     setShowFinishConfirm(false);
+    setFinishPendingError(null);
+
+    if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
+      finishRequestedRef.current = false;
+      setStatus('pending_scoring');
+      setFinishPendingError(
+        'Cannot request final scoring while disconnected. Your transcript is saved — reconnect and retry scoring.'
+      );
+      return;
+    }
+
+    finishRequestedRef.current = true;
     setStatus('finishing');
     toast.info('Finishing text interview and evaluating rubric...');
 
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      try {
-        socketRef.current.send(JSON.stringify({ event: 'finish' }));
-      } catch {
-        finishDeliveredRef.current = true;
-        const synthesized = compileInterviewResults(targetRole, messagesRef.current);
-        synthesized.transcript = messagesRef.current;
-        await deliverFinishedResults(synthesized);
-        return;
-      }
-
-      // Fallback timeout in case server does not return result event promptly
-      finishFallbackRef.current = setTimeout(() => {
-        if (finishDeliveredRef.current) return;
-        finishDeliveredRef.current = true;
-        const synthesized = compileInterviewResults(targetRole, messagesRef.current);
-        synthesized.transcript = messagesRef.current;
-        void deliverFinishedResults(synthesized);
-      }, 3000);
-    } else {
-      finishDeliveredRef.current = true;
-      const synthesized = compileInterviewResults(targetRole, messagesRef.current);
-      synthesized.transcript = messagesRef.current;
-      await deliverFinishedResults(synthesized);
+    try {
+      socketRef.current.send(JSON.stringify({ event: 'finish' }));
+    } catch {
+      finishRequestedRef.current = false;
+      setStatus('pending_scoring');
+      setFinishPendingError(
+        'Failed to request final scoring. Your transcript is saved — reconnect and retry scoring.'
+      );
+      return;
     }
+
+    if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
+    // Do not fabricate a score if server scoring is slow; surface a retryable pending state
+    // while keeping finishDeliveredRef false so a late authoritative result is still accepted.
+    finishFallbackRef.current = setTimeout(() => {
+      if (finishDeliveredRef.current) return;
+      finishRequestedRef.current = false;
+      setStatus('pending_scoring');
+      setFinishPendingError(
+        'Final server evaluation is taking longer than expected. Your answers are saved — retry scoring or reconnect to check status.'
+      );
+    }, FINISH_RESULT_TIMEOUT_MS);
+  };
+
+  const handleReconnect = () => {
+    hasAutoRetriedRef.current = false;
+    finishRequestedRef.current = false;
+    setFinishPendingError(null);
+    setErrorMessage(null);
+    setStatus('connecting');
+    setReconnectAttempt((attempt) => attempt + 1);
+  };
+
+  const handleRetryScoring = () => {
+    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+      void handleFinish();
+      return;
+    }
+    handleReconnect();
   };
 
   const studentAnswerCount = messages.filter((entry) => entry.speaker === 'student').length;
@@ -574,6 +640,44 @@ export function TextInterviewChat({
               </div>
             )}
 
+            {status === 'finishing' && (
+              <div className="flex items-center gap-2 rounded-xl border border-stone-800 bg-stone-900/70 p-4 text-xs text-stone-300">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-red-400" />
+                <span>Waiting for authoritative server evaluation (this can take up to 30 seconds)...</span>
+              </div>
+            )}
+
+            {status === 'pending_scoring' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-800/60 bg-amber-950/30 p-4 text-xs text-amber-200">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    {finishPendingError || 'Final server evaluation is still pending. Your answers are saved.'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleRetryScoring}
+                    className="h-7 border-amber-700/70 bg-amber-950/50 text-amber-100 hover:bg-amber-900/50 text-xs gap-1.5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Retry scoring
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleReconnect}
+                    className="h-7 text-amber-200 hover:bg-amber-900/40 text-xs"
+                  >
+                    Reconnect &amp; Resume
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {status === 'error' && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-900/50 bg-red-950/30 p-4 text-xs text-red-300">
                 <div className="flex items-center gap-2">
@@ -584,12 +688,7 @@ export function TextInterviewChat({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    hasAutoRetriedRef.current = false;
-                    setStatus('connecting');
-                    setErrorMessage(null);
-                    setReconnectAttempt((attempt) => attempt + 1);
-                  }}
+                  onClick={handleReconnect}
                   className="h-7 border-red-800 bg-red-950/50 text-red-100 hover:bg-red-900/60 text-xs gap-1.5"
                 >
                   <RotateCcw className="h-3.5 w-3.5" /> Reconnect &amp; Resume
@@ -677,7 +776,7 @@ export function TextInterviewChat({
                   <Button
                     type="button"
                     onClick={() => setShowFinishConfirm(true)}
-                    disabled={status === 'finishing'}
+                    disabled={status === 'finishing' || status === 'pending_scoring'}
                     className="bg-orange-600 hover:bg-orange-700 text-white font-semibold text-xs px-4 py-2 rounded-xl gap-1.5 shadow-md shadow-black/40"
                   >
                     <Sparkles className="h-3.5 w-3.5" /> Finish &amp; Score

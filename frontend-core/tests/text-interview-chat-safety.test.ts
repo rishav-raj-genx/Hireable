@@ -253,4 +253,151 @@ describe('Issue #61: TextInterviewChat persistence, reconnect, and confirmations
     fireEvent.click(screen.getByRole('button', { name: /Reconnect & Resume/i }));
     await waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2));
   });
+
+  it('Issue #60: never restarts WebSocket when parent re-renders with new inline callbacks, topics, or metadata', async () => {
+    const { rerender } = render(
+      React.createElement(TextInterviewChat, {
+        interviewId: 'intv_60_stable',
+        targetRole: 'Backend Engineer',
+        durationMinutes: 15,
+        topics: ['Queues'],
+        onFinish: async () => undefined,
+      }),
+    );
+
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    await act(async () => {
+      sockets[0].onmessage?.({
+        data: JSON.stringify({ event: 'question', text: 'Question 2: explain backpressure.' }),
+      });
+    });
+    expect(screen.getByText('Question #1')).toBeTruthy();
+
+    rerender(
+      React.createElement(TextInterviewChat, {
+        interviewId: 'intv_60_stable',
+        targetRole: 'Senior Backend Engineer',
+        durationMinutes: 20,
+        topics: ['Queues', 'Caching'],
+        jobDescription: 'Async metadata loaded after mount',
+        onFinish: async () => undefined,
+      }),
+    );
+
+    expect(sockets).toHaveLength(1);
+    expect(screen.getByText('Question 2: explain backpressure.')).toBeTruthy();
+  });
+
+  it('Issue #60: waits for server scoring instead of fabricating 58/100 after 3s, surfaces retryable pending state, and accepts late result', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const onFinish = vi.fn().mockResolvedValue(undefined);
+      sessionStorage.setItem(
+        'text_interview_state_intv_60_slow',
+        JSON.stringify({
+          messages: [
+            { id: 'q1', speaker: 'interviewer', text: 'Explain indexes.', timestamp: Date.now() - 10_000, final: true },
+            { id: 'a1', speaker: 'student', text: 'B-trees speed up lookups.', timestamp: Date.now() - 5_000, final: true },
+          ],
+          questionCount: 3,
+          draftAnswer: '',
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
+          readyToFinish: true,
+        }),
+      );
+
+      render(
+        React.createElement(TextInterviewChat, {
+          interviewId: 'intv_60_slow',
+          targetRole: 'Backend Engineer',
+          durationMinutes: 15,
+          onFinish,
+        }),
+      );
+
+      await waitFor(() => expect(sockets).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: /Finish & Score/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Finish & submit/i }));
+
+      await waitFor(() => {
+        expect(sockets[0].sent.some((raw) => raw.includes('"event":"finish"'))).toBe(true);
+      });
+
+      // Past the old 3s fake-score window — must still wait honestly
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(onFinish).not.toHaveBeenCalled();
+      expect(screen.getByText(/Waiting for authoritative server evaluation/i)).toBeTruthy();
+
+      // Past the 30s timeout — must show retryable pending state without fabricating a score
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(26_000);
+      });
+      expect(onFinish).not.toHaveBeenCalled();
+      expect(screen.getByText(/taking longer than expected/i)).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Retry scoring/i })).toBeTruthy();
+      expect(sessionStorage.getItem('text_interview_state_intv_60_slow')).not.toBeNull();
+
+      // Late authoritative server result must still be accepted
+      await act(async () => {
+        sockets[0].onmessage?.({
+          data: JSON.stringify({
+            event: 'result',
+            result: { interview_score: 84, summary: 'Authoritative server evaluation.' },
+          }),
+        });
+      });
+      await waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
+      const payload = onFinish.mock.calls[0][0] as { finalScore: number; summary: string };
+      expect(payload.finalScore).toBe(84);
+      expect(payload.summary).toBe('Authoritative server evaluation.');
+      expect(sessionStorage.getItem('text_interview_state_intv_60_slow')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Issue #60: enters retryable pending state instead of fabricating scores when socket is closed or drops during finish', async () => {
+    const onFinish = vi.fn().mockResolvedValue(undefined);
+    sessionStorage.setItem(
+      'text_interview_state_intv_60_drop',
+      JSON.stringify({
+        messages: [
+          { id: 'q1', speaker: 'interviewer', text: 'Explain ACID.', timestamp: Date.now() - 10_000, final: true },
+          { id: 'a1', speaker: 'student', text: 'Atomicity, consistency, isolation, durability.', timestamp: Date.now() - 5_000, final: true },
+        ],
+        questionCount: 3,
+        draftAnswer: '',
+        startedAt: new Date(Date.now() - 60_000).toISOString(),
+        readyToFinish: true,
+      }),
+    );
+
+    render(
+      React.createElement(TextInterviewChat, {
+        interviewId: 'intv_60_drop',
+        targetRole: 'Backend Engineer',
+        durationMinutes: 15,
+        onFinish,
+      }),
+    );
+
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: /Finish & Score/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Finish & submit/i }));
+
+    await waitFor(() => {
+      expect(sockets[0].sent.some((raw) => raw.includes('"event":"finish"'))).toBe(true);
+    });
+
+    act(() => {
+      sockets[0].close();
+    });
+
+    expect(onFinish).not.toHaveBeenCalled();
+    expect(screen.getByText(/Connection dropped while waiting for server scoring/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Retry scoring/i })).toBeTruthy();
+    expect(sessionStorage.getItem('text_interview_state_intv_60_drop')).not.toBeNull();
+  });
 });
