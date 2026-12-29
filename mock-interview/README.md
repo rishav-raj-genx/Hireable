@@ -40,6 +40,43 @@ LiveKit project settings (use the values of your own project):
 The SIP URI is reserved for a later phone-interview integration; the current
 browser flow uses WebRTC rooms.
 
+### Maintainer runbook: worker registration and PII redaction
+
+The `interview-session` Edge Function explicitly dispatches the worker named
+`mock-interview` via `AgentDispatchClient.createDispatch(roomName, "mock-interview", ...)`.
+Creating a room alone does not assign a worker; if `0` workers are registered,
+voice sessions connect with no remote AI participant.
+
+1. **Verify registered workers:** Check LiveKit Cloud → **Agents** (expect at
+   least `1` active `mock-interview` worker) or run:
+   ```bash
+   lk agent list
+   lk agent status
+   ```
+2. **Recover from `0` deployed agents:** Supply the required environment
+   variables from `.env.example` via your deployment secret manager (never commit
+   secrets), then either deploy to LiveKit Cloud or run a persistent self-hosted
+   worker:
+   ```bash
+   # LiveKit Cloud deployment (initial setup uses `lk agent create`, updates use `lk agent deploy`)
+   lk agent deploy
+
+   # Or self-hosted persistent worker (from mock-interview/)
+   uv sync --dev --extra voice
+   uv run python livekit_worker.py start
+   ```
+3. **Verify explicit dispatch:** Dispatch a synthetic test room and confirm the
+   worker registers a dispatch and joins as a remote participant:
+   ```bash
+   lk dispatch create --room <test-room-name> --agent-name mock-interview --metadata '{"interviewId":"smoke-test"}'
+   lk dispatch list --room <test-room-name>
+   ```
+   Clean up the test room after confirming the agent joined.
+4. **Verify PII redaction:** In LiveKit Cloud → **Settings → Agent
+   observability**, confirm **PII redaction** is enabled with the required
+   categories whenever Agent observability is on — otherwise turn Agent
+   observability off until redaction is configured and verified.
+
 The worker uses LiveKit Inference with Deepgram Nova STT, Groq LLM, and
 Deepgram Aura TTS. Configure routes with `LIVEKIT_STT_MODEL`,
 `LIVEKIT_INTERVIEW_MODEL`, and `LIVEKIT_TTS_MODEL`. Set credentials in the
