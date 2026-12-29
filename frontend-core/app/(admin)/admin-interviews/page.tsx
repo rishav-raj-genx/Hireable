@@ -3,10 +3,20 @@ import { AdminInterviewsWorkspace } from '@/components/admin/AdminInterviewsWork
 import { hasAdminRole } from '@/lib/admin-dashboard';
 import {
   ADMIN_INTERVIEW_COLUMNS,
+  ADMIN_INTERVIEW_FILTER_BATCH_LIMIT,
   ADMIN_INTERVIEW_PAGE_SIZE,
+  buildAdminInterviewsHref,
+  matchesAdminInterviewFilters,
   normalizeFacultyVivas,
+  parseAdminInterviewModeFilter,
   parseAdminInterviewPage,
+  parseAdminInterviewReviewFilter,
+  parseAdminInterviewStatusFilter,
+  parseAdminInterviewStudentId,
   resolveInterviewAudioUrls,
+  type AdminInterviewModeFilter,
+  type AdminInterviewReviewFilter,
+  type AdminInterviewStatusFilter,
   type FacultyVivaRecord,
 } from '@/lib/admin-interviews';
 import { INTERVIEW_RECORDING_BUCKET } from '@/lib/interview-recording';
@@ -17,7 +27,13 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 interface AdminInterviewsPageProps {
-  searchParams?: { page?: string | string[] };
+  searchParams?: {
+    page?: string | string[];
+    status?: string | string[];
+    mode?: string | string[];
+    review?: string | string[];
+    studentId?: string | string[];
+  };
 }
 
 interface FacultyVivaData {
@@ -28,12 +44,41 @@ interface FacultyVivaData {
   page: number;
   pageSize: number;
   totalCount: number | null;
+  statusFilter: AdminInterviewStatusFilter;
+  modeFilter: AdminInterviewModeFilter;
+  reviewFilter: AdminInterviewReviewFilter;
+  studentIdFilter: string | null;
 }
 
-async function loadFacultyVivas(requestedPage: number): Promise<FacultyVivaData> {
+async function loadFacultyVivas(params: {
+  requestedPage: number;
+  statusFilter: AdminInterviewStatusFilter;
+  modeFilter: AdminInterviewModeFilter;
+  reviewFilter: AdminInterviewReviewFilter;
+  studentIdFilter: string | null;
+  invalidStudentId: boolean;
+}): Promise<FacultyVivaData> {
+  const {
+    requestedPage,
+    statusFilter,
+    modeFilter,
+    reviewFilter,
+    studentIdFilter,
+    invalidStudentId,
+  } = params;
+  const currentHref = buildAdminInterviewsHref({
+    page: requestedPage,
+    status: statusFilter,
+    mode: modeFilter,
+    review: reviewFilter,
+    studentId: studentIdFilter,
+  });
+
   const supabase = createServerSessionClient();
   const { data: authData, error: authError } = await supabase.auth.getUser();
-  if (authError || !authData.user) redirect('/auth?redirectTo=/admin-interviews');
+  if (authError || !authData.user) {
+    redirect(`/auth?redirectTo=${encodeURIComponent(currentHref)}`);
+  }
 
   const { data: adminProfile, error: profileError } = await supabase
     .from('profiles')
@@ -43,35 +88,72 @@ async function loadFacultyVivas(requestedPage: number): Promise<FacultyVivaData>
   const adminProfileValue: unknown = adminProfile;
   if (profileError || !hasAdminRole(adminProfileValue)) redirect('/dashboard');
 
+  if (invalidStudentId) {
+    return {
+      interviews: [],
+      error: 'Invalid student filter identifier.',
+      profilesError: null,
+      overrideHistoryError: null,
+      page: requestedPage,
+      pageSize: ADMIN_INTERVIEW_PAGE_SIZE,
+      totalCount: null,
+      statusFilter,
+      modeFilter,
+      reviewFilter,
+      studentIdFilter: null,
+    };
+  }
+
+  const needsInMemoryFilter = modeFilter !== 'all' || reviewFilter !== 'all';
   const from = (requestedPage - 1) * ADMIN_INTERVIEW_PAGE_SIZE;
   const to = from + ADMIN_INTERVIEW_PAGE_SIZE - 1;
 
   try {
     const supabaseAdmin = createSupabaseServiceClient();
 
-    const { data: completedVivas, error: sessionError, count } = await supabaseAdmin
+    let sessionQuery = supabaseAdmin
       .from('interview_sessions')
-      .select(ADMIN_INTERVIEW_COLUMNS, { count: 'exact' })
-      .eq('status', 'completed')
+      .select(ADMIN_INTERVIEW_COLUMNS, { count: 'exact' });
+
+    if (studentIdFilter) {
+      sessionQuery = sessionQuery.or(
+        `student_id.eq.${studentIdFilter},user_id.eq.${studentIdFilter}`,
+      );
+    }
+    if (statusFilter !== 'all') {
+      sessionQuery = sessionQuery.eq('status', statusFilter);
+    }
+
+    const orderedQuery = sessionQuery
       .order('completed_at', { ascending: false, nullsFirst: false })
-      .order('created_at', { ascending: false })
-      .range(from, to);
+      .order('created_at', { ascending: false });
+
+    const { data: fetchedSessions, error: sessionError, count } = needsInMemoryFilter
+      ? await orderedQuery.range(0, ADMIN_INTERVIEW_FILTER_BATCH_LIMIT - 1)
+      : await orderedQuery.range(from, to);
 
     if (sessionError) {
       console.error('Admin Viva Fetch Error:', sessionError);
       return {
         interviews: [],
-        error: 'Completed viva sessions could not be loaded.',
+        error:
+          statusFilter === 'completed'
+            ? 'Completed viva sessions could not be loaded.'
+            : 'Interview sessions could not be loaded.',
         profilesError: null,
         overrideHistoryError: null,
         page: requestedPage,
         pageSize: ADMIN_INTERVIEW_PAGE_SIZE,
         totalCount: null,
+        statusFilter,
+        modeFilter,
+        reviewFilter,
+        studentIdFilter,
       };
     }
 
-    const sessionRows = Array.isArray(completedVivas)
-      ? (completedVivas as unknown as Array<Record<string, unknown>>)
+    const sessionRows = Array.isArray(fetchedSessions)
+      ? (fetchedSessions as unknown as Array<Record<string, unknown>>)
       : [];
     const totalCount = typeof count === 'number' && Number.isFinite(count) ? count : sessionRows.length;
     const studentIds = Array.from(
@@ -122,9 +204,17 @@ async function loadFacultyVivas(requestedPage: number): Promise<FacultyVivaData>
       }
     }
 
-    const normalized = normalizeFacultyVivas(completedVivas, candidateProfiles, overrideRows);
+    const normalized = normalizeFacultyVivas(fetchedSessions, candidateProfiles, overrideRows);
+    const filtered = needsInMemoryFilter
+      ? normalized.filter((record) =>
+          matchesAdminInterviewFilters(record, { mode: modeFilter, review: reviewFilter }),
+        )
+      : normalized;
+    const pagedRecords = needsInMemoryFilter ? filtered.slice(from, to + 1) : filtered;
+    const resolvedTotalCount = needsInMemoryFilter ? filtered.length : totalCount;
+
     const withFreshAudio = await resolveInterviewAudioUrls(
-      normalized,
+      pagedRecords,
       supabaseAdmin.storage.from(INTERVIEW_RECORDING_BUCKET),
     );
 
@@ -135,25 +225,48 @@ async function loadFacultyVivas(requestedPage: number): Promise<FacultyVivaData>
       overrideHistoryError,
       page: requestedPage,
       pageSize: ADMIN_INTERVIEW_PAGE_SIZE,
-      totalCount,
+      totalCount: resolvedTotalCount,
+      statusFilter,
+      modeFilter,
+      reviewFilter,
+      studentIdFilter,
     };
   } catch (err) {
     console.error('Admin Viva Fetch Error:', err);
     return {
       interviews: [],
-      error: 'Completed viva sessions could not be loaded.',
+      error:
+        statusFilter === 'completed'
+          ? 'Completed viva sessions could not be loaded.'
+          : 'Interview sessions could not be loaded.',
       profilesError: null,
       overrideHistoryError: null,
       page: requestedPage,
       pageSize: ADMIN_INTERVIEW_PAGE_SIZE,
       totalCount: null,
+      statusFilter,
+      modeFilter,
+      reviewFilter,
+      studentIdFilter,
     };
   }
 }
 
 export default async function AdminInterviewsPage({ searchParams }: AdminInterviewsPageProps) {
   const page = parseAdminInterviewPage(searchParams?.page);
-  const data = await loadFacultyVivas(page);
+  const statusFilter = parseAdminInterviewStatusFilter(searchParams?.status);
+  const modeFilter = parseAdminInterviewModeFilter(searchParams?.mode);
+  const reviewFilter = parseAdminInterviewReviewFilter(searchParams?.review);
+  const parsedStudent = parseAdminInterviewStudentId(searchParams?.studentId);
+  const data = await loadFacultyVivas({
+    requestedPage: page,
+    statusFilter,
+    modeFilter,
+    reviewFilter,
+    studentIdFilter: parsedStudent.studentId,
+    invalidStudentId: parsedStudent.invalid,
+  });
+
   return (
     <AdminInterviewsWorkspace
       interviews={data.interviews}
@@ -163,6 +276,10 @@ export default async function AdminInterviewsPage({ searchParams }: AdminIntervi
       page={data.page}
       pageSize={data.pageSize}
       totalCount={data.totalCount}
+      statusFilter={data.statusFilter}
+      modeFilter={data.modeFilter}
+      reviewFilter={data.reviewFilter}
+      studentIdFilter={data.studentIdFilter}
     />
   );
 }

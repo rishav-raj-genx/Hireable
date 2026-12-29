@@ -4,6 +4,14 @@ import { AlertTriangle, ArrowLeft, Download, ExternalLink, FileCheck2, FileWarni
 import { AdminRetryButton } from '@/components/admin/AdminRetryButton';
 import { hasAdminRole } from '@/lib/admin-dashboard';
 import {
+  buildAdminInterviewsHref,
+  formatAdminDateTimeUtc,
+  formatInterviewStatusLabel,
+  normalizeStudentInterviewHistory,
+  type AdminInterviewStatus,
+  type StudentInterviewHistoryItem,
+} from '@/lib/admin-interviews';
+import {
   ADMIN_STUDENT_INTERVIEW_COLUMNS,
   ADMIN_STUDENT_PROFILE_COLUMNS,
   formatCurrentAccessLabel,
@@ -44,6 +52,7 @@ interface StudentDetailData {
   readiness: StudentReadinessSummary | null;
   readinessError: string | null;
   interviews: StudentInterviewSummary;
+  interviewHistory: StudentInterviewHistoryItem[];
   interviewsError: string | null;
   accessStatus: StudentAccessStatus;
   documents: StudentDocumentStatus[];
@@ -85,6 +94,20 @@ function documentStatusClass(status: StudentDocumentStatus['status']): string {
   if (status === 'available') return 'text-emerald-400';
   if (status === 'missing' || status === 'invalid_path' || status === 'error') return 'text-amber-300';
   return 'text-stone-400';
+}
+
+function historyStatusClass(status: AdminInterviewStatus): string {
+  switch (status) {
+    case 'completed':
+      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+    case 'in_progress':
+    case 'created':
+      return 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+    case 'abandoned':
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
+    default:
+      return 'border-red-500/30 bg-red-500/10 text-red-300';
+  }
 }
 
 async function loadStudentDetail(studentId: string): Promise<LoadStudentResult> {
@@ -163,10 +186,15 @@ async function loadStudentDetail(studentId: string): Promise<LoadStudentResult> 
           return { readiness: null, error: 'Readiness summary could not be loaded.' };
         }
       })(),
-      (async (): Promise<{ summary: StudentInterviewSummary; error: string | null }> => {
+      (async (): Promise<{
+        summary: StudentInterviewSummary;
+        history: StudentInterviewHistoryItem[];
+        error: string | null;
+      }> => {
         if (!safeStudentId) {
           return {
             summary: normalizeInterviewSummary([]),
+            history: [],
             error: 'Interview history could not be queried for this student identifier.',
           };
         }
@@ -181,14 +209,20 @@ async function loadStudentDetail(studentId: string): Promise<LoadStudentResult> 
             console.error('Admin Student Interviews Fetch Error:', sessionsError);
             return {
               summary: normalizeInterviewSummary([]),
+              history: [],
               error: 'Interview status could not be loaded.',
             };
           }
-          return { summary: normalizeInterviewSummary(sessionsData), error: null };
+          return {
+            summary: normalizeInterviewSummary(sessionsData),
+            history: normalizeStudentInterviewHistory(sessionsData),
+            error: null,
+          };
         } catch (err: unknown) {
           console.error('Admin Student Interviews Fetch Error:', err);
           return {
             summary: normalizeInterviewSummary([]),
+            history: [],
             error: 'Interview status could not be loaded.',
           };
         }
@@ -215,6 +249,7 @@ async function loadStudentDetail(studentId: string): Promise<LoadStudentResult> 
         readiness: readinessRes.readiness,
         readinessError: readinessRes.error,
         interviews: interviewsRes.summary,
+        interviewHistory: interviewsRes.history,
         interviewsError: interviewsRes.error,
         accessStatus,
         documents: [resumeDoc, linkedinDoc],
@@ -309,6 +344,7 @@ export default async function AdminStudentProfilePage({
     readiness,
     readinessError,
     interviews,
+    interviewHistory,
     interviewsError,
     accessStatus,
     documents,
@@ -460,6 +496,20 @@ export default async function AdminStudentProfilePage({
                 <dd className="break-words text-right text-stone-300">
                   {formatDate(interviews.lastCompletedAt)}
                 </dd>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <Link
+                  href={buildAdminInterviewsHref({ status: 'all', studentId: profile.id })}
+                  className="inline-flex items-center rounded-md border border-orange-500/40 bg-orange-500/10 px-2.5 py-1 text-[11px] font-medium text-orange-200 transition hover:bg-orange-500/20"
+                >
+                  Full history (all statuses)
+                </Link>
+                <Link
+                  href={buildAdminInterviewsHref({ status: 'completed' })}
+                  className="inline-flex items-center rounded-md border border-stone-700 bg-stone-950 px-2.5 py-1 text-[11px] font-medium text-stone-300 transition hover:border-orange-500/40 hover:text-orange-200"
+                >
+                  Completed review queue
+                </Link>
               </div>
             </dl>
           )}
@@ -797,6 +847,67 @@ export default async function AdminStudentProfilePage({
                 </div>
               ))}
             </div>
+          </section>
+
+          <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-mono text-xs uppercase tracking-wider text-orange-400">
+                  Interview history · All statuses
+                </p>
+                <h2 className="mt-1 text-base font-semibold text-stone-100">Chronological sessions</h2>
+              </div>
+              <Link
+                href={buildAdminInterviewsHref({ status: 'all', studentId: profile.id })}
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-orange-500/50 hover:text-orange-300"
+              >
+                Open in history view
+              </Link>
+            </div>
+            {interviewsError ? (
+              <SectionError message="Interview history could not be loaded." />
+            ) : interviewHistory.length === 0 ? (
+              <p className="mt-3 text-xs text-stone-400">No interview sessions recorded for this student.</p>
+            ) : (
+              <ul className="mt-4 space-y-2.5" aria-label="Student interview history">
+                {interviewHistory.map((item) => (
+                  <li
+                    key={item.id}
+                    className="rounded-lg border border-stone-800 bg-stone-950/60 p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-stone-100">
+                        {item.targetRole}
+                        {item.isRoundTwo ? ' · Round 2' : ''}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${historyStatusClass(item.status)}`}
+                      >
+                        {formatInterviewStatusLabel(item.status)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-stone-400">
+                      {item.company} · {item.mode}
+                      {item.durationMinutes !== null ? ` · ${item.durationMinutes} min` : ''}
+                      {item.codingTests ? ` · Tests ${item.codingTests.passed}/${item.codingTests.total}` : ''}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
+                      <span>{formatAdminDateTimeUtc(item.recordedAt)}</span>
+                      <span className="font-mono text-stone-200">
+                        {item.score !== null ? (
+                          <>
+                            <span>{Math.round(item.score)}</span>
+                            <span className="text-stone-400">/100</span>
+                          </>
+                        ) : (
+                          'Not scored'
+                        )}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
