@@ -33,6 +33,7 @@ export interface UseInterviewRecorderReturn {
   error: string | null;
   startRecording: () => Promise<void>;
   stopAndUpload: () => Promise<string | null>;
+  discardRecording: () => Promise<void>;
   setCaptureEnabled: (enabled: boolean) => void;
 }
 
@@ -179,12 +180,14 @@ export function useInterviewRecorder({
 
         const recorder = new MediaRecorder(stream, { mimeType });
         recorder.addEventListener('dataavailable', (event: BlobEvent) => {
+          if (cancelTokenRef.current !== currentToken) return;
           if (event.data.size === 0) return;
           const nextChunks = [...chunksRef.current, event.data];
           chunksRef.current = nextChunks;
           if (mountedRef.current) setChunks(nextChunks);
         });
         recorder.addEventListener('error', (event: Event) => {
+          if (cancelTokenRef.current !== currentToken) return;
           const recorderError = 'error' in event && event.error instanceof Error
             ? event.error
             : new Error('The browser stopped recording unexpectedly.');
@@ -247,15 +250,37 @@ export function useInterviewRecorder({
     return blob.size > 0 ? blob : null;
   }, [releaseOwnedStream]);
 
+  const discardRecording = useCallback(async (): Promise<void> => {
+    cancelTokenRef.current += 1;
+    chunksRef.current = [];
+    recordingBlobRef.current = null;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Recorder may have already stopped concurrently.
+      }
+    }
+    releaseOwnedStream();
+    if (mountedRef.current) {
+      setChunks([]);
+      setError(null);
+      setStatus(uploadedUrlRef.current ? 'uploaded' : 'idle');
+    }
+  }, [releaseOwnedStream]);
+
   const stopAndUpload = useCallback(async (): Promise<string | null> => {
     if (uploadedUrlRef.current) return uploadedUrlRef.current;
     if (uploadPromiseRef.current) return uploadPromiseRef.current;
 
+    const uploadToken = cancelTokenRef.current;
     const uploadPromise = (async () => {
       try {
         if (!userId) throw new Error('You must be signed in to save an interview recording.');
         const recording = await stopRecorder();
-        if (!recording) return null;
+        if (!recording || cancelTokenRef.current !== uploadToken) return null;
 
         if (mountedRef.current) {
           setStatus('uploading');
@@ -316,7 +341,13 @@ export function useInterviewRecorder({
       mountedRef.current = false;
       cancelTokenRef.current += 1;
       const recorder = mediaRecorderRef.current;
-      if (recorder && recorder.state !== 'inactive') recorder.stop();
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // Ignore teardown errors if recorder already stopped.
+        }
+      }
       releaseOwnedStream();
       mediaRecorderRef.current = null;
     };
@@ -329,6 +360,7 @@ export function useInterviewRecorder({
     error,
     startRecording,
     stopAndUpload,
+    discardRecording,
     setCaptureEnabled,
   };
 }

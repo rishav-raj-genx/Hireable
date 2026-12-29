@@ -2,11 +2,22 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Award, Brain, Clock, Code2, FileText, Filter, History, Radio } from 'lucide-react';
+import { ArrowRight, Award, Brain, Clock, Code2, FileText, Filter, History, Loader2, Radio, Trash2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/shared/empty-state';
 import {
@@ -18,6 +29,7 @@ import {
 } from '@/components/ui/select';
 import { useAuthStore } from '@/stores/auth-store';
 import { supabase } from '@/lib/supabase-client';
+import { toast } from '@/lib/toast';
 import {
   isInterviewRecord as isRecord,
   isInterviewSessionCompleted,
@@ -51,6 +63,7 @@ interface LiveKitHistoryEntry {
   interview_score?: number | null;
   viva_score?: number | null;
   ide_score?: number | null;
+  audio_url?: string | null;
   transcript?: unknown;
 }
 
@@ -79,6 +92,7 @@ interface HistoryEntry {
   improvementAreas: string[];
   transcript: InterviewTranscriptTurn[];
   codeHistory: string | null;
+  hasRecording: boolean;
 }
 
 function readString(value: unknown): string | null {
@@ -225,6 +239,7 @@ function toHistoryEntry(session: LiveKitHistoryEntry): HistoryEntry {
       : readStringArray(result.improvement_areas ?? result.weak_areas),
     transcript: sessionTranscript.length > 0 ? sessionTranscript : resultTranscript,
     codeHistory: readString(session.code_history) ?? readString(result.code_history),
+    hasRecording: Boolean(readString(session.audio_url) ?? readString(result.audio_url)),
   };
 }
 
@@ -242,6 +257,52 @@ export default function InterviewHistoryPage() {
   const [sessions, setSessions] = useState<LiveKitHistoryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deletingRecordingId, setDeletingRecordingId] = useState<string | null>(null);
+
+  const handleDeleteRecording = async (entryId: string): Promise<void> => {
+    if (deletingRecordingId) return;
+    setDeletingRecordingId(entryId);
+    try {
+      const response = await fetch(`/api/interview/recording?interviewId=${encodeURIComponent(entryId)}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (!response.ok) {
+        const message =
+          typeof record.error === 'string' && record.error.trim()
+            ? record.error.trim()
+            : 'Unable to delete interview recording.';
+        toast.error(message);
+        return;
+      }
+      setSessions((prev) =>
+        prev.map((row) => {
+          if (row.id !== entryId) return row;
+          const parsedResult = parseInterviewRecord(row.result);
+          const hasResultAudio = 'audio_url' in parsedResult;
+          const nextResult = hasResultAudio ? { ...parsedResult } : row.result;
+          if (hasResultAudio && isRecord(nextResult)) {
+            delete nextResult.audio_url;
+          }
+          return {
+            ...row,
+            audio_url: null,
+            result: nextResult,
+          };
+        }),
+      );
+      toast.success('Interview recording deleted.');
+    } catch {
+      toast.error('Unable to delete interview recording.');
+    } finally {
+      setDeletingRecordingId(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -454,6 +515,49 @@ export default function InterviewHistoryPage() {
 
                   {entry.status === 'completed' ? (
                     <div className="flex flex-wrap items-center justify-end gap-2">
+                      {entry.hasRecording && (
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={deletingRecordingId === entry.id}
+                              className="rounded-lg border-red-900/50 bg-red-950/20 text-xs text-red-300 hover:bg-red-950/40 hover:text-red-200"
+                            >
+                              {deletingRecordingId === entry.id ? (
+                                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                              )}
+                              {deletingRecordingId === entry.id ? 'Deleting...' : 'Delete recording'}
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent className="rounded-xl border border-stone-800 bg-[#28201E] text-stone-200 shadow-lg shadow-black/50">
+                            <AlertDialogHeader>
+                              <AlertDialogTitle className="text-base font-bold text-stone-100">
+                                Delete saved interview recording?
+                              </AlertDialogTitle>
+                              <AlertDialogDescription className="text-xs text-stone-400">
+                                This permanently deletes the uploaded audio file and clears its playback link.
+                                Your interview transcript and scores remain available.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel className="border-stone-800 bg-stone-900 text-stone-300 hover:bg-stone-800">
+                                Cancel
+                              </AlertDialogCancel>
+                              <AlertDialogAction
+                                disabled={deletingRecordingId === entry.id}
+                                onClick={() => void handleDeleteRecording(entry.id)}
+                                className="bg-[#D93829] text-xs font-semibold text-white hover:bg-[#C22F21] disabled:opacity-50"
+                              >
+                                Delete permanently
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      )}
                       <Link
                         href={buildInterviewSetupHref(
                           extractInterviewSetupDraft({

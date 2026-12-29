@@ -18,6 +18,8 @@ import {
   Pause,
   Play,
   Hand,
+  ShieldCheck,
+  MicOff as RecorderOffIcon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -68,6 +70,8 @@ function readCompletionError(value: unknown): string | null {
   return typeof value.error === 'string' && value.error.trim() ? value.error.trim() : null;
 }
 
+type RecordingConsentState = 'undecided' | 'granted' | 'declined';
+
 export default function InterviewSessionPage({ params }: { params: { id: string } }) {
   const { id } = params;
   const router = useRouter();
@@ -76,6 +80,7 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
 
   const [connectionAttempted, setConnectionAttempted] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [recordingConsent, setRecordingConsent] = useState<RecordingConsentState>('undecided');
   const [unsavedCompletion, setUnsavedCompletion] = useState<{
     payload: LiveKitResultsPayload;
     transcript: LiveKitResultsPayload['transcript'];
@@ -111,8 +116,10 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
   const {
     status: recordingStatus,
     chunks: recordingChunks,
+    error: recordingError,
     startRecording,
     stopAndUpload,
+    discardRecording,
     setCaptureEnabled,
   } = useInterviewRecorder({
     interviewId: id,
@@ -122,13 +129,36 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
     onError: handleRecordingError,
   });
 
+  const isRecordingGranted = recordingConsent === 'granted';
+  const isRecordingActive = isRecordingGranted && recordingStatus === 'recording';
+
+  const handleRecordingConsentChange = useCallback((checked: boolean) => {
+    if (checked) {
+      setRecordingConsent('granted');
+      return;
+    }
+    setRecordingConsent('declined');
+    void discardRecording();
+    toast.info('Recording stopped. Pending audio was discarded and will not be uploaded.');
+  }, [discardRecording]);
+
+  const handleDeclineRecording = useCallback(() => {
+    setRecordingConsent('declined');
+    void discardRecording();
+    toast.info('Practicing without recording. No audio will be captured or uploaded.');
+  }, [discardRecording]);
+
   const finalizeRecording = useCallback(async () => {
+    if (recordingConsent !== 'granted') {
+      await discardRecording();
+      return;
+    }
     try {
       await stopAndUpload();
     } catch {
       // The recorder reports a user-facing error and must not block result navigation.
     }
-  }, [stopAndUpload]);
+  }, [discardRecording, recordingConsent, stopAndUpload]);
 
   const [sessionMeta, setSessionMeta] = useState<{
     targetRole?: string;
@@ -410,13 +440,25 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
 
   useEffect(() => {
     if (livekit.status === 'connected' || livekit.status === 'active') {
-      void startRecording().catch(() => undefined);
+      if (recordingConsent === 'granted') {
+        void startRecording().catch(() => {
+          // Surfaced through useInterviewRecorder error state and onError toast.
+        });
+      } else {
+        void discardRecording();
+      }
       return;
     }
     if (livekit.status === 'disconnected' || livekit.status === 'error') {
-      void stopAndUpload().catch(() => undefined);
+      if (recordingConsent === 'granted') {
+        void stopAndUpload().catch(() => {
+          // Surfaced through useInterviewRecorder error state and onError toast.
+        });
+      } else {
+        void discardRecording();
+      }
     }
-  }, [livekit.status, startRecording, stopAndUpload]);
+  }, [livekit.status, recordingConsent, startRecording, stopAndUpload, discardRecording]);
 
   useEffect(() => {
     setCaptureEnabled(livekit.isMicrophoneEnabled && !livekit.isPaused);
@@ -781,15 +823,140 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
               onExpire={() => void handleFinishInterview()}
             />
           )}
-          {(recordingStatus === 'recording' || recordingStatus === 'uploading') && (
-            <Badge variant="outline" className="border-red-900/40 bg-red-950/30 text-xs text-red-300">
-              <span className={`mr-1.5 h-1.5 w-1.5 rounded-full bg-red-400 ${recordingStatus === 'recording' ? 'animate-pulse' : ''}`} />
-              {recordingStatus === 'recording' ? 'Recording' : 'Saving audio'}
-            </Badge>
-          )}
+          <Badge
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            variant="outline"
+            className={
+              recordingStatus === 'recording' || recordingStatus === 'uploading'
+                ? 'border-red-900/40 bg-red-950/30 text-xs text-red-300'
+                : recordingStatus === 'error' && isRecordingGranted
+                ? 'border-amber-900/40 bg-amber-950/30 text-xs text-amber-300'
+                : 'border-stone-800 bg-stone-900 text-xs text-stone-400'
+            }
+          >
+            <span
+              aria-hidden="true"
+              className={`mr-1.5 h-1.5 w-1.5 rounded-full ${
+                recordingStatus === 'recording'
+                  ? 'bg-red-400 animate-pulse'
+                  : recordingStatus === 'uploading'
+                  ? 'bg-red-400'
+                  : recordingStatus === 'error' && isRecordingGranted
+                  ? 'bg-amber-400'
+                  : 'bg-stone-500'
+              }`}
+            />
+            {recordingStatus === 'recording'
+              ? 'Recording audio'
+              : recordingStatus === 'uploading'
+              ? 'Saving audio'
+              : recordingStatus === 'requesting_permission'
+              ? 'Starting recording'
+              : recordingStatus === 'error' && isRecordingGranted
+              ? 'Recording error'
+              : 'Not recording'}
+          </Badge>
           <ConnectionStatusBadge status={status} />
         </div>
       </div>
+
+      {/* Explicit Recording Consent Control */}
+      <Card className="rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
+        <CardContent className="space-y-3 p-4">
+          {recordingConsent === 'undecided' ? (
+            <div className="space-y-3">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-stone-100">
+                    Optional audio recording consent
+                  </p>
+                  <p className="text-xs leading-relaxed text-stone-300">
+                    We only record your microphone audio if you opt in. Saved recordings are used for
+                    playback review and faculty audit. Declining does not block taking or completing
+                    this interview — your transcript and scores still work.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pl-7">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-stone-200">
+                  <input
+                    id="recording-consent-checkbox"
+                    type="checkbox"
+                    checked={false}
+                    onChange={(e) => handleRecordingConsentChange(e.target.checked)}
+                    className="h-4 w-4 rounded border-stone-600 bg-stone-900 accent-[#D93829] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93829]"
+                  />
+                  <span>Record my microphone audio for this interview</span>
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDeclineRecording}
+                  className="h-8 border-stone-700 bg-stone-900 text-xs text-stone-200 hover:bg-stone-800"
+                >
+                  Practice without recording
+                </Button>
+              </div>
+            </div>
+          ) : recordingConsent === 'declined' ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-stone-300">
+                <RecorderOffIcon className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+                <span>
+                  Practice without recording — no audio is being captured or uploaded.
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleRecordingConsentChange(true)}
+                className="h-8 border-stone-700 bg-stone-900 text-xs text-stone-200 hover:bg-stone-800"
+              >
+                Enable recording
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-stone-200">
+                <input
+                  id="recording-consent-checkbox"
+                  type="checkbox"
+                  checked={true}
+                  onChange={(e) => handleRecordingConsentChange(e.target.checked)}
+                  className="h-4 w-4 rounded border-stone-600 bg-stone-900 accent-[#D93829] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93829]"
+                />
+                <span>
+                  Recording consent granted — uncheck to stop capture and discard unuploaded audio.
+                </span>
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleRecordingConsentChange(false)}
+                className="h-8 border-red-900/50 bg-red-950/30 text-xs text-red-200 hover:bg-red-900/40"
+              >
+                Stop &amp; discard recording
+              </Button>
+            </div>
+          )}
+
+          {isRecordingGranted && recordingError && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-lg border border-red-900/50 bg-red-950/30 px-3 py-2 text-xs text-red-200"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+              <span>{recordingError}</span>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Interviewer Speaking Indicator */}
       <Card className="rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
@@ -982,8 +1149,12 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
                     <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
                     <span>
                       {!livekit.isSpeechRecognitionSupported
-                        ? 'Browser Web Speech API not supported. Audio recording remains 100% active for faculty review — type or answer below.'
-                        : `Microphone is actively recording for faculty review. Browser cloud speech STT reported: ${livekit.speechRecognitionError}. You can speak or edit your answer directly below.`}
+                        ? isRecordingActive
+                          ? 'Browser Web Speech API not supported. Audio recording is active for review — type or answer below.'
+                          : 'Browser Web Speech API not supported and audio recording is off. You can type your answers below.'
+                        : isRecordingActive
+                        ? `Audio recording is active for review. Browser cloud speech STT reported: ${livekit.speechRecognitionError}. You can speak or edit your answer directly below.`
+                        : `Audio recording is off. Browser cloud speech STT reported: ${livekit.speechRecognitionError}. You can speak or edit your answer directly below.`}
                     </span>
                   </div>
                   <Button
@@ -1075,7 +1246,9 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
 
               <div className="flex items-center justify-between pt-1">
                 <span className="text-xs text-stone-400">
-                  Full conversation and audio stream recorded for faculty &amp; admin audit
+                  {isRecordingActive
+                    ? 'Audio recording is active; you can withdraw consent and discard it at any time.'
+                    : 'Audio recording is off — only your transcript and responses are saved.'}
                 </span>
                 <Button
                   onClick={() => void livekit.submitCandidateAnswer(livekit.currentCandidateAnswer)}

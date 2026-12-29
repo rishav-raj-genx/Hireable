@@ -28,6 +28,7 @@ import { useInterviewStore } from '@/stores/interview-store';
 import { useLiveKitInterviewStore } from '@/stores/livekit-interview-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { supabase } from '@/lib/supabase-client';
+import { toast } from '@/lib/toast';
 import { buildInterviewResultStorageKey, readRound2Summary } from '@/lib/coding-ide';
 import { compileInterviewResults } from '@/lib/voice-speech-engine';
 import {
@@ -78,6 +79,15 @@ function readOptionalFiniteScore(value: unknown): number | null {
   return null;
 }
 
+function hasStoredAudioReference(audioUrl: unknown, result: unknown): boolean {
+  if (typeof audioUrl === 'string' && audioUrl.trim().length > 0) return true;
+  if (typeof result === 'object' && result !== null && !Array.isArray(result)) {
+    const resultAudio = (result as Record<string, unknown>).audio_url;
+    return typeof resultAudio === 'string' && resultAudio.trim().length > 0;
+  }
+  return false;
+}
+
 export default function ResultsPage({ params }: { params: { id: string } }) {
   const { id } = params;
   const router = useRouter();
@@ -90,6 +100,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioStatus, setAudioStatus] = useState<'available' | 'expired' | 'missing' | 'error'>('missing');
   const [isRefreshingAudio, setIsRefreshingAudio] = useState(false);
+  const [isDeletingAudio, setIsDeletingAudio] = useState(false);
   const [codeHistory, setCodeHistory] = useState<string | null>(null);
   const [sessionTargetRole, setSessionTargetRole] = useState<string>('');
   const [sessionJobId, setSessionJobId] = useState<string>('');
@@ -131,6 +142,37 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
       setIsRefreshingAudio(false);
     }
   }, [id, isLiveKitId]);
+
+  const deleteAudioRecording = useCallback(async (): Promise<void> => {
+    if (!isLiveKitId || isDeletingAudio) return;
+    setIsDeletingAudio(true);
+    try {
+      const response = await fetch(`/api/interview/recording?interviewId=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (!response.ok) {
+        const message =
+          typeof record.error === 'string' && record.error.trim()
+            ? record.error.trim()
+            : 'Unable to delete interview recording.';
+        toast.error(message);
+        return;
+      }
+      setAudioUrl(null);
+      setAudioStatus('missing');
+      toast.success('Interview recording deleted.');
+    } catch {
+      toast.error('Unable to delete interview recording.');
+    } finally {
+      setIsDeletingAudio(false);
+    }
+  }, [id, isDeletingAudio, isLiveKitId]);
 
   // Load LiveKit results from the store, session/local storage, database, or instant synthesis
   useEffect(() => {
@@ -222,7 +264,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
           if (data.config && typeof data.config === 'object' && !Array.isArray(data.config)) {
             setSessionConfig(data.config as Record<string, unknown>);
           }
-          if (data.audio_url) {
+          if (hasStoredAudioReference(data.audio_url, data.result)) {
             void refreshAudioUrl();
           } else {
             setAudioUrl(null);
@@ -321,6 +363,8 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
         audioStatus={audioStatus}
         isRefreshingAudio={isRefreshingAudio}
         onRefreshAudio={refreshAudioUrl}
+        isDeletingAudio={isDeletingAudio}
+        onDeleteAudio={deleteAudioRecording}
         codeHistory={codeHistory}
         targetRole={sessionTargetRole || matchedCurrent?.targetRole || ''}
         jobId={sessionJobId || matchedCurrent?.jobId || ''}
@@ -620,6 +664,8 @@ function LiveKitResultsView({
   audioStatus,
   isRefreshingAudio,
   onRefreshAudio,
+  isDeletingAudio,
+  onDeleteAudio,
   codeHistory,
   targetRole,
   jobId,
@@ -634,6 +680,8 @@ function LiveKitResultsView({
   audioStatus?: 'available' | 'expired' | 'missing' | 'error';
   isRefreshingAudio?: boolean;
   onRefreshAudio?: () => void | Promise<void>;
+  isDeletingAudio?: boolean;
+  onDeleteAudio?: () => void | Promise<void>;
   codeHistory?: string | null;
   targetRole?: string;
   jobId?: string;
@@ -1096,6 +1144,8 @@ function LiveKitResultsView({
         audioStatus={audioStatus}
         isRefreshingAudio={isRefreshingAudio}
         onRefreshAudio={onRefreshAudio}
+        isDeletingAudio={isDeletingAudio}
+        onDeleteAudio={onDeleteAudio}
         transcript={results.transcript || []}
       />
 

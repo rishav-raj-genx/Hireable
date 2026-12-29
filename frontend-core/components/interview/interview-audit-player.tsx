@@ -17,11 +17,24 @@ import {
   FileText,
   RefreshCw,
   AlertTriangle,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import type { LiveKitTranscriptEntry } from '@/types';
 import { toast } from 'sonner';
 
@@ -30,6 +43,8 @@ interface InterviewAuditPlayerProps {
   audioStatus?: 'available' | 'expired' | 'missing' | 'error';
   isRefreshingAudio?: boolean;
   onRefreshAudio?: () => void | Promise<void>;
+  isDeletingAudio?: boolean;
+  onDeleteAudio?: () => void | Promise<void>;
   transcript: LiveKitTranscriptEntry[];
 }
 
@@ -57,6 +72,8 @@ export function InterviewAuditPlayer({
   audioStatus = 'missing',
   isRefreshingAudio = false,
   onRefreshAudio,
+  isDeletingAudio = false,
+  onDeleteAudio,
   transcript,
 }: InterviewAuditPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -78,6 +95,7 @@ export function InterviewAuditPlayer({
   }, [audioUrl]);
 
   const hasPlayableAudio = Boolean(audioUrl && !playbackFailed);
+  const hasDeletableRecording = Boolean(onDeleteAudio && (hasPlayableAudio || audioStatus !== 'missing'));
   const showRefreshBanner = !hasPlayableAudio && (playbackFailed || audioStatus === 'expired' || audioStatus === 'error');
 
   const baseTimestamp = useMemo(() => {
@@ -155,7 +173,50 @@ export function InterviewAuditPlayer({
               Complete playback archive and timestamped transcript synchronized for audit evaluation.
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasDeletableRecording && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isDeletingAudio}
+                    className="border-red-900/50 bg-red-950/20 text-xs text-red-300 hover:bg-red-950/40 hover:text-red-200 h-8 gap-1.5"
+                  >
+                    {isDeletingAudio ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    {isDeletingAudio ? 'Deleting...' : 'Delete recording'}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent className="rounded-xl border border-stone-800 bg-[#28201E] text-stone-200 shadow-lg shadow-black/50">
+                  <AlertDialogHeader>
+                    <AlertDialogTitle className="text-base font-bold text-stone-100">
+                      Delete saved interview recording?
+                    </AlertDialogTitle>
+                    <AlertDialogDescription className="text-xs text-stone-400">
+                      This permanently deletes the uploaded audio file and clears its playback link.
+                      Your interview transcript and scores remain available.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel className="border-stone-800 bg-stone-900 text-stone-300 hover:bg-stone-800">
+                      Cancel
+                    </AlertDialogCancel>
+                    <AlertDialogAction
+                      disabled={isDeletingAudio}
+                      onClick={() => void onDeleteAudio?.()}
+                      className="bg-[#D93829] text-xs font-semibold text-white hover:bg-[#C22F21] disabled:opacity-50"
+                    >
+                      Delete permanently
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
             <Button
               variant="outline"
               size="sm"

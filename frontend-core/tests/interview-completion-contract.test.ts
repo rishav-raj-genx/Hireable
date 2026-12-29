@@ -202,8 +202,10 @@ vi.mock('@/hooks/useInterviewRecorder', () => ({
   useInterviewRecorder: () => ({
     status: 'idle',
     chunks: [],
+    error: null,
     startRecording: vi.fn().mockResolvedValue(undefined),
     stopAndUpload: vi.fn().mockResolvedValue(undefined),
+    discardRecording: vi.fn().mockResolvedValue(undefined),
     setCaptureEnabled: vi.fn(),
   }),
 }));
