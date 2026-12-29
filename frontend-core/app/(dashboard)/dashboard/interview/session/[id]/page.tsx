@@ -146,6 +146,7 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
     jobDescription?: string;
     jobLocation?: string;
     requiredSkills?: string[];
+    startedAt?: string;
   } | null>(null);
 
   const persistCompletion = useCallback(async (
@@ -243,7 +244,7 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
       try {
         const { data } = await supabase
           .from('interview_sessions')
-          .select('target_role, job_id, config, room_metadata')
+          .select('target_role, job_id, config, room_metadata, started_at, created_at')
           .eq('id', id)
           .maybeSingle();
 
@@ -313,6 +314,12 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
             requiredSkills: Array.isArray(job.requiredSkills)
               ? job.requiredSkills.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
               : undefined,
+            startedAt:
+              typeof data.started_at === 'string' && !Number.isNaN(Date.parse(data.started_at))
+                ? data.started_at
+                : typeof data.created_at === 'string' && !Number.isNaN(Date.parse(data.created_at))
+                ? data.created_at
+                : undefined,
           });
         }
       } catch {
@@ -651,6 +658,7 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
           jobLocation={sessionMeta?.jobLocation}
           candidateName={user?.displayName || undefined}
           userId={user?.id}
+          startedAt={sessionMeta?.startedAt ?? liveKitStore.currentInterview?.startedAt ?? undefined}
           onFinish={async (resultsPayload) => {
             await persistCompletion(resultsPayload, resultsPayload.transcript || []);
           }}

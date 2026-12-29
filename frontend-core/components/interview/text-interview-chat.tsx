@@ -4,8 +4,6 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Send,
   Loader2,
-  Clock,
-  MessageSquare,
   Bot,
   User,
   AlertCircle,
@@ -17,6 +15,16 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { CountdownTimer } from '@/components/interview/countdown-timer';
 import { supabase } from '@/lib/supabase-client';
 import { normalizeInterviewResult } from '@/lib/interview-result-adapter';
@@ -39,8 +47,32 @@ interface TextInterviewChatProps {
   jobLocation?: string;
   candidateName?: string;
   userId?: string;
+  startedAt?: string;
   onFinish: (result: LiveKitResultsPayload, transcripts: LiveKitTranscriptEntry[]) => Promise<void>;
   onAbandon?: () => void;
+}
+
+function readValidIsoTimestamp(value: string | null | undefined): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function resolveEarliestIsoTimestamp(
+  ...candidates: Array<string | null | undefined>
+): string {
+  let bestIso: string | null = null;
+  let bestMs = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    const valid = readValidIsoTimestamp(candidate);
+    if (!valid) continue;
+    const ms = Date.parse(valid);
+    if (ms < bestMs) {
+      bestMs = ms;
+      bestIso = valid;
+    }
+  }
+  return bestIso ?? new Date().toISOString();
 }
 
 interface PersistedTextInterviewState {
@@ -123,6 +155,7 @@ export function TextInterviewChat({
   jobLocation,
   candidateName,
   userId,
+  startedAt: serverStartedAt,
   onFinish,
   onAbandon,
 }: TextInterviewChatProps) {
@@ -146,15 +179,19 @@ export function TextInterviewChat({
   const [questionCount, setQuestionCount] = useState(
     () => initialSnapshotRef.current?.questionCount ?? 0
   );
-  const [startedAt] = useState(
-    () => initialSnapshotRef.current?.startedAt ?? new Date().toISOString()
+  const [startedAt, setStartedAt] = useState(() =>
+    resolveEarliestIsoTimestamp(serverStartedAt, initialSnapshotRef.current?.startedAt)
   );
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [showAbandonConfirm, setShowAbandonConfirm] = useState(false);
+  const [showFinishConfirm, setShowFinishConfirm] = useState(false);
 
   const socketRef = useRef<WebSocket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<LiveKitTranscriptEntry[]>([]);
   const questionCountRef = useRef(questionCount);
+  const startedAtRef = useRef(startedAt);
+  const onFinishRef = useRef(onFinish);
   const finishRequestedRef = useRef(false);
   const finishDeliveredRef = useRef(false);
   const finishFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -162,8 +199,18 @@ export function TextInterviewChat({
   const hasAutoRetriedRef = useRef(false);
   messagesRef.current = messages;
   questionCountRef.current = questionCount;
+  startedAtRef.current = startedAt;
+  onFinishRef.current = onFinish;
   const statusRef = useRef(status);
   statusRef.current = status;
+
+  useEffect(() => {
+    const validServerStart = readValidIsoTimestamp(serverStartedAt);
+    if (!validServerStart) return;
+    setStartedAt((current) =>
+      Date.parse(validServerStart) < Date.parse(current) ? validServerStart : current
+    );
+  }, [serverStartedAt]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !interviewId) return;
@@ -249,9 +296,10 @@ export function TextInterviewChat({
           };
 
           if (shouldResume) {
+            const currentStartedAt = startedAtRef.current;
             const elapsedSeconds = Math.max(
               0,
-              (Date.now() - new Date(startedAt).getTime()) / 1000
+              (Date.now() - new Date(currentStartedAt).getTime()) / 1000
             );
             ws.send(
               JSON.stringify({
@@ -260,7 +308,7 @@ export function TextInterviewChat({
                 auth_token: authToken,
                 student_id: userId,
                 question_number: existingQuestionCount,
-                transcript: toBackendTranscriptTurns(existingMessages, startedAt),
+                transcript: toBackendTranscriptTurns(existingMessages, currentStartedAt),
                 elapsed_seconds: Number.isFinite(elapsedSeconds) ? elapsedSeconds : undefined,
                 session_config: sessionConfigPayload,
                 resume: resumePayload,
@@ -343,12 +391,18 @@ export function TextInterviewChat({
             } else if (data.event === 'result') {
               if (finishDeliveredRef.current) return;
               finishDeliveredRef.current = true;
-              clearPersistedTextState(interviewId);
               if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
               const rawResult = data.result || data;
               const normalized = normalizeInterviewResult(rawResult);
               normalized.transcript = messagesRef.current;
-              void onFinish(normalized, messagesRef.current);
+              void (async () => {
+                try {
+                  await onFinishRef.current(normalized, messagesRef.current);
+                  clearPersistedTextState(interviewId);
+                } catch {
+                  // Preserve persisted draft/transcript when completion persistence fails
+                }
+              })();
             } else if (data.event === 'error') {
               const msg = String(data.message || 'Interview socket error');
               setErrorMessage(msg);
@@ -369,6 +423,9 @@ export function TextInterviewChat({
         ws.onclose = () => {
           if (!isCancelled && statusRef.current !== 'finishing' && !finishDeliveredRef.current) {
             setStatus('error');
+            setErrorMessage((prev) =>
+              prev || 'Connection lost. Your draft and answers are saved — reconnect to resume.'
+            );
             setIsWaitingResponse(false);
             if (!hasAutoRetriedRef.current && (questionCountRef.current > 0 || messagesRef.current.length > 0)) {
               hasAutoRetriedRef.current = true;
@@ -399,7 +456,16 @@ export function TextInterviewChat({
       if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
       if (autoReconnectTimerRef.current) clearTimeout(autoReconnectTimerRef.current);
     };
-  }, [candidateName, companyType, customInstructions, difficulty, durationMinutes, experienceLevel, interviewId, jobDescription, jobId, jobLocation, onFinish, reconnectAttempt, startedAt, targetCompany, targetRole, topics, userId]);
+  }, [candidateName, companyType, customInstructions, difficulty, durationMinutes, experienceLevel, interviewId, jobDescription, jobId, jobLocation, reconnectAttempt, targetCompany, targetRole, topics, userId]);
+
+  const deliverFinishedResults = useCallback(async (payload: LiveKitResultsPayload) => {
+    try {
+      await onFinishRef.current(payload, messagesRef.current);
+      clearPersistedTextState(interviewId);
+    } catch {
+      // Preserve persisted draft/transcript when completion persistence fails
+    }
+  }, [interviewId]);
 
   const handleSendAnswer = () => {
     const text = inputAnswer.trim();
@@ -412,44 +478,60 @@ export function TextInterviewChat({
       timestamp: Date.now(),
       final: true,
     };
-    setMessages((prev) => [...prev, entry]);
-    setInputAnswer('');
-    setIsWaitingResponse(true);
 
-    socketRef.current.send(
-      JSON.stringify({
-        event: 'answer',
-        text,
-      })
-    );
+    try {
+      socketRef.current.send(
+        JSON.stringify({
+          event: 'answer',
+          text,
+        })
+      );
+      setMessages((prev) => [...prev, entry]);
+      setInputAnswer('');
+      setIsWaitingResponse(true);
+    } catch {
+      setIsWaitingResponse(false);
+      setStatus('error');
+      setErrorMessage('Failed to send your answer. Your draft is preserved — reconnect and try again.');
+    }
   };
 
   const handleFinish = async () => {
     if (finishRequestedRef.current || finishDeliveredRef.current) return;
     finishRequestedRef.current = true;
+    setShowFinishConfirm(false);
     setStatus('finishing');
     toast.info('Finishing text interview and evaluating rubric...');
 
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      socketRef.current.send(JSON.stringify({ event: 'finish' }));
+      try {
+        socketRef.current.send(JSON.stringify({ event: 'finish' }));
+      } catch {
+        finishDeliveredRef.current = true;
+        const synthesized = compileInterviewResults(targetRole, messagesRef.current);
+        synthesized.transcript = messagesRef.current;
+        await deliverFinishedResults(synthesized);
+        return;
+      }
 
       // Fallback timeout in case server does not return result event promptly
       finishFallbackRef.current = setTimeout(() => {
         if (finishDeliveredRef.current) return;
         finishDeliveredRef.current = true;
-        clearPersistedTextState(interviewId);
         const synthesized = compileInterviewResults(targetRole, messagesRef.current);
         synthesized.transcript = messagesRef.current;
-        void onFinish(synthesized, messagesRef.current);
+        void deliverFinishedResults(synthesized);
       }, 3000);
     } else {
       finishDeliveredRef.current = true;
-      clearPersistedTextState(interviewId);
       const synthesized = compileInterviewResults(targetRole, messagesRef.current);
       synthesized.transcript = messagesRef.current;
-      void onFinish(synthesized, messagesRef.current);
+      await deliverFinishedResults(synthesized);
     }
   };
+
+  const studentAnswerCount = messages.filter((entry) => entry.speaker === 'student').length;
+  const hasUnsentDraft = inputAnswer.trim().length > 0;
 
   return (
     <div className="space-y-4">
@@ -470,12 +552,10 @@ export function TextInterviewChat({
         <div className="flex items-center gap-4">
           <CountdownTimer durationMinutes={durationMinutes} startedAt={startedAt} onExpire={() => void handleFinish()} />
           <Button
+            type="button"
             variant="ghost"
             size="sm"
-            onClick={() => {
-              clearPersistedTextState(interviewId);
-              onAbandon?.();
-            }}
+            onClick={() => setShowAbandonConfirm(true)}
             className="text-stone-400 hover:text-stone-200 hover:bg-stone-800 text-xs gap-1.5"
           >
             <PhoneOff className="h-3.5 w-3.5 text-red-400" /> End Viva
@@ -595,7 +675,8 @@ export function TextInterviewChat({
 
                 {(readyToFinish || questionCount >= 3) && (
                   <Button
-                    onClick={() => void handleFinish()}
+                    type="button"
+                    onClick={() => setShowFinishConfirm(true)}
                     disabled={status === 'finishing'}
                     className="bg-orange-600 hover:bg-orange-700 text-white font-semibold text-xs px-4 py-2 rounded-xl gap-1.5 shadow-md shadow-black/40"
                   >
@@ -607,6 +688,54 @@ export function TextInterviewChat({
           </div>
         </CardContent>
       </Card>
+
+      <AlertDialog open={showAbandonConfirm} onOpenChange={setShowAbandonConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave this text interview?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Your typed draft, submitted answers, and countdown timer will stay saved in this tab so you can return and resume without losing progress.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep interviewing</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setShowAbandonConfirm(false);
+                onAbandon?.();
+              }}
+            >
+              Leave &amp; keep draft
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={showFinishConfirm} onOpenChange={setShowFinishConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Finish and score this interview?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You have submitted {studentAnswerCount} answer{studentAnswerCount === 1 ? '' : 's'} across {questionCount || 1} question{(questionCount || 1) === 1 ? '' : 's'}. Finishing ends the session and submits it for final rubric scoring.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {hasUnsentDraft && (
+            <div className="rounded-lg border border-amber-800/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+              You have an unsent draft in the answer box. Submit it first if you want it graded, or confirm to finish without sending it.
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep answering</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                void handleFinish();
+              }}
+            >
+              Finish &amp; submit
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
