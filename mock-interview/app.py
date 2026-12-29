@@ -270,9 +270,15 @@ def create_app(
         duration_task: asyncio.Task[None] | None = None
         finalization_lock = asyncio.Lock()
         finalized = asyncio.Event()
+        paused = False
         tts_degraded_reason: str | None = None
 
-        async def send_voice_event(event_name: str, text: str) -> None:
+        async def send_voice_event(
+            event_name: str,
+            text: str,
+            *,
+            extra: Mapping[str, object] | None = None,
+        ) -> None:
             nonlocal tts_degraded_reason
             tts_degraded_reason = await _send_voice_event(
                 websocket,
@@ -280,6 +286,7 @@ def create_app(
                 text,
                 text_to_speech,
                 degraded_reason=tts_degraded_reason,
+                extra=extra,
             )
 
         async def send_next_question(active_session: InterviewSession) -> None:
@@ -396,7 +403,37 @@ def create_app(
 
                     elif event == "resume":
                         if session is not None:
-                            raise ValueError("session is already attached on this socket")
+                            raw_interview_id = message.get("interview_id")
+                            requested_id = (
+                                raw_interview_id.strip()
+                                if isinstance(raw_interview_id, str) and raw_interview_id.strip()
+                                else None
+                            )
+                            if requested_id is not None and interview_id is not None and requested_id != interview_id:
+                                raise ValueError("cannot resume a different interview while a session is attached on this socket")
+                            paused = False
+                            current_q_text = (
+                                session.questions[session.question_number - 1]
+                                if 1 <= session.question_number <= len(session.questions)
+                                else None
+                            )
+                            last_speaker = session.transcript[-1].speaker if session.transcript else None
+                            is_ready_to_finish = not session.has_more_questions and last_speaker == "student"
+                            await websocket.send_json(
+                                {
+                                    "event": "resumed",
+                                    "interview_id": interview_id,
+                                    "question_number": session.question_number,
+                                    "total_questions": len(session.questions),
+                                    "current_question": current_q_text,
+                                    "ready_to_finish": is_ready_to_finish,
+                                    "paused": False,
+                                    "transcript": [
+                                        turn.model_dump(mode="json") for turn in session.transcript
+                                    ],
+                                }
+                            )
+                            continue
                         raw_interview_id = message.get("interview_id")
                         resume_interview_id = (
                             raw_interview_id.strip()
@@ -490,6 +527,39 @@ def create_app(
                                 }
                             )
 
+                    elif event == "pause":
+                        if session is None:
+                            raise ValueError("send a start event before pausing")
+                        paused = True
+                        await websocket.send_json(
+                            {
+                                "event": "paused",
+                                "interview_id": interview_id,
+                                "question_number": session.question_number,
+                                "paused": True,
+                            }
+                        )
+
+                    elif event == "repeat":
+                        if session is None:
+                            raise ValueError("send a start event before repeating")
+                        last_ai_turn = next(
+                            (turn.text for turn in reversed(session.transcript) if turn.speaker == "ai"),
+                            None,
+                        )
+                        repeat_text = last_ai_turn or (
+                            session.questions[session.question_number - 1]
+                            if 1 <= session.question_number <= len(session.questions)
+                            else None
+                        )
+                        if not repeat_text:
+                            raise ValueError("no question available to repeat")
+                        await send_voice_event(
+                            "repeated",
+                            repeat_text,
+                            extra={"question_number": session.question_number},
+                        )
+
                     elif event == "answer":
                         if session is None:
                             raise ValueError("send a start event before answering")
@@ -498,6 +568,20 @@ def create_app(
                             raise ValueError("answer.text must be a string")
                         if len(text) > MAX_TEXT_PAYLOAD_LENGTH:
                             raise ValueError("answer.text exceeds maximum allowed length")
+                        if not text.strip():
+                            await websocket.send_json(
+                                {
+                                    "event": "clarification",
+                                    "kind": "silence",
+                                    "question_number": session.question_number,
+                                    "text": (
+                                        "I didn't catch a response. Take your time—would you like me to repeat "
+                                        "the question, or share your answer when you're ready?"
+                                    ),
+                                }
+                            )
+                            continue
+                        paused = False
                         session.accept_answer(text)
                         await send_next_question(session)
 
@@ -543,6 +627,7 @@ def create_app(
                                 }
                             )
                             continue
+                        paused = False
                         cleaned_text = text.strip()
                         session.accept_answer(cleaned_text)
                         await websocket.send_json({"event": "transcript", "text": cleaned_text})
@@ -554,7 +639,9 @@ def create_app(
                         should_finish = True
 
                     else:
-                        raise ValueError("event must be start, resume, answer, audio_answer, or finish")
+                        raise ValueError(
+                            "event must be start, resume, pause, repeat, answer, audio_answer, or finish"
+                        )
                 except AuthenticationError:
                     raise
                 except (TypeError, ValueError) as exc:
@@ -660,17 +747,25 @@ async def _send_voice_event(
     tts: TextToSpeech,
     *,
     degraded_reason: str | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> str | None:
+    def _with_extra(payload: dict[str, object]) -> dict[str, object]:
+        if extra:
+            payload.update(extra)
+        return payload
+
     if degraded_reason is not None:
         await websocket.send_json(
-            {
-                "event": event,
-                "text": text,
-                "audio_base64": None,
-                "audio_available": False,
-                "mode": "text",
-                "tts_error": degraded_reason,
-            }
+            _with_extra(
+                {
+                    "event": event,
+                    "text": text,
+                    "audio_base64": None,
+                    "audio_available": False,
+                    "mode": "text",
+                    "tts_error": degraded_reason,
+                }
+            )
         )
         return degraded_reason
 
@@ -679,37 +774,43 @@ async def _send_voice_event(
     except RECOVERABLE_PROVIDER_ERRORS as exc:
         detail = str(exc).strip() or "Text-to-speech provider failed"
         await websocket.send_json(
-            {
-                "event": event,
-                "text": text,
-                "audio_base64": None,
-                "audio_available": False,
-                "mode": "text",
-                "tts_error": detail,
-            }
+            _with_extra(
+                {
+                    "event": event,
+                    "text": text,
+                    "audio_base64": None,
+                    "audio_available": False,
+                    "mode": "text",
+                    "tts_error": detail,
+                }
+            )
         )
         return detail
 
     if not isinstance(audio, (bytes, bytearray)) or len(audio) == 0:
         detail = "Text-to-speech returned empty audio"
         await websocket.send_json(
-            {
-                "event": event,
-                "text": text,
-                "audio_base64": None,
-                "audio_available": False,
-                "mode": "text",
-                "tts_error": detail,
-            }
+            _with_extra(
+                {
+                    "event": event,
+                    "text": text,
+                    "audio_base64": None,
+                    "audio_available": False,
+                    "mode": "text",
+                    "tts_error": detail,
+                }
+            )
         )
         return detail
 
     await websocket.send_json(
-        {
-            "event": event,
-            "text": text,
-            "audio_base64": base64.b64encode(bytes(audio)).decode("ascii"),
-        }
+        _with_extra(
+            {
+                "event": event,
+                "text": text,
+                "audio_base64": base64.b64encode(bytes(audio)).decode("ascii"),
+            }
+        )
     )
     return None
 

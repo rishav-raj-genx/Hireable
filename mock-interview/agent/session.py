@@ -267,6 +267,44 @@ class InterviewSession:
         is_eng = is_engineering_role(self.context, self.config)
         is_scale_role = is_scale_relevant_role(self.context, self.config)
 
+        # 0. Confirmation reply after clarifying a number / self-correction -> advance cleanly
+        if (
+            self._asked_follow_up_topics & {"self_correction", "unclear_number"}
+            and _is_clarification_reply(last_clean)
+        ):
+            return None
+
+        # 0a. Silence / unintelligible marker -> prompt brief non-penalizing clarification
+        if _is_silence_or_inaudible(last_clean):
+            if "silence_clarification" not in self._asked_follow_up_topics:
+                return (
+                    "silence_clarification",
+                    "I didn't catch that clearly. Take your time and share your answer when you're ready.",
+                )
+            return None
+
+        # 0b. Numeric self-correction -> confirm updated value without advancing or penalizing
+        correction = _detect_self_correction(student_turns[-1])
+        if correction is not None and "self_correction" not in self._asked_follow_up_topics:
+            old_val, new_val = correction
+            return (
+                "self_correction",
+                f"Got it—just to confirm, you meant {new_val} rather than {old_val}?",
+            )
+
+        # 0c. Unclear / hesitant numbers -> clarify instead of treating as vague engineering answer
+        unclear_numbers = _detect_unclear_numbers(student_turns[-1])
+        if unclear_numbers and "unclear_number" not in self._asked_follow_up_topics:
+            if len(unclear_numbers) == 1:
+                return (
+                    "unclear_number",
+                    f"Just to confirm, did you mean {unclear_numbers[0]}?",
+                )
+            return (
+                "unclear_number",
+                f"Just to confirm, I heard multiple possible numbers ({', '.join(unclear_numbers)}). Which value did you mean?",
+            )
+
         # 1. Candidate is unsure or passed -> advance supportively without grilling
         if _is_unsure_answer(last_clean):
             return None
@@ -399,6 +437,54 @@ _UNSURE_PHRASE_PATTERN = re.compile(
     r"\b(?:i\s+don'?t\s+know|dont\s+know|don'?t\s+know|not\s+sure|no\s+idea|can'?t\s+say|cannot\s+say|"
     r"haven'?t\s+used|have\s+not\s+used|never\s+used)\b"
     r"|\bi\s+(?:want\s+to\s+|will\s+|prefer\s+to\s+)?(?:pass|skip)\b",
+    re.IGNORECASE,
+)
+
+_NUMBER_MAGNITUDES = r"hundred|thousand|million|billion"
+_NUMBER_BASE_WORDS = (
+    r"zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+)
+_NUMBER_PHRASE = (
+    rf"(?:\d+(?:\.\d+)?%?(?:\s+(?:{_NUMBER_MAGNITUDES}))?"
+    rf"|(?:{_NUMBER_BASE_WORDS})(?:\s+(?:{_NUMBER_MAGNITUDES}))?"
+    rf"|{_NUMBER_MAGNITUDES})"
+)
+_NUMBER_TOKEN_PATTERN = re.compile(
+    rf"\b{_NUMBER_PHRASE}\b",
+    re.IGNORECASE,
+)
+_SILENCE_MARKER_PATTERN = re.compile(
+    r"^(?:\s*(?:\[(?:silence|inaudible|unintelligible|crosstalk)\]|\((?:silence|inaudible|unintelligible|crosstalk)\))\s*)+$",
+    re.IGNORECASE,
+)
+_SELF_CORRECTION_PATTERN = re.compile(
+    rf"\b({_NUMBER_PHRASE})\b"
+    r".{0,40}?"
+    r"\b(?:sorry(?:\s*,?\s*i\s+mean(?:t)?)?|i\s+mean(?:t)?|actually|no\s*,?\s*wait|wait(?:\s*,?\s*no)?|correction|rather|make\s+that)\b"
+    r"[\s,:;.—–-]{0,12}(?:(?:about|around|it'?s|it\s+was)\s+)?"
+    rf"\b({_NUMBER_PHRASE})\b",
+    re.IGNORECASE,
+)
+_UNCLEAR_NUMBER_HEDGE_PATTERN = re.compile(
+    r"\b(?:maybe|perhaps|possibly|probably|roughly|approx(?:imately)?|guess(?:ing)?|unsure|not\s+sure|or|either|i\s+think|um+|uh+|er+)\b|\?",
+    re.IGNORECASE,
+)
+_ADJACENT_NUMBERS_PATTERN = re.compile(
+    rf"\b({_NUMBER_PHRASE})\b[\s,/;-]+\b({_NUMBER_PHRASE})\b",
+    re.IGNORECASE,
+)
+_CLEAR_RANGE_PATTERN = re.compile(
+    rf"\b(?:from\s+{_NUMBER_PHRASE}\s*(?:[a-z%]+)?\s+to\s+{_NUMBER_PHRASE}"
+    rf"|between\s+{_NUMBER_PHRASE}\s+and\s+{_NUMBER_PHRASE})\b",
+    re.IGNORECASE,
+)
+_CLARIFICATION_AFFIRMATION_SET = frozenset(
+    {"yes", "yeah", "yep", "yup", "correct", "right", "exactly", "confirmed", "that's right", "thats right"}
+)
+_SINGLE_NUMBER_REPLY_PATTERN = re.compile(
+    rf"^(?:yes,?\s*|it(?:'s|\s+was)\s+)?({_NUMBER_PHRASE})(?:\s+(?:ms|s|sec|seconds|%|percent|users?|requests?|minutes?))?$",
     re.IGNORECASE,
 )
 
@@ -617,6 +703,59 @@ def _is_unsure_answer(clean: str) -> bool:
     if stripped in {"pass", "skip", "dunno", "idk"}:
         return True
     return bool(_UNSURE_PHRASE_PATTERN.search(clean))
+
+
+def _is_silence_or_inaudible(clean: str) -> bool:
+    stripped = clean.strip()
+    if not stripped:
+        return True
+    if _SILENCE_MARKER_PATTERN.match(stripped):
+        return True
+    return not bool(re.sub(r"[\s.,!?;:\-—–…'\"]+", "", stripped))
+
+
+def _detect_self_correction(text: str) -> tuple[str, str] | None:
+    match = _SELF_CORRECTION_PATTERN.search(text)
+    if match is None:
+        return None
+    old_val, new_val = match.group(1), match.group(2)
+    if old_val.lower() == new_val.lower():
+        return None
+    return old_val, new_val
+
+
+def _detect_unclear_numbers(text: str) -> list[str]:
+    if _CLEAR_RANGE_PATTERN.search(text) and not _ADJACENT_NUMBERS_PATTERN.search(text):
+        if not re.search(r"\b(?:maybe|perhaps|unsure|not\s+sure|guess(?:ing)?|or)\b|\?", text, re.IGNORECASE):
+            return []
+
+    raw_numbers = [m.group(0) for m in _NUMBER_TOKEN_PATTERN.finditer(text)]
+    distinct: list[str] = []
+    seen: set[str] = set()
+    for num in raw_numbers:
+        low = num.lower()
+        if low not in seen:
+            seen.add(low)
+            distinct.append(num)
+
+    if len(distinct) >= 2:
+        has_hedge = bool(_UNCLEAR_NUMBER_HEDGE_PATTERN.search(text))
+        has_adjacent = bool(_ADJACENT_NUMBERS_PATTERN.search(text))
+        if has_hedge or has_adjacent:
+            return distinct[:3]
+        return []
+
+    if len(distinct) == 1 and len(text.split()) <= 6:
+        if re.search(r"\b(?:maybe|perhaps|unsure|not\s+sure|guess(?:ing)?|or)\b|\?", text, re.IGNORECASE):
+            return distinct
+    return []
+
+
+def _is_clarification_reply(clean: str) -> bool:
+    stripped = clean.strip(" .!?")
+    if stripped in _CLARIFICATION_AFFIRMATION_SET:
+        return True
+    return bool(_SINGLE_NUMBER_REPLY_PATTERN.match(stripped))
 
 
 def _covers_network_partition(combined_clean: str) -> bool:

@@ -319,7 +319,7 @@ def test_invalid_message_payload_mid_session_returns_recoverable_error() -> None
         ws.receive_json()  # greeting
         ws.receive_json()  # q1
 
-        ws.send_json({"event": "answer", "text": "   "})
+        ws.send_json({"event": "answer", "text": 123})
         err = ws.receive_json()
         assert err["event"] == "error"
         assert err["recoverable"] is True
