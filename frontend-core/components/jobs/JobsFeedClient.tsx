@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BriefcaseBusiness,
   Building2,
@@ -59,10 +60,10 @@ function normalizeSkill(value: string): string {
   return value.trim().toLowerCase();
 }
 
-function formatPostedAt(value: string): string {
-  if (!value) return 'Recently added';
+function formatPostedAt(value: string | null): string {
+  if (!value) return 'Posted date unknown';
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Recently added';
+  if (Number.isNaN(date.getTime())) return 'Posted date unknown';
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
@@ -114,11 +115,12 @@ function resolveDisplayMatchReason(job: DiscoveredJob, displayEmploymentType: Di
 }
 
 function JobCard({ job }: JobCardProps) {
-  const matchScore = clampScore(job.relevance_score);
+  const matchScore = typeof job.relevance_score === 'number' ? clampScore(job.relevance_score) : null;
   const matchedSkills = new Set(job.matched_skills.map(normalizeSkill));
   const displayEmploymentType = resolveDisplayEmploymentType(job);
   const displayMatchReason = resolveDisplayMatchReason(job, displayEmploymentType);
   const hasAdminOnlyUrl = isAdminOnlyUrl(job.url);
+  const isClosed = job.publication_status === 'closed' || Boolean(job.closed_at);
   const location = job.is_remote
     ? job.location ? `Remote · ${job.location}` : 'Remote'
     : job.location || 'Location not specified';
@@ -138,7 +140,7 @@ function JobCard({ job }: JobCardProps) {
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-stone-100">{job.company}</p>
             <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-wider text-stone-400">
-              {job.is_msot_post ? 'MSOT placement office' : job.source || 'Verified ATS'}
+              {job.is_msot_post ? 'MSOT placement office' : job.source || 'Unknown source'}
             </p>
           </div>
         </div>
@@ -148,11 +150,21 @@ function JobCard({ job }: JobCardProps) {
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> MSOT official
             </span>
           )}
+          {job.is_sample && (
+            <span className="rounded-full border border-sky-900/50 bg-sky-950/40 px-2.5 py-1 text-[11px] font-medium text-sky-300">
+              Sample listing
+            </span>
+          )}
+          {isClosed && (
+            <span className="rounded-full border border-red-900/50 bg-red-950/40 px-2.5 py-1 text-[11px] font-medium text-red-300">
+              Closed
+            </span>
+          )}
           <span className="rounded-full border border-stone-800 bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-stone-400">
             {EMPLOYMENT_LABELS[displayEmploymentType]}
           </span>
-          <span className={`rounded-full border px-2.5 py-1 text-[11px] font-mono font-medium ${matchBadgeClass(matchScore)}`}>
-            {matchScore}% match
+          <span className={`rounded-full border px-2.5 py-1 text-[11px] font-mono font-medium ${matchScore !== null ? matchBadgeClass(matchScore) : 'border-stone-800 bg-stone-900 text-stone-400'}`}>
+            {matchScore !== null ? `${matchScore}% match` : 'Unscored'}
           </span>
         </div>
       </div>
@@ -232,7 +244,7 @@ function JobCard({ job }: JobCardProps) {
 
 export function JobsFeedClient({ profile, initialJobs, initialError }: JobsFeedClientProps) {
   const [jobs, setJobs] = useState<DiscoveredJob[]>(initialJobs);
-  const [isDiscovering, setIsDiscovering] = useState<boolean>(initialJobs.length === 0);
+  const [isDiscovering, setIsDiscovering] = useState<boolean>(initialJobs.length === 0 && !initialError);
   const [loadError, setLoadError] = useState<string | null>(initialError);
   const autoTriggeredRef = useRef<boolean>(false);
   const router = useRouter();
@@ -244,7 +256,7 @@ export function JobsFeedClient({ profile, initialJobs, initialError }: JobsFeedC
       const res = await fetch('/api/jobs/discover', { method: 'POST' });
       if (!res.ok) {
         const errorData = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(errorData?.error || 'Failed to discover jobs.');
+        throw new Error(errorData?.error || 'Unable to load job listings right now.');
       }
       const data = (await res.json()) as { jobs?: unknown[] };
       if (data && Array.isArray(data.jobs) && data.jobs.length > 0) {
@@ -256,7 +268,9 @@ export function JobsFeedClient({ profile, initialJobs, initialError }: JobsFeedC
         router.refresh();
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Job discovery is updating.';
+      const msg = err instanceof Error && err.message.trim()
+        ? err.message
+        : 'Unable to load job listings right now.';
       setLoadError(msg);
     } finally {
       setIsDiscovering(false);
@@ -265,11 +279,11 @@ export function JobsFeedClient({ profile, initialJobs, initialError }: JobsFeedC
 
   useEffect(() => {
     const hasDiscoveredJobs = jobs.some((j) => !j.is_msot_post);
-    if (!hasDiscoveredJobs && !autoTriggeredRef.current) {
+    if (!hasDiscoveredJobs && !loadError && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
       void triggerDiscover();
     }
-  }, [jobs, triggerDiscover]);
+  }, [jobs, loadError, triggerDiscover]);
 
   const previousRoleRef = useRef(profile?.targetRole);
   useEffect(() => {
@@ -294,6 +308,27 @@ export function JobsFeedClient({ profile, initialJobs, initialError }: JobsFeedC
         </Card>
       ) : jobs.length > 0 ? (
         <section className="mt-6" aria-labelledby="matches-heading">
+          {loadError && (
+            <div
+              role="alert"
+              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-900/50 bg-red-950/40 px-4 py-3 text-xs text-red-200"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+                <span>Failed to refresh job listings: {loadError}</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void triggerDiscover()}
+                disabled={isDiscovering}
+                className="h-7 rounded-lg border-red-800/70 bg-red-950/60 px-2.5 text-xs text-red-100 hover:bg-red-900/60"
+              >
+                <RefreshCw className={cn('mr-1.5 h-3 w-3', isDiscovering && 'animate-spin')} />
+                Retry
+              </Button>
+            </div>
+          )}
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-wider text-stone-400">Ranked by relevance</p>
@@ -317,17 +352,42 @@ export function JobsFeedClient({ profile, initialJobs, initialError }: JobsFeedC
             {jobs.map((job) => <JobCard key={job.id} job={job} />)}
           </div>
         </section>
+      ) : loadError ? (
+        <Card className="mt-6 rounded-2xl border border-red-900/50 bg-[#28201E] shadow-none">
+          <CardContent className="py-14">
+            <div role="alert">
+              <EmptyState
+                icon={<AlertTriangle className="h-6 w-6 text-red-400" />}
+                title="Unable to load job listings"
+                description={loadError}
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <Button
+                      onClick={() => void triggerDiscover()}
+                      disabled={isDiscovering}
+                      className="rounded-lg bg-[#D93829] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#C22F21]"
+                    >
+                      <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', isDiscovering && 'animate-spin')} />
+                      {isDiscovering ? 'Retrying...' : 'Retry'}
+                    </Button>
+                    <Link href="/tracker">
+                      <Button variant="outline" className="rounded-lg border-stone-700 bg-stone-800 px-4 text-xs font-semibold text-stone-200 hover:bg-stone-700">
+                        View Application Tracker
+                      </Button>
+                    </Link>
+                  </div>
+                }
+              />
+            </div>
+          </CardContent>
+        </Card>
       ) : (
         <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
           <CardContent className="py-14">
             <EmptyState
               icon={<BriefcaseBusiness className="h-6 w-6 text-stone-400" />}
-              title="No jobs available right now"
-              description={
-                loadError
-                  ? 'Job feeds are updating in the background. Please refresh in a moment.'
-                  : 'The discovery engine is scanning verified ATS feeds and official MSOT postings. Complete your candidate profile to unlock calibrated opportunities.'
-              }
+              title="No matching jobs found"
+              description="No open roles currently match your profile criteria. Update your candidate profile or scan again for new postings."
               action={
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <Button

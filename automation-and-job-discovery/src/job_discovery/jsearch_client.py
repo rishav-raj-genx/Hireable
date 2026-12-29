@@ -6,7 +6,9 @@ Free tier: 200 requests/month. Each request returns up to 10 jobs.
 import hashlib
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional
 
 import requests
 
@@ -16,6 +18,43 @@ logger = logging.getLogger("jsearch_client")
 
 JSEARCH_BASE_URL = "https://jsearch.p.rapidapi.com/search-v2"
 JSEARCH_HOST = "jsearch.p.rapidapi.com"
+
+JSearchOutcomeStatus = Literal[
+    "ok",
+    "empty",
+    "rate_limited",
+    "timeout",
+    "error",
+    "unconfigured",
+]
+
+
+@dataclass(frozen=True)
+class JSearchFetchResult:
+    """Typed fetch outcome distinguishing live jobs, genuine empty results, and failures."""
+
+    status: JSearchOutcomeStatus
+    jobs: List[Dict[str, Any]] = field(default_factory=list)
+    http_status: Optional[int] = None
+    error: Optional[str] = None
+    checked_at: Optional[str] = None
+
+    @property
+    def is_error(self) -> bool:
+        return self.status in {"rate_limited", "timeout", "error"}
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status in {"ok", "empty"}
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": self.status,
+            "count": len(self.jobs),
+            "http_status": self.http_status,
+            "error": self.error,
+            "checked_at": self.checked_at,
+        }
 
 
 class JSearchClient:
@@ -52,7 +91,7 @@ class JSearchClient:
         date_posted: str = "month",
         employment_types: Optional[str] = None,
         remote_only: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> JSearchFetchResult:
         """
         Search for jobs using JSearch API.
 
@@ -64,11 +103,14 @@ class JSearchClient:
             remote_only: If True, only return remote positions
 
         Returns:
-            List of normalized job dicts compatible with the discovered_jobs schema
+            JSearchFetchResult distinguishing ok, empty, rate_limited, timeout, error, and unconfigured
         """
         if not self.is_configured:
             logger.warning("JSearch API key not configured. Skipping JSearch fetch.")
-            return []
+            return JSearchFetchResult(
+                status="unconfigured",
+                error="JSearch API key not configured.",
+            )
 
         self._throttle()
         params: Dict[str, Any] = {
@@ -94,27 +136,65 @@ class JSearchClient:
                 logger.warning(
                     "JSearch API rate limit hit (429). Monthly quota may be exhausted."
                 )
-                return []
+                return JSearchFetchResult(
+                    status="rate_limited",
+                    http_status=429,
+                    error="JSearch API rate limit hit (429).",
+                )
             if resp.status_code != 200:
                 logger.warning(
                     "JSearch returned HTTP %d for query '%s'", resp.status_code, query
                 )
-                return []
+                return JSearchFetchResult(
+                    status="error",
+                    http_status=resp.status_code,
+                    error=f"JSearch returned HTTP {resp.status_code}.",
+                )
 
             data = resp.json()
-            if data.get("status") != "OK":
-                logger.warning("JSearch response status not OK: %s", data.get("status"))
-                return []
+            if not isinstance(data, dict) or data.get("status") != "OK":
+                bad_status = data.get("status") if isinstance(data, dict) else type(data).__name__
+                logger.warning("JSearch response status not OK: %s", bad_status)
+                return JSearchFetchResult(
+                    status="error",
+                    http_status=resp.status_code,
+                    error=f"JSearch response status not OK: {bad_status}",
+                )
 
-            raw_jobs = data.get("data", {}).get("jobs", []) or []
-            return [self._normalize_job(job) for job in raw_jobs if job]
+            checked_at = datetime.now(timezone.utc).isoformat()
+            raw_data = data.get("data")
+            raw_jobs = raw_data.get("jobs", []) if isinstance(raw_data, dict) else []
+            normalized = [
+                self._normalize_job(job, checked_at=checked_at)
+                for job in (raw_jobs or [])
+                if job
+            ]
+            if not normalized:
+                return JSearchFetchResult(
+                    status="empty",
+                    jobs=[],
+                    http_status=200,
+                    checked_at=checked_at,
+                )
+            return JSearchFetchResult(
+                status="ok",
+                jobs=normalized,
+                http_status=200,
+                checked_at=checked_at,
+            )
 
         except requests.exceptions.Timeout:
             logger.error("JSearch request timed out for query: '%s'", query)
-            return []
+            return JSearchFetchResult(
+                status="timeout",
+                error=f"JSearch request timed out for query: '{query}'",
+            )
         except Exception as exc:
             logger.error("JSearch fetch error for query '%s': %s", query, exc)
-            return []
+            return JSearchFetchResult(
+                status="error",
+                error=str(exc),
+            )
 
     def discover_for_profile(
         self,
@@ -122,7 +202,7 @@ class JSearchClient:
         skills: List[str],
         locations: Optional[List[str]] = None,
         max_results: int = 20,
-    ) -> List[Dict[str, Any]]:
+    ) -> JSearchFetchResult:
         """
         High-level method: builds a smart search query from a student profile and
         fetches matching jobs. This is the primary entry point called by the aggregator.
@@ -137,10 +217,13 @@ class JSearchClient:
             max_results: cap on results returned
 
         Returns:
-            List of normalized job dicts
+            JSearchFetchResult containing normalized jobs and explicit fetch status
         """
         if not self.is_configured:
-            return []
+            return JSearchFetchResult(
+                status="unconfigured",
+                error="JSearch API key not configured.",
+            )
 
         effective_locations = locations or ["India", "Remote"]
 
@@ -154,17 +237,21 @@ class JSearchClient:
         # Primary query: role + primary location
         primary_location = effective_locations[0] if effective_locations else "India"
         primary_query = f"{target_role} in {primary_location}"
-        all_jobs: List[Dict[str, Any]] = self.search_jobs(
+        primary_result = self.search_jobs(
             query=primary_query,
             num_pages=1,
             date_posted="month",
             employment_types=emp_types,
         )
+        if primary_result.status == "rate_limited":
+            return primary_result
+
+        all_jobs: List[Dict[str, Any]] = list(primary_result.jobs)
 
         # Secondary query: remote jobs if locations include remote and we need more
         has_remote = any("remote" in loc.lower() for loc in effective_locations)
         if has_remote and len(all_jobs) < max_results:
-            remote_jobs = self.search_jobs(
+            remote_result = self.search_jobs(
                 query=f"{target_role} remote",
                 num_pages=1,
                 date_posted="month",
@@ -172,15 +259,45 @@ class JSearchClient:
                 remote_only=True,
             )
             existing_ids = {j["id"] for j in all_jobs}
-            for job in remote_jobs:
+            for job in remote_result.jobs:
                 if job["id"] not in existing_ids:
                     all_jobs.append(job)
                     existing_ids.add(job["id"])
 
-        return all_jobs[:max_results]
+            if all_jobs:
+                return JSearchFetchResult(
+                    status="ok",
+                    jobs=all_jobs[:max_results],
+                    http_status=200,
+                    error=remote_result.error or primary_result.error,
+                    checked_at=remote_result.checked_at or primary_result.checked_at,
+                )
+            if remote_result.status == "rate_limited":
+                return remote_result
+            if primary_result.is_error:
+                return primary_result
+            if remote_result.is_error:
+                return remote_result
+            return JSearchFetchResult(
+                status="empty",
+                jobs=[],
+                http_status=200,
+                checked_at=remote_result.checked_at or primary_result.checked_at,
+            )
+
+        return JSearchFetchResult(
+            status=primary_result.status,
+            jobs=all_jobs[:max_results],
+            http_status=primary_result.http_status,
+            error=primary_result.error,
+            checked_at=primary_result.checked_at,
+        )
 
     @staticmethod
-    def _normalize_job(raw: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalize_job(
+        raw: Dict[str, Any],
+        checked_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Convert a raw JSearch job object to our internal schema."""
         job_id = raw.get("job_id", "")
         uid = (
@@ -225,7 +342,8 @@ class JSearchClient:
             if qual and len(qual) < 80:
                 required_skills.append(qual.strip())
 
-        posted_at = raw.get("job_posted_at_datetime_utc", None)
+        posted_at = raw.get("job_posted_at_datetime_utc") or None
+        expires_at = raw.get("job_offer_expiration_datetime_utc") or None
 
         return {
             "id": f"jsearch_{uid}",
@@ -238,6 +356,10 @@ class JSearchClient:
             "required_skills": required_skills,
             "is_remote": is_remote,
             "posted_at": posted_at,
+            "last_checked_at": checked_at,
+            "is_sample": False,
+            "closed_at": None,
+            "expires_at": expires_at,
             "employment_type": emp_type,
             "job_type": "internship/entry-level" if emp_type == "internship" else "full_time",
             "publication_status": "published",

@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { normalizeDiscoveredJobs as normalizeJobPostings } from '@/lib/data-adapters';
 import {
+  DISCOVERED_JOB_COLUMNS,
   filterDiscoveredJobsForTargetRole,
   normalizeDiscoveredJob,
   normalizeDiscoveredJobs,
@@ -32,6 +36,10 @@ describe('discovered job normalization', () => {
       ...validJob,
       relevance_score: 87.5,
       url: 'https://boards.greenhouse.io/example/jobs/123',
+      last_checked_at: null,
+      is_sample: false,
+      closed_at: null,
+      expires_at: null,
     });
   });
 
@@ -126,5 +134,117 @@ describe('discovered job normalization', () => {
     const ranked = personalizeAndRankDiscoveredJobs(filtered, ['TypeScript']);
 
     expect(ranked.map((job) => job.id)).toEqual(['msot-general-1', 'greenhouse-123']);
+  });
+
+  it('preserves zero relevance_score and keeps missing source, posted_at, and publication_status honest', () => {
+    const normalized = normalizeDiscoveredJob({
+      id: 'j1',
+      title: 'Intern',
+      company: 'Co',
+      url: 'https://example.com/j1',
+      employment_type: 'internship',
+      relevance_score: 0,
+    });
+
+    expect(normalized).not.toBeNull();
+    expect(normalized).toMatchObject({
+      id: 'j1',
+      source: null,
+      relevance_score: 0,
+      posted_at: null,
+      publication_status: 'unpublished',
+      last_checked_at: null,
+      is_sample: false,
+      closed_at: null,
+      expires_at: null,
+    });
+  });
+
+  it('keeps missing relevance_score distinct from 0 and ranks 0 above unscored rows', () => {
+    const zeroScored = normalizeDiscoveredJob({
+      id: 'zero-score',
+      title: 'Frontend Intern',
+      company: 'Co',
+      url: 'https://example.com/zero',
+      employment_type: 'internship',
+      publication_status: 'published',
+      relevance_score: 0,
+      posted_at: null,
+    });
+    const unscored = normalizeDiscoveredJob({
+      id: 'missing-score',
+      title: 'Frontend Intern',
+      company: 'Co',
+      url: 'https://example.com/missing',
+      employment_type: 'internship',
+      publication_status: 'published',
+      posted_at: '2026-10-20T08:00:00.000Z',
+    });
+
+    expect(zeroScored?.relevance_score).toBe(0);
+    expect(unscored?.relevance_score).toBeNull();
+
+    const ranked = personalizeAndRankDiscoveredJobs([unscored!, zeroScored!], ['TypeScript']);
+    expect(ranked.map((job) => job.id)).toEqual(['zero-score', 'missing-score']);
+  });
+
+  it('preserves closed status and freshness/sample metadata across normalizers and column lists', () => {
+    const row = {
+      ...validJob,
+      id: 'closed-sample-1',
+      publication_status: 'closed',
+      is_sample: true,
+      last_checked_at: '2026-10-21T08:00:00.000Z',
+      closed_at: '2026-10-21T09:00:00.000Z',
+      expires_at: '2026-11-01T00:00:00.000Z',
+    };
+
+    const normalized = normalizeDiscoveredJob(row);
+    expect(normalized).toMatchObject({
+      publication_status: 'closed',
+      is_sample: true,
+      last_checked_at: '2026-10-21T08:00:00.000Z',
+      closed_at: '2026-10-21T09:00:00.000Z',
+      expires_at: '2026-11-01T00:00:00.000Z',
+    });
+
+    const [adapted] = normalizeJobPostings([row]);
+    expect(adapted).toMatchObject({
+      status: 'closed',
+      isSample: true,
+      lastCheckedAt: '2026-10-21T08:00:00.000Z',
+      closedAt: '2026-10-21T09:00:00.000Z',
+      expiresAt: '2026-11-01T00:00:00.000Z',
+    });
+
+    const [missingStatusAdapted] = normalizeJobPostings([
+      { id: 'draft-1', title: 'Intern', company: 'Co', url: 'https://example.com/draft' },
+    ]);
+    expect(missingStatusAdapted.status).toBe('unpublished');
+
+    for (const column of ['last_checked_at', 'is_sample', 'closed_at', 'expires_at']) {
+      expect(DISCOVERED_JOB_COLUMNS).toContain(column);
+    }
+  });
+
+  it('adds freshness, sample, and closed columns cleanly in migration and setup SQL without live defaults', () => {
+    const migrationSql = readFileSync(
+      join(process.cwd(), 'supabase/migrations/20261229030000_discovered_jobs_freshness_sample_closed.sql'),
+      'utf8',
+    );
+    const completeSetupSql = readFileSync(
+      join(process.cwd(), '../supabase_complete_setup.sql'),
+      'utf8',
+    );
+
+    for (const sql of [migrationSql, completeSetupSql]) {
+      expect(sql).toMatch(/last_checked_at\s+timestamptz/i);
+      expect(sql).toMatch(/is_sample\s+boolean\s+NOT NULL\s+DEFAULT\s+false/i);
+      expect(sql).toMatch(/closed_at\s+timestamptz/i);
+      expect(sql).toMatch(/expires_at\s+timestamptz/i);
+      expect(sql).toContain("CHECK (publication_status IN ('published', 'unpublished', 'closed', 'retired'))");
+      expect(sql).toMatch(/ALTER COLUMN\s+posted_at\s+DROP DEFAULT/i);
+      expect(sql).toMatch(/ALTER COLUMN\s+publication_status\s+SET DEFAULT\s+'unpublished'/i);
+    }
   });
 });

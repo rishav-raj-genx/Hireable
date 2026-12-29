@@ -86,12 +86,21 @@ class SupabaseHandler:
             location TEXT,
             url TEXT UNIQUE,
             source TEXT,
+            description TEXT,
+            required_skills TEXT,
             matched_skills TEXT,
             relevance_score REAL,
             match_reason TEXT,
             is_remote INTEGER,
             job_type TEXT,
+            employment_type TEXT DEFAULT 'full_time',
+            publication_status TEXT DEFAULT 'unpublished',
+            is_msot_post INTEGER DEFAULT 0,
+            is_sample INTEGER DEFAULT 0,
             posted_at TEXT,
+            last_checked_at TEXT,
+            closed_at TEXT,
+            expires_at TEXT,
             created_at TEXT
         )
         """)
@@ -116,12 +125,24 @@ class SupabaseHandler:
             cursor.execute(
                 "ALTER TABLE readiness_scores ADD COLUMN algorithm_version TEXT DEFAULT 'v1.0.0'"
             )
-        # Migrate discovered_jobs: add student_id column if it was created before this version
+        # Migrate discovered_jobs: add any columns missing in older local SQLite caches
         job_columns = {
             str(row[1]) for row in cursor.execute("PRAGMA table_info(discovered_jobs)").fetchall()
         }
-        if "student_id" not in job_columns:
-            cursor.execute("ALTER TABLE discovered_jobs ADD COLUMN student_id TEXT")
+        for col_name, col_def in (
+            ("student_id", "TEXT"),
+            ("description", "TEXT"),
+            ("required_skills", "TEXT"),
+            ("employment_type", "TEXT DEFAULT 'full_time'"),
+            ("publication_status", "TEXT DEFAULT 'unpublished'"),
+            ("is_msot_post", "INTEGER DEFAULT 0"),
+            ("is_sample", "INTEGER DEFAULT 0"),
+            ("last_checked_at", "TEXT"),
+            ("closed_at", "TEXT"),
+            ("expires_at", "TEXT"),
+        ):
+            if col_name not in job_columns:
+                cursor.execute(f"ALTER TABLE discovered_jobs ADD COLUMN {col_name} {col_def}")
         conn.commit()
         conn.close()
 
@@ -257,7 +278,8 @@ class SupabaseHandler:
                     "id,title,company,location,url,source,description,"
                     "required_skills,matched_skills,relevance_score,match_reason,"
                     "is_remote,job_type,employment_type,publication_status,"
-                    "posted_at,student_id,boolean_matched"
+                    "is_msot_post,is_sample,posted_at,last_checked_at,closed_at,"
+                    "expires_at,student_id,boolean_matched"
                 )
                 .eq("student_id", student_id)
                 .gte("created_at", cutoff)
@@ -297,8 +319,10 @@ class SupabaseHandler:
             cur.execute(
                 """
                 SELECT id, title, company, location, url, source,
-                       matched_skills, relevance_score, match_reason,
-                       is_remote, job_type, posted_at
+                       description, required_skills, matched_skills,
+                       relevance_score, match_reason, is_remote, job_type,
+                       employment_type, publication_status, is_msot_post,
+                       is_sample, posted_at, last_checked_at, closed_at, expires_at
                 FROM discovered_jobs
                 WHERE student_id = ? AND created_at >= ?
                 ORDER BY relevance_score DESC
@@ -317,12 +341,20 @@ class SupabaseHandler:
             return [
                 {
                     "id": r[0], "title": r[1], "company": r[2], "location": r[3],
-                    "url": r[4], "source": r[5],
-                    "matched_skills": json.loads(r[6]) if r[6] else [],
-                    "relevance_score": r[7], "match_reason": r[8],
-                    "is_remote": bool(r[9]), "job_type": r[10],
-                    "posted_at": r[11], "student_id": student_id,
-                    "publication_status": "published",
+                    "url": r[4], "source": r[5], "description": r[6] or "",
+                    "required_skills": json.loads(r[7]) if r[7] else [],
+                    "matched_skills": json.loads(r[8]) if r[8] else [],
+                    "relevance_score": r[9], "match_reason": r[10],
+                    "is_remote": bool(r[11]), "job_type": r[12],
+                    "employment_type": r[13] or "full_time",
+                    "publication_status": r[14] or "unpublished",
+                    "is_msot_post": bool(r[15]),
+                    "is_sample": bool(r[16]),
+                    "posted_at": r[17],
+                    "last_checked_at": r[18],
+                    "closed_at": r[19],
+                    "expires_at": r[20],
+                    "student_id": student_id,
                 }
                 for r in rows
             ]
@@ -354,8 +386,12 @@ class SupabaseHandler:
             "employment_type",
             "publication_status",
             "is_msot_post",
+            "is_sample",
             "boolean_matched",
             "posted_at",
+            "last_checked_at",
+            "closed_at",
+            "expires_at",
             "updated_at",
         }
         import uuid as _uuid
@@ -399,22 +435,39 @@ class SupabaseHandler:
             try:
                 cur.execute(
                     """
-                    INSERT OR REPLACE INTO discovered_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    INSERT OR REPLACE INTO discovered_jobs (
+                        id, student_id, title, company, location, url, source,
+                        description, required_skills, matched_skills,
+                        relevance_score, match_reason, is_remote, job_type,
+                        employment_type, publication_status, is_msot_post,
+                        is_sample, posted_at, last_checked_at, closed_at,
+                        expires_at, created_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                     (
                         job.get("id"),
+                        job.get("student_id"),
                         job.get("title"),
                         job.get("company"),
                         job.get("location"),
                         job.get("url"),
                         job.get("source"),
+                        job.get("description", ""),
+                        json.dumps(job.get("required_skills", [])),
                         json.dumps(job.get("matched_skills", [])),
-                        job.get("relevance_score", 0.0),
+                        job.get("relevance_score"),
                         job.get("match_reason", ""),
-                        int(job.get("is_remote", False)),
+                        int(bool(job.get("is_remote", False))),
                         job.get("job_type", "internship/entry-level"),
-                        job.get("posted_at", datetime.now(timezone.utc).isoformat()),
-                        datetime.now(timezone.utc).isoformat(),
+                        job.get("employment_type", "full_time"),
+                        job.get("publication_status") or "unpublished",
+                        int(bool(job.get("is_msot_post", False))),
+                        int(bool(job.get("is_sample", False))),
+                        job.get("posted_at"),
+                        job.get("last_checked_at"),
+                        job.get("closed_at"),
+                        job.get("expires_at"),
+                        job.get("created_at") or datetime.now(timezone.utc).isoformat(),
                     ),
                 )
                 saved_count += 1

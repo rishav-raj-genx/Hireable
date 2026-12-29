@@ -19,6 +19,10 @@ export const DISCOVERED_JOB_COLUMNS = [
   'publication_status',
   'is_msot_post',
   'posted_at',
+  'last_checked_at',
+  'is_sample',
+  'closed_at',
+  'expires_at',
 ].join(',');
 
 type UnknownRecord = Record<string, unknown>;
@@ -40,9 +44,18 @@ function readStringArray(value: unknown): string[] {
   return Array.from(new Set(values));
 }
 
-function readNumber(value: unknown): number {
+function readOptionalNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
   const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function readOptionalIsoTimestamp(value: unknown): string | null {
+  const candidate = readString(value);
+  if (!candidate) return null;
+  const parsed = Date.parse(candidate);
+  return Number.isFinite(parsed) ? candidate : null;
 }
 
 function readHttpUrl(value: unknown): string {
@@ -65,7 +78,10 @@ function isEmploymentType(value: unknown): value is DiscoveredJob['employment_ty
 }
 
 function isPublicationStatus(value: unknown): value is DiscoveredJob['publication_status'] {
-  return value === 'published' || value === 'unpublished' || value === 'retired';
+  return value === 'published'
+    || value === 'unpublished'
+    || value === 'closed'
+    || value === 'retired';
 }
 
 function normalizeEmploymentType(value: unknown): DiscoveredJob['employment_type'] | null {
@@ -79,8 +95,8 @@ function normalizeEmploymentType(value: unknown): DiscoveredJob['employment_type
 }
 
 function normalizePublicationStatus(value: unknown): DiscoveredJob['publication_status'] | null {
-  if (value === undefined || value === null || value === '') return 'published';
-  if (value === 'published' || value === 'unpublished' || value === 'retired') return value;
+  if (value === undefined || value === null || value === '') return 'unpublished';
+  if (isPublicationStatus(value)) return value;
   return null;
 }
 
@@ -103,18 +119,22 @@ export function normalizeDiscoveredJob(value: unknown): DiscoveredJob | null {
     company,
     location: readString(value.location) || 'Remote / Various',
     url,
-    source: readString(value.source) || 'jsearch_api',
+    source: readString(value.source) || null,
     description: readString(value.description),
     required_skills: readStringArray(value.required_skills),
     matched_skills: readStringArray(value.matched_skills),
-    relevance_score: readNumber(value.relevance_score) || 60,
+    relevance_score: readOptionalNumber(value.relevance_score),
     match_reason: readString(value.match_reason),
     is_remote: value.is_remote === true,
     job_type: readString(value.job_type) || (employment_type === 'internship' ? 'internship/entry-level' : 'full_time'),
     employment_type,
     publication_status,
     is_msot_post: value.is_msot_post === true,
-    posted_at: readString(value.posted_at) || new Date().toISOString(),
+    posted_at: readOptionalIsoTimestamp(value.posted_at),
+    last_checked_at: readOptionalIsoTimestamp(value.last_checked_at),
+    is_sample: value.is_sample === true,
+    closed_at: readOptionalIsoTimestamp(value.closed_at),
+    expires_at: readOptionalIsoTimestamp(value.expires_at),
   };
 }
 
@@ -133,7 +153,8 @@ function normalizedSkill(value: string): string {
   return value.trim().toLowerCase();
 }
 
-function timestamp(value: string): number {
+function timestamp(value: string | null): number {
+  if (!value) return 0;
   const parsed = new Date(value).getTime();
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -220,8 +241,10 @@ export function personalizeAndRankDiscoveredJobs(
 
   return personalized.sort((first, second) => {
     if (first.is_msot_post !== second.is_msot_post) return first.is_msot_post ? -1 : 1;
-    if (first.relevance_score !== second.relevance_score) {
-      return second.relevance_score - first.relevance_score;
+    const firstScore = first.relevance_score ?? -1;
+    const secondScore = second.relevance_score ?? -1;
+    if (firstScore !== secondScore) {
+      return secondScore - firstScore;
     }
     return timestamp(second.posted_at) - timestamp(first.posted_at);
   });

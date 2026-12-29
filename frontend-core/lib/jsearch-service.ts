@@ -85,7 +85,11 @@ function generateCuratedFallbackJobs(targetRole: string, profileSkills: string[]
       publication_status: 'published',
       boolean_matched: true,
       is_msot_post: false,
+      is_sample: true,
       posted_at: postDate,
+      last_checked_at: null,
+      closed_at: null,
+      expires_at: null,
     };
   });
 }
@@ -136,6 +140,7 @@ export async function discoverAndCacheJobs({
         }
 
         if (rawJobs.length > 0) {
+          const checkedAt = new Date().toISOString();
           discoveredJobs = rawJobs.map((raw, idx) => {
             const rawId = String(raw.job_id || `${Date.now()}_${idx}`);
             const title = String(raw.job_title || effectiveRole);
@@ -156,6 +161,12 @@ export async function discoverAndCacheJobs({
 
             const desc = String(raw.job_description || '').slice(0, 3000);
             const matchedSkills = skills.filter((s) => desc.toLowerCase().includes(s.toLowerCase()));
+            const rawPostedAt = typeof raw.job_posted_at_datetime_utc === 'string'
+              ? raw.job_posted_at_datetime_utc.trim()
+              : '';
+            const rawExpiresAt = typeof raw.job_offer_expiration_datetime_utc === 'string'
+              ? raw.job_offer_expiration_datetime_utc.trim()
+              : '';
 
             return {
               id: `jsearch_${rawId.slice(0, 24).replace(/[^a-zA-Z0-9_-]/g, '')}_${idx}`,
@@ -176,7 +187,11 @@ export async function discoverAndCacheJobs({
               publication_status: 'published',
               boolean_matched: true,
               is_msot_post: false,
-              posted_at: String(raw.job_posted_at_datetime_utc || new Date().toISOString()),
+              is_sample: false,
+              posted_at: rawPostedAt || null,
+              last_checked_at: checkedAt,
+              closed_at: null,
+              expires_at: rawExpiresAt || null,
             };
           });
         }

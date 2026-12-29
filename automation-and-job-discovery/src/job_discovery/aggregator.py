@@ -10,8 +10,8 @@ from src.db.supabase_client import db_client
 from src.job_discovery.boolean_parser import BooleanSearchParser
 from src.job_discovery.e2e_fixtures import build_e2e_jobs
 from src.job_discovery.greenhouse import GreenhouseFetcher
+from src.job_discovery.jsearch_client import JSearchClient, JSearchFetchResult
 from src.job_discovery.lever import LeverFetcher
-from src.job_discovery.jsearch_client import JSearchClient
 from src.job_discovery.rss_fetcher import RSSJobFetcher
 
 logger = logging.getLogger("job_aggregator")
@@ -48,6 +48,7 @@ class JobAggregator:
         self._last_refresh_attempt: float = 0.0
         self._refresh_lock = threading.Lock()
         self._source_status: Dict[str, str] = {}
+        self._last_jsearch_result: Optional[JSearchFetchResult] = None
 
     def get_source_freshness(self) -> Dict[str, Any]:
         """Returns metadata regarding cache age and upstream source health."""
@@ -59,6 +60,9 @@ class JobAggregator:
             "is_stale": age_seconds is None or age_seconds >= self.CACHE_TTL_SECONDS,
             "ttl_seconds": self.CACHE_TTL_SECONDS,
             "source_status": dict(self._source_status),
+            "jsearch_outcome": (
+                self._last_jsearch_result.to_dict() if self._last_jsearch_result else None
+            ),
         }
 
     def get_raw_pool(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
@@ -192,14 +196,24 @@ class JobAggregator:
 
         # ── PRIMARY PATH: JSearch API ─────────────────────────────────────────
         if self.jsearch.is_configured and not config.AUTOMATION_E2E_MODE:
-            raw_jobs = self.jsearch.discover_for_profile(
+            fetch_result = self.jsearch.discover_for_profile(
                 target_role=target_role,
                 skills=effective_skills,
                 locations=effective_locations,
                 max_results=max_results,
             )
+            self._last_jsearch_result = fetch_result
+            if fetch_result.succeeded:
+                self._source_status["jsearch"] = fetch_result.status
+                self._cached_at = time.time()
+            else:
+                self._source_status["jsearch"] = (
+                    f"{fetch_result.status}: {fetch_result.error}"
+                    if fetch_result.error
+                    else fetch_result.status
+                )
             matched_jobs = self._score_jsearch_jobs(
-                raw_jobs=raw_jobs,
+                raw_jobs=fetch_result.jobs,
                 student_skills=effective_skills,
                 target_role=target_role,
             )
@@ -294,7 +308,11 @@ class JobAggregator:
                 "employment_type": emp_type,
                 "publication_status": "published",
                 "is_msot_post": False,
+                "is_sample": bool(job.get("is_sample", False)),
                 "posted_at": job.get("posted_at"),
+                "last_checked_at": job.get("last_checked_at"),
+                "closed_at": job.get("closed_at"),
+                "expires_at": job.get("expires_at"),
                 "boolean_matched": True,
             })
         return results
@@ -356,7 +374,11 @@ class JobAggregator:
                 "job_type": "internship/entry-level" if is_intern else "full_time",
                 "employment_type": emp_type,
                 "publication_status": "published",
+                "is_sample": bool(job.get("is_sample", False)),
                 "posted_at": job.get("posted_at"),
+                "last_checked_at": job.get("last_checked_at"),
+                "closed_at": job.get("closed_at"),
+                "expires_at": job.get("expires_at"),
                 "boolean_matched": matches_query,
             })
 
@@ -396,7 +418,11 @@ class JobAggregator:
                         "job_type": "internship/entry-level" if is_intern else "full_time",
                         "employment_type": "internship" if is_intern else "full_time",
                         "publication_status": "published",
+                        "is_sample": bool(job.get("is_sample", False)),
                         "posted_at": job.get("posted_at"),
+                        "last_checked_at": job.get("last_checked_at"),
+                        "closed_at": job.get("closed_at"),
+                        "expires_at": job.get("expires_at"),
                         "boolean_matched": True,
                     })
         return matched_jobs

@@ -16,7 +16,7 @@ interface AdminDashboardOverviewProps {
   applicantsError: string | null;
 }
 
-function formatDate(value: string): string {
+function formatDate(value: string | null): string {
   if (!value) return 'Date unavailable';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Date unavailable';
