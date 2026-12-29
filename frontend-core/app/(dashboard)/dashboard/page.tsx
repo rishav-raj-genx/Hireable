@@ -52,7 +52,7 @@ const GUEST_MOCK_READINESS: ReadinessScore = {
 const QUICK_LINKS = [
   { href: '/dashboard/interview', label: 'Interview Studio', description: 'Round 1 technical viva & speech practice', icon: Mic2 },
   { href: '/dashboard/review-details', label: 'Detailed Review', description: 'Pass/fail audit, evidence, and rewrites', icon: Trophy },
-  { href: '/dashboard/tracker', label: 'Applications', description: 'Internshala-style ATS pipeline tracker', icon: KanbanSquare },
+  { href: '/dashboard/tracker', label: 'Applications', description: 'Hireable ATS pipeline tracker', icon: KanbanSquare },
   { href: '/dashboard/jobs', label: 'Jobs & Internships', description: 'Verified role matches & 1-click apply', icon: BriefcaseBusiness },
   { href: '/dashboard/profile', label: 'Profile Evidence', description: 'Manage resume, GitHub, and credentials', icon: Files },
 ] as const;
@@ -224,7 +224,7 @@ export default function DashboardHomePage() {
           </div>
         </section>
 
-        {/* Internshala-Style Student Application Pipeline Metric Bar */}
+        {/* Student Application Pipeline Metric Bar */}
         <section aria-labelledby="pipeline-metrics" className="rounded-2xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/40 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-4">
             <div>
