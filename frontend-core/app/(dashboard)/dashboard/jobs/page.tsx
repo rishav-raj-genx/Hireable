@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { Radar } from 'lucide-react';
 import {
   DISCOVERED_JOB_COLUMNS,
@@ -9,15 +10,24 @@ import {
 import { createServerSessionClient } from '@/lib/supabase-session-server';
 import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 import { discoverAndCacheJobs } from '@/lib/jsearch-service';
-import { JobsFeedClient, type CandidateMatchProfile } from '@/components/jobs/JobsFeedClient';
+import {
+  JobsFeedClient,
+  type CandidateMatchProfile,
+} from '@/components/jobs/JobsFeedClient';
+import { countActiveJobFilters, parseJobFilterState, type JobFilterState } from '@/lib/job-filters';
 import type { DiscoveredJob } from '@/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+interface JobsPageProps {
+  searchParams?: Record<string, string | string[] | undefined>;
+}
+
 interface JobDiscoveryResult {
   profile: CandidateMatchProfile | null;
   jobs: DiscoveredJob[];
+  allJobs: DiscoveredJob[];
   error: string | null;
 }
 
@@ -50,6 +60,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
         return {
           profile: null,
           jobs: [],
+          allJobs: [],
           error: 'Your candidate profile could not be loaded.',
         };
       }
@@ -87,6 +98,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       return {
         profile,
         jobs: [],
+        allJobs: [],
         error: jobsError.message,
       };
     }
@@ -105,7 +117,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
         const freshJobs = await discoverAndCacheJobs({
           supabase: createSupabaseServiceClient(),
           studentId: authData.user?.id,
-          targetRole: profile?.targetRole || 'Full-Stack Software Engineer',
+          targetRole: profile?.targetRole ?? '',
           skills: profile?.skills ?? [],
           locations: ['India', 'Remote'],
         });
@@ -122,23 +134,34 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       }
     }
 
-    const effectiveJobs = roleFilteredJobs.length > 0 ? roleFilteredJobs : normalizedJobs;
+    const rankedAll = personalizeAndRankDiscoveredJobs(normalizedJobs, profile?.skills ?? [], {
+      targetRole: profile?.targetRole ?? '',
+    });
+    const rankedRoleFiltered = personalizeAndRankDiscoveredJobs(roleFilteredJobs, profile?.skills ?? [], {
+      targetRole: profile?.targetRole ?? '',
+    });
+
     return {
       profile,
-      jobs: personalizeAndRankDiscoveredJobs(effectiveJobs, profile?.skills ?? []),
+      jobs: rankedRoleFiltered,
+      allJobs: rankedAll,
       error: null,
     };
   } catch {
     return {
       profile: null,
       jobs: [],
+      allJobs: [],
       error: 'Job discovery is temporarily unavailable.',
     };
   }
 }
 
-export default async function JobsPage() {
-  const { profile, jobs, error } = await loadJobDiscovery();
+export default async function JobsPage({ searchParams }: JobsPageProps) {
+  const initialFilters: JobFilterState = parseJobFilterState(searchParams ?? {});
+  const { profile, jobs, allJobs, error } = await loadJobDiscovery();
+  const hasExplicitFilters = countActiveJobFilters(initialFilters) > 0;
+  const initialVisibleJobs = hasExplicitFilters ? allJobs : jobs;
 
   return (
     <div className="relative min-h-screen pb-24">
@@ -168,11 +191,15 @@ export default async function JobsPage() {
         </div>
       </header>
 
-      <JobsFeedClient
-        profile={profile}
-        initialJobs={jobs}
-        initialError={error}
-      />
+      <Suspense fallback={null}>
+        <JobsFeedClient
+          profile={profile}
+          initialJobs={initialVisibleJobs}
+          allJobs={allJobs}
+          initialError={error}
+          initialFilters={initialFilters}
+        />
+      </Suspense>
     </div>
   );
 }

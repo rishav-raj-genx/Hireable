@@ -104,29 +104,85 @@ def adapt_resume(resume: object | None) -> InterviewContext:
         candidate_name=_text(student.get("name") or source.get("name") or source.get("full_name")),
         target_role=_text(
             student.get("targetRole")
-            or job.get("title")
+            or student.get("target_role")
+            or config.get("targetRole")
+            or config.get("target_role")
+            or source.get("targetRole")
             or source.get("target_role")
             or source.get("role")
+            or resume_data.get("targetRole")
+            or resume_data.get("target_role")
+            or job.get("title")
         ),
         summary=parsed_text,
         skills=skills,
         projects=projects,
         experience=experience,
         education=education,
+        job_id=_text(
+            job.get("id")
+            or source.get("jobId")
+            or source.get("job_id")
+            or config.get("jobId")
+            or config.get("job_id")
+            or resume_data.get("jobId")
+            or resume_data.get("job_id")
+        )[:200],
         target_company=_text(
             source.get("targetCompany")
             or source.get("target_company")
             or config.get("targetCompany")
             or config.get("target_company")
+            or resume_data.get("targetCompany")
+            or resume_data.get("target_company")
             or job.get("company")
-        ),
+        )[:120],
+        company_type=_text(
+            config.get("companyType")
+            or config.get("company_type")
+            or source.get("companyType")
+            or source.get("company_type")
+            or resume_data.get("companyType")
+            or resume_data.get("company_type")
+            or job.get("companyType")
+            or job.get("company_type")
+        )[:40],
+        custom_instructions=_text(
+            config.get("customInstructions")
+            or config.get("custom_instructions")
+            or source.get("customInstructions")
+            or source.get("custom_instructions")
+            or resume_data.get("customInstructions")
+            or resume_data.get("custom_instructions")
+        )[:2000],
+        job_location=_text(
+            job.get("location")
+            or source.get("location")
+            or source.get("jobLocation")
+            or source.get("job_location")
+            or config.get("location")
+            or config.get("jobLocation")
+            or config.get("job_location")
+        )[:160],
         job_description=_text(
             source.get("jobDescription")
             or source.get("job_description")
             or config.get("jobDescription")
             or config.get("job_description")
+            or resume_data.get("jobDescription")
+            or resume_data.get("job_description")
             or job.get("description")
         )[:8000],
+        responsibilities=(
+            _texts(job.get("responsibilities"))
+            or _texts(source.get("responsibilities"))
+            or _texts(config.get("responsibilities"))
+        )[:12],
+        preferred_skills=(
+            _texts(job.get("preferredSkills") or job.get("preferred_skills"))
+            or _texts(source.get("preferredSkills") or source.get("preferred_skills"))
+            or _texts(config.get("preferredSkills") or config.get("preferred_skills"))
+        )[:12],
     )
 
 

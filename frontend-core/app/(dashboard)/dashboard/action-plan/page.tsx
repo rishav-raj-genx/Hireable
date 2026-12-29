@@ -35,6 +35,8 @@ import { Badge } from '@/components/ui/badge';
 import { useAuthStore } from '@/stores/auth-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { supabase } from '@/lib/supabase-client';
+import { ReviewFindingsList } from '@/components/profile/review-findings-list';
+import type { ReviewFinding } from '@/types';
 import { toast } from 'sonner';
 
 interface ResumeReviewDetails {
@@ -51,6 +53,7 @@ interface ResumeReviewDetails {
   has_ats_keywords?: boolean;
   spelling_grammar_issues?: string[];
   specific_fixes?: string[];
+  findings?: ReviewFinding[];
 }
 
 interface GithubReviewDetails {
@@ -63,6 +66,7 @@ interface GithubReviewDetails {
   has_architecture_diagrams?: boolean;
   code_quality_score?: number;
   specific_fixes?: string[];
+  findings?: ReviewFinding[];
 }
 
 interface LinkedinReviewDetails {
@@ -76,6 +80,7 @@ interface LinkedinReviewDetails {
   aligned_with_resume?: boolean;
   suggested_rewrites?: string[];
   specific_fixes?: string[];
+  findings?: ReviewFinding[];
 }
 
 interface LeetcodeReviewDetails {
@@ -148,18 +153,29 @@ export default function ActionPlanPage() {
     if (!user?.id) return;
     setLoading(true);
     try {
+      const cachedReview = useProfileStore.getState().review;
+      const checksPromise = supabase
+        .from('project_live_checks')
+        .select('*')
+        .eq('student_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(8);
+
+      if (cachedReview?.result) {
+        const checksRes = await checksPromise;
+        if (checksRes.data) {
+          setLiveChecks(checksRes.data as LiveCheckItem[]);
+        }
+        return;
+      }
+
       const [reviewRes, checksRes] = await Promise.all([
         supabase
           .from('candidate_profile_reviews')
           .select('*')
           .eq('student_id', user.id)
           .maybeSingle(),
-        supabase
-          .from('project_live_checks')
-          .select('*')
-          .eq('student_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(8),
+        checksPromise,
       ]);
 
       if (reviewRes.data && reviewRes.data.result) {
@@ -206,7 +222,7 @@ export default function ActionPlanPage() {
   const leetcode = activeResult?.leetcode_review;
   const githubScore = typeof github?.score === 'number' && github.score > 0
     ? github.score
-    : (activeResult?.scores?.github ?? readiness?.breakdown?.github?.rawScore ?? (profile?.githubUsername ? 70 : 0));
+    : (activeResult?.scores?.github ?? readiness?.breakdown?.github?.rawScore ?? 0);
   const leetcodeScore = typeof leetcode?.score === 'number'
     ? leetcode.score
     : (activeResult?.scores?.leetcode ?? readiness?.breakdown?.leetcode?.rawScore ?? readiness?.breakdown?.coding_practice?.rawScore ?? 0);
@@ -269,7 +285,6 @@ export default function ActionPlanPage() {
         } else {
           toast.success('Screening criteria re-evaluated!');
         }
-        await fetchDetailedData();
       } else {
         const errorMsg = useProfileStore.getState().error;
         toast.error(errorMsg || 'Profile re-evaluation failed. Check the analysis service and try again.');
@@ -597,24 +612,15 @@ export default function ActionPlanPage() {
                 </div>
 
                 {/* 3. Granular Fixes and Point Deduction Details */}
-                {resume?.specific_fixes && resume.specific_fixes.length > 0 && (
+                {Boolean(resume?.findings?.length || resume?.specific_fixes?.length) && (
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-stone-400 mb-2.5">
                       Specific Point Deductions &amp; Action Items
                     </h4>
-                    <div className="space-y-2">
-                      {resume.specific_fixes.map((fix, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-start gap-2.5 rounded-xl border border-stone-800 bg-stone-900/60 p-3 text-xs leading-relaxed text-stone-300"
-                        >
-                          <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#D93829]/20 text-[10px] font-bold text-red-400">
-                            {idx + 1}
-                          </span>
-                          <span className="flex-1">{fix}</span>
-                        </div>
-                      ))}
-                    </div>
+                    <ReviewFindingsList
+                      findings={resume?.findings}
+                      fallbackFixes={resume?.specific_fixes}
+                    />
                   </div>
                 )}
 
@@ -673,7 +679,7 @@ export default function ActionPlanPage() {
                 {githubIsCappedAt50 && (
                   <div className="rounded-xl border border-orange-500/30 bg-orange-500/10 p-3.5 text-xs text-orange-200">
                     <strong className="font-semibold text-orange-100">Rule 2 Enforced: </strong>
-                    GitHub score is capped at 50/100 because repositories lack automated Unit Tests, CI/CD pipelines (GitHub Actions), or architecture diagrams in the README. A basic CRUD app with a default README is not enough for FAANG/SDE screening.
+                    GitHub score is capped at 50/100 because inspected engineering repositories lack automated tests, CI/CD workflows (.github/workflows), or README architecture diagrams.
                   </div>
                 )}
 
@@ -721,27 +727,18 @@ export default function ActionPlanPage() {
                 </div>
 
                 {/* Concrete Fixes */}
-                {((github?.specific_fixes && github.specific_fixes.length > 0) || (profile?.githubUsername || githubScore > 0)) && (
+                {((github?.findings && github.findings.length > 0) || (github?.specific_fixes && github.specific_fixes.length > 0) || (profile?.githubUsername || githubScore > 0)) && (
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-stone-400 mb-2.5">
                       Remediation &amp; Code Quality Enhancements
                     </h4>
-                    <div className="space-y-2">
-                      {(github?.specific_fixes && github.specific_fixes.length > 0 ? github.specific_fixes : [
+                    <ReviewFindingsList
+                      findings={github?.findings}
+                      fallbackFixes={github?.specific_fixes && github.specific_fixes.length > 0 ? github.specific_fixes : [
                         'Add automated test workflows (.github/workflows) to verify repository quality on push.',
                         'Include an architecture diagram and setup instructions in your flagship repository README.',
-                      ]).map((fix, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-start gap-2.5 rounded-xl border border-stone-800 bg-stone-900/60 p-3 text-xs leading-relaxed text-stone-300"
-                        >
-                          <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#D93829]/20 text-[10px] font-bold text-red-400">
-                            {idx + 1}
-                          </span>
-                          <span className="flex-1">{fix}</span>
-                        </div>
-                      ))}
-                    </div>
+                      ]}
+                    />
                   </div>
                 )}
               </CardContent>
@@ -1038,24 +1035,15 @@ export default function ActionPlanPage() {
                 )}
 
                 {/* Specific Action Fixes */}
-                {linkedin?.specific_fixes && linkedin.specific_fixes.length > 0 && (
+                {Boolean(linkedin?.findings?.length || linkedin?.specific_fixes?.length) && (
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-stone-400 mb-2.5">
                       Specific Profile Improvements
                     </h4>
-                    <div className="space-y-2">
-                      {linkedin.specific_fixes.map((fix, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-start gap-2.5 rounded-xl border border-stone-800 bg-stone-900/60 p-3 text-xs leading-relaxed text-stone-300"
-                        >
-                          <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#D93829]/20 text-[10px] font-bold text-red-400">
-                            {idx + 1}
-                          </span>
-                          <span className="flex-1">{fix}</span>
-                        </div>
-                      ))}
-                    </div>
+                    <ReviewFindingsList
+                      findings={linkedin?.findings}
+                      fallbackFixes={linkedin?.specific_fixes}
+                    />
                   </div>
                 )}
               </CardContent>

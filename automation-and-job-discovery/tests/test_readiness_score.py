@@ -338,3 +338,44 @@ def test_save_readiness_score_sqlite_fallback(monkeypatch, tmp_path):
     assert result["success"] is True
     assert result["source"] == "local_sqlite"
 
+
+def test_deterministic_half_up_rounding_matches_typescript_contract():
+    # Exact 74.5 weighted score: 70*0.25 + 74*0.25 + 75*0.20 + 75*0.10 + 80*0.10 + 80*0.05 + 80*0.05 = 74.5
+    # Must round half-up to 75 ('Placement ready'), NOT Python banker's rounding 74 ('Almost ready').
+    boundary_profile = StudentProfileEvaluation(
+        student_id="boundary_74_5",
+        resume=ResumeInput(score=70.0),
+        projects=[
+            ProjectItem(
+                name="Boundary App",
+                live_link_score=74.0,
+                code_quality_score=74.0,
+                documentation_score=74.0,
+                is_live=True,
+            )
+        ],
+        interview_session_result=CanonicalInterviewResult(
+            contract_version="v0",
+            interview_score=75.0,
+            transcript=[],
+        ),
+        github=GitHubActivityInput(score=75.0),
+        coding_practice=CodingPracticeInput(score=80.0),
+        linkedin=LinkedInInput(score=80.0),
+        co_curricular=CoCurricularInput(score=80.0),
+    )
+
+    report = PlacementReadinessCalculator.calculate_readiness(boundary_profile, save_to_db=False)
+    assert report.total_score == 75.0
+    assert report.readiness_level == "Placement ready"
+    assert report.category_scores["resume"]["max_points"] == 25
+    assert report.category_scores["co_curricular"]["max_points"] == 5
+
+    # F1 single-pillar check: resume=80 alone is 20.0, not unweighted 80.0
+    single = PlacementReadinessCalculator.calculate_readiness(
+        StudentProfileEvaluation(student_id="single_pillar", resume=ResumeInput(score=80.0)),
+        save_to_db=False,
+    )
+    assert single.total_score == 20.0
+    assert single.readiness_level == "Not ready"
+

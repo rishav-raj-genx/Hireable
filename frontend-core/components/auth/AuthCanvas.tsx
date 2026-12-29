@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import Link from 'next/link';
-import { ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { HireableLogo } from '@/components/brand/hireable-logo';
 import { useAuthStore } from '@/stores/auth-store';
 import { LoginForm } from './LoginForm';
@@ -13,9 +13,15 @@ interface AuthCanvasProps {
   initialMode?: 'login' | 'signup';
   initialStaff?: boolean;
   redirectTo?: string | null;
+  authError?: string | null;
 }
 
-export function AuthCanvas({ initialMode = 'login', initialStaff = false, redirectTo }: AuthCanvasProps) {
+export function AuthCanvas({
+  initialMode = 'login',
+  initialStaff = false,
+  redirectTo,
+  authError,
+}: AuthCanvasProps) {
   const [isSignUp, setIsSignUp] = useState<boolean>(initialMode === 'signup');
   const [isStaff, setIsStaff] = useState<boolean>(initialStaff);
   const user = useAuthStore((state) => state.user);
@@ -107,6 +113,16 @@ export function AuthCanvas({ initialMode = 'login', initialStaff = false, redire
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {authError && (
+            <div
+              role="alert"
+              className="mb-4 flex w-full max-w-md items-start gap-2.5 rounded-xl border border-red-900/60 bg-red-950/40 px-4 py-3 text-xs text-red-200 sm:max-w-lg"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <span>{authError}</span>
             </div>
           )}
 

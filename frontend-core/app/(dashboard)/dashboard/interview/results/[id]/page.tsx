@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -28,6 +28,7 @@ import { useInterviewStore } from '@/stores/interview-store';
 import { useLiveKitInterviewStore } from '@/stores/livekit-interview-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { supabase } from '@/lib/supabase-client';
+import { buildInterviewResultStorageKey, readRound2Summary } from '@/lib/coding-ide';
 import { compileInterviewResults } from '@/lib/voice-speech-engine';
 import {
   RadarChart,
@@ -66,6 +67,8 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
   const [liveKitResults, setLiveKitResults] = useState<LiveKitResultsPayload | null>(null);
   const [liveKitLoading, setLiveKitLoading] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioStatus, setAudioStatus] = useState<'available' | 'expired' | 'missing' | 'error'>('missing');
+  const [isRefreshingAudio, setIsRefreshingAudio] = useState(false);
   const [codeHistory, setCodeHistory] = useState<string | null>(null);
   const [sessionTargetRole, setSessionTargetRole] = useState<string>('');
   const [sessionJobId, setSessionJobId] = useState<string>('');
@@ -73,6 +76,39 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
 
   const isLiveKitId = id.startsWith('intv_') || id.startsWith('coding_');
   const session = getSession(id);
+
+  const refreshAudioUrl = useCallback(async (): Promise<void> => {
+    if (!isLiveKitId) return;
+    setIsRefreshingAudio(true);
+    try {
+      const response = await fetch(`/api/interview/recording?interviewId=${encodeURIComponent(id)}`, {
+        cache: 'no-store',
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (response.ok && typeof record.audioUrl === 'string' && record.audioUrl.trim()) {
+        setAudioUrl(record.audioUrl.trim());
+        setAudioStatus('available');
+        return;
+      }
+      setAudioUrl(null);
+      if (record.audioStatus === 'expired') {
+        setAudioStatus('expired');
+      } else if (record.audioStatus === 'missing') {
+        setAudioStatus('missing');
+      } else {
+        setAudioStatus(response.status === 404 ? 'expired' : 'error');
+      }
+    } catch {
+      setAudioUrl(null);
+      setAudioStatus('error');
+    } finally {
+      setIsRefreshingAudio(false);
+    }
+  }, [id, isLiveKitId]);
 
   // Load LiveKit results from the store, session/local storage, database, or instant synthesis
   useEffect(() => {
@@ -88,9 +124,11 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
       hasCachedResults = true;
     }
 
-    // 2. Check session / local storage directly
-    if (!hasCachedResults && typeof window !== 'undefined') {
-      const fromSession = sessionStorage.getItem(`interview_result_${id}`);
+    // 2. Check session / local storage strictly scoped to the current user
+    const activeUserId = user?.id?.trim();
+    const scopedResultKey = activeUserId ? buildInterviewResultStorageKey(activeUserId, id) : null;
+    if (!hasCachedResults && typeof window !== 'undefined' && scopedResultKey) {
+      const fromSession = sessionStorage.getItem(scopedResultKey);
       if (fromSession) {
         try {
           const parsed = JSON.parse(fromSession) as LiveKitResultsPayload;
@@ -100,7 +138,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
           // ignore parse error
         }
       }
-      const fromLocal = !hasCachedResults ? localStorage.getItem(`interview_result_${id}`) : null;
+      const fromLocal = !hasCachedResults ? localStorage.getItem(scopedResultKey) : null;
       if (fromLocal) {
         try {
           const parsed = JSON.parse(fromLocal) as LiveKitResultsPayload;
@@ -138,7 +176,10 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
             setSessionConfig(data.config as Record<string, unknown>);
           }
           if (data.audio_url) {
-            setAudioUrl(data.audio_url);
+            void refreshAudioUrl();
+          } else {
+            setAudioUrl(null);
+            setAudioStatus('missing');
           }
           if (typeof data.code_history === 'string' && data.code_history.trim()) {
             setCodeHistory(data.code_history);
@@ -179,8 +220,8 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
             const role = stored?.targetRole || 'Software Engineer';
             const synthesized = compileInterviewResults(role, stored?.transcripts || []);
             setLiveKitResults(synthesized);
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(`interview_result_${id}`, JSON.stringify(synthesized));
+            if (typeof window !== 'undefined' && scopedResultKey) {
+              sessionStorage.setItem(scopedResultKey, JSON.stringify(synthesized));
             }
           }
           setLiveKitLoading(false);
@@ -191,7 +232,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
     return () => {
       if (intervalId) clearInterval(intervalId);
     };
-  }, [isLiveKitId, id, liveKitStore, user]);
+  }, [isLiveKitId, id, liveKitStore, user, refreshAudioUrl]);
 
   // Demo mode results
   useEffect(() => {
@@ -226,9 +267,13 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
     return (
       <LiveKitResultsView
         id={id}
+        userId={user?.id}
         results={liveKitResults}
         loading={liveKitLoading}
         audioUrl={audioUrl}
+        audioStatus={audioStatus}
+        isRefreshingAudio={isRefreshingAudio}
+        onRefreshAudio={refreshAudioUrl}
         codeHistory={codeHistory}
         targetRole={sessionTargetRole || matchedCurrent?.targetRole || ''}
         jobId={sessionJobId || matchedCurrent?.jobId || ''}
@@ -520,18 +565,26 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
 
 function LiveKitResultsView({
   id,
+  userId,
   results,
   loading,
   audioUrl,
+  audioStatus,
+  isRefreshingAudio,
+  onRefreshAudio,
   codeHistory,
   targetRole,
   jobId,
   sessionConfig,
 }: {
   id: string;
+  userId?: string;
   results: LiveKitResultsPayload | null;
   loading: boolean;
   audioUrl?: string | null;
+  audioStatus?: 'available' | 'expired' | 'missing' | 'error';
+  isRefreshingAudio?: boolean;
+  onRefreshAudio?: () => void | Promise<void>;
   codeHistory?: string | null;
   targetRole?: string;
   jobId?: string;
@@ -550,23 +603,12 @@ function LiveKitResultsView({
   const [round2Score, setRound2Score] = useState<number | null>(null);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const isR2Done =
-        localStorage.getItem('interview_round2_completed') === 'true' ||
-        sessionStorage.getItem('interview_round2_completed') === 'true';
-      setRound2Completed(isR2Done);
-      const evals = localStorage.getItem('interview_round2_evaluations');
-      if (evals) {
-        try {
-          setRound2Evaluations(JSON.parse(evals));
-        } catch {}
-      }
-      const score = localStorage.getItem('interview_round2_average_score');
-      if (score) {
-        setRound2Score(parseInt(score, 10));
-      }
-    }
-  }, []);
+    if (typeof window === 'undefined') return;
+    const summary = readRound2Summary(userId);
+    setRound2Completed(summary.completed);
+    setRound2Evaluations(summary.evaluations);
+    setRound2Score(summary.averageScore);
+  }, [userId]);
 
   if (loading) {
     return (
@@ -963,6 +1005,9 @@ function LiveKitResultsView({
       {/* Replayable Timestamped Transcript & Audio Player for Auditing */}
       <InterviewAuditPlayer
         audioUrl={audioUrl}
+        audioStatus={audioStatus}
+        isRefreshingAudio={isRefreshingAudio}
+        onRefreshAudio={onRefreshAudio}
         transcript={results.transcript || []}
       />
 

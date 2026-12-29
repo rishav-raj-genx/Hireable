@@ -30,6 +30,7 @@ interface SessionRequest {
   experienceLevel: ExperienceLevel;
   companyType: CompanyType;
   targetCompany?: string;
+  jobDescription?: string;
   customInstructions?: string;
   focusAreas: string[];
   mode: InterviewMode;
@@ -62,13 +63,23 @@ interface ResumeInfo {
 }
 
 interface JobInfo {
+  id?: string;
   title: string;
   company: string;
+  location?: string;
+  description?: string;
+  requiredSkills?: string[];
   minimumThresholdScore: number;
 }
 
 interface RoomMetadata {
   interviewId: string;
+  jobId?: string;
+  targetRole?: string;
+  targetCompany?: string;
+  companyType?: CompanyType;
+  customInstructions?: string;
+  jobDescription?: string;
   student: StudentInfo;
   resume: ResumeInfo;
   job: JobInfo | null;
@@ -80,6 +91,79 @@ interface RoomMetadata {
   provider?: string;
   difficulty?: string;
   experienceLevel?: string;
+}
+
+const FREE_INTERVIEW_LIMIT = 3;
+const COUNTABLE_INTERVIEW_SELECT =
+  "id, status, config, parent_interview_id, abandoned:result->>is_abandoned, result_status:result->>session_status";
+const NON_COUNTABLE_RESULT_STATUSES = new Set([
+  "abandoned",
+  "cancelled",
+  "canceled",
+  "failed",
+]);
+
+interface CountableInterviewRow {
+  id?: string | null;
+  status?: unknown;
+  config?: unknown;
+  result?: unknown;
+  parent_interview_id?: unknown;
+  abandoned?: unknown;
+  result_status?: unknown;
+}
+
+function normalizeToken(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isTruthyFlag(value: unknown): boolean {
+  return value === true || normalizeToken(value) === "true";
+}
+
+function parseJsonRecord(value: unknown): Record<string, unknown> {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+// Mirror of frontend-core/lib/interview-credits.ts (Edge Functions bundle independently on Deno).
+function isCountableLogicalInterview(row: CountableInterviewRow): boolean {
+  if (normalizeToken(row.status) !== "completed") return false;
+
+  const result = parseJsonRecord(row.result);
+  const resultStatus = normalizeToken(row.result_status ?? result.session_status);
+  if (NON_COUNTABLE_RESULT_STATUSES.has(resultStatus)) return false;
+
+  const isAbandoned = row.abandoned !== undefined ? row.abandoned : result.is_abandoned;
+  if (isTruthyFlag(isAbandoned)) return false;
+
+  const config = parseJsonRecord(row.config);
+  const parentId =
+    typeof row.parent_interview_id === "string" && row.parent_interview_id.trim()
+      ? row.parent_interview_id.trim()
+      : typeof config.parent_interview_id === "string" && config.parent_interview_id.trim()
+      ? config.parent_interview_id.trim()
+      : "";
+  if (parentId) return false;
+  if (isTruthyFlag(config.standalone)) return false;
+
+  const type = normalizeToken(config.type);
+  const isRoundTwo = row.config !== null && (config.round === 2 || normalizeToken(config.round) === "2");
+  return type !== "coding" && !isRoundTwo;
+}
+
+function countCompletedLogicalInterviews(rows: readonly CountableInterviewRow[]): number {
+  let count = 0;
+  for (const row of rows) {
+    if (isCountableLogicalInterview(row)) count += 1;
+  }
+  return count;
 }
 
 function hasWrappingQuotes(value: string): boolean {
@@ -147,7 +231,8 @@ function parseSessionRequest(value: unknown): SessionRequest | null {
       "other",
     ),
     targetCompany: optionalText(value.targetCompany, 120),
-    customInstructions: optionalText(value.customInstructions, 500),
+    jobDescription: optionalText(value.jobDescription, 8000),
+    customInstructions: optionalText(value.customInstructions, 2000),
     mode: enumValue(value.mode, ["voice", "text"] as const, "voice"),
     provider: enumValue(value.provider, ["cloud_api", "ollama_local"] as const, "cloud_api"),
   };
@@ -176,6 +261,13 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  let rollbackServiceClient: ReturnType<typeof createClient> | null = null;
+  let rollbackUserId: string | null = null;
+  let rollbackInterviewId: string | null = null;
+  let rollbackRoomName: string | null = null;
+  let rollbackRoomService: { deleteRoom: (name: string) => Promise<unknown> } | null = null;
+  let rollbackCreditReserved = false;
+
   try {
     // --- JWT verification ---
     const authHeader = req.headers.get("Authorization");
@@ -195,6 +287,7 @@ Deno.serve(async (req: Request) => {
     const serviceClient = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+    rollbackServiceClient = serviceClient;
 
     // Verify the JWT and extract the user
     const { data: userData, error: userError } = await serviceClient.auth.getUser(accessToken);
@@ -255,22 +348,34 @@ Deno.serve(async (req: Request) => {
     const isPremium = profile.is_premium === true;
     const interviewCredits = typeof profile.interview_credits === "number"
       ? profile.interview_credits
-      : 3;
+      : FREE_INTERVIEW_LIMIT;
 
-    const { count: sessionCount } = await serviceClient
+    const { data: sessionRows, error: countError } = await serviceClient
       .from("interview_sessions")
-      .select("id", { count: "exact", head: true })
-      .or(`user_id.eq.${jwtUserId},student_id.eq.${jwtUserId}`);
+      .select(COUNTABLE_INTERVIEW_SELECT)
+      .or(`user_id.eq.${jwtUserId},student_id.eq.${jwtUserId}`)
+      .eq("status", "completed");
 
-    const totalSessions = typeof sessionCount === "number" ? sessionCount : 0;
+    if (countError || !Array.isArray(sessionRows)) {
+      console.error("Failed to query interview_sessions count:", countError);
+      return new Response(
+        JSON.stringify({
+          error: "Unable to verify interview credit usage right now. Please try again.",
+          code: "COUNT_CHECK_FAILED",
+        }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
-    if (!isPremium && (totalSessions >= 3 || interviewCredits <= 0)) {
+    const totalSessions = countCompletedLogicalInterviews(sessionRows);
+
+    if (!isPremium && (totalSessions >= FREE_INTERVIEW_LIMIT || interviewCredits <= 0)) {
       return new Response(
         JSON.stringify({
           error: "Free tier limit reached. You have completed your 3 free mock interviews.",
           code: "LIMIT_EXCEEDED",
           count: totalSessions,
-          limit: 3,
+          limit: FREE_INTERVIEW_LIMIT,
         }),
         { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -322,26 +427,41 @@ Deno.serve(async (req: Request) => {
 
     // --- Fetch job info or provide canonical fallback ---
     let jobInfo: JobInfo = {
+      id: body.jobId || undefined,
       title: body.targetRole,
       company: body.targetCompany || "Target Company",
+      description: body.jobDescription || undefined,
       minimumThresholdScore: 70,
     };
 
     if (body.jobId) {
-      const { data: job } = await serviceClient
+      const { data: job, error: jobError } = await serviceClient
         .from("discovered_jobs")
-        .select("title, company")
+        .select("id, title, company, location, description, required_skills")
         .eq("id", body.jobId)
         .maybeSingle();
 
-      if (job) {
+      if (jobError) {
+        console.warn("Failed to look up discovered_jobs record:", jobError.message);
+      } else if (job) {
+        const resolvedDescription =
+          body.jobDescription || (typeof job.description === "string" ? job.description.trim().slice(0, 8000) : "");
         jobInfo = {
+          id: typeof job.id === "string" ? job.id : body.jobId,
           title: body.targetRole || job.title || "Target Role",
           company: body.targetCompany || job.company || "Target Company",
+          location: typeof job.location === "string" && job.location.trim() ? job.location.trim() : undefined,
+          description: resolvedDescription || undefined,
+          requiredSkills: Array.isArray(job.required_skills)
+            ? job.required_skills.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0).slice(0, 12)
+            : undefined,
           minimumThresholdScore: 70,
         };
       }
     }
+
+    const effectiveTargetCompany = body.targetCompany || (jobInfo.company !== "Target Company" ? jobInfo.company : undefined);
+    const effectiveJobDescription = body.jobDescription || jobInfo.description || undefined;
 
     // --- Validate LiveKit configuration first before doing any database mutations ---
     const rawLivekitUrl = Deno.env.get("LIVEKIT_URL");
@@ -391,6 +511,12 @@ Deno.serve(async (req: Request) => {
     // --- Build room metadata ---
     const roomMetadata: RoomMetadata = {
       interviewId,
+      jobId: body.jobId || undefined,
+      targetRole: body.targetRole,
+      targetCompany: effectiveTargetCompany,
+      companyType: body.companyType,
+      customInstructions: body.customInstructions,
+      jobDescription: effectiveJobDescription,
       student: {
         id: jwtUserId,
         name: studentName,
@@ -404,7 +530,11 @@ Deno.serve(async (req: Request) => {
       focusAreas,
       difficulty: body.difficulty,
       experienceLevel: body.experienceLevel,
-      config: body,
+      config: {
+        ...body,
+        targetCompany: effectiveTargetCompany,
+        jobDescription: effectiveJobDescription,
+      },
       durationMinutes: resolvedDuration,
       target_duration_minutes: resolvedDuration,
       mode: body.mode,
@@ -424,7 +554,7 @@ Deno.serve(async (req: Request) => {
         target_role: body.targetRole,
         job_id: body.jobId || null,
         resume_id: body.resumeId || null,
-        config: body,
+        config: roomMetadata.config,
         room_metadata: roomMetadata,
         status: "created",
       });
@@ -447,6 +577,10 @@ Deno.serve(async (req: Request) => {
 
     // Create the room with metadata — fails closed on errors
     const roomService = new RoomServiceClient(livekitUrl, liveKitApiKey, liveKitApiSecret);
+    rollbackUserId = jwtUserId;
+    rollbackInterviewId = interviewId;
+    rollbackRoomName = roomName;
+    rollbackRoomService = roomService;
     let roomCreated = false;
 
     try {
@@ -562,6 +696,24 @@ Deno.serve(async (req: Request) => {
     });
 
     const token = await livekitToken.toJwt();
+    if (!token) {
+      try {
+        await roomService.deleteRoom(roomName);
+      } catch (deleteError) {
+        console.warn("Failed to delete room after empty token generation:", deleteError);
+      }
+      await serviceClient
+        .from("interview_sessions")
+        .update({ status: "error" })
+        .eq("id", interviewId);
+      return new Response(
+        JSON.stringify({
+          error: "LiveKit token generation returned an empty token. No credit was deducted.",
+          code: "TOKEN_EMPTY",
+        }),
+        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     let remainingCredits = interviewCredits;
     if (!isPremium) {
@@ -571,48 +723,34 @@ Deno.serve(async (req: Request) => {
       );
 
       if (creditError || typeof creditBalance !== "number") {
-        console.warn("RPC consume_interview_credit failed, attempting direct decrement:", creditError);
-        // Fallback: direct atomic deduction via service role if credits > 0
-        const { data: updatedProfile, error: fallbackError } = await serviceClient
-          .from("profiles")
-          .update({ interview_credits: Math.max(0, interviewCredits - 1) })
-          .eq("id", jwtUserId)
-          .select("interview_credits")
-          .single();
-
-        if (!fallbackError && updatedProfile) {
-          remainingCredits = updatedProfile.interview_credits;
-          await serviceClient
-            .from("interview_sessions")
-            .update({ credit_consumed_at: new Date().toISOString() })
-            .eq("id", interviewId);
-        } else {
-          try {
-            await roomService.deleteRoom(roomName);
-          } catch (deleteError) {
-            console.warn("Failed to delete room after credit-consumption failure:", deleteError);
-          }
-          await serviceClient
-            .from("interview_sessions")
-            .update({ status: "error" })
-            .eq("id", interviewId);
-
-          const exhausted = creditError?.code === "P0001" || interviewCredits <= 0;
-          return new Response(
-            JSON.stringify({
-              error: exhausted
-                ? "Premium required. Out of credits."
-                : "Unable to reserve an interview credit. Please try again.",
-            }),
-            {
-              status: exhausted ? 403 : 500,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            },
-          );
+        console.error("RPC consume_interview_credit failed:", creditError);
+        try {
+          await roomService.deleteRoom(roomName);
+        } catch (deleteError) {
+          console.warn("Failed to delete room after credit-consumption failure:", deleteError);
         }
-      } else {
-        remainingCredits = creditBalance;
+        await serviceClient
+          .from("interview_sessions")
+          .update({ status: "error" })
+          .eq("id", interviewId);
+
+        const exhausted = creditError?.code === "P0001";
+        return new Response(
+          JSON.stringify({
+            error: exhausted
+              ? "Premium required. Out of credits."
+              : "Unable to reserve an interview credit. Please try again.",
+            code: exhausted ? "LIMIT_EXCEEDED" : "CREDIT_RESERVATION_FAILED",
+          }),
+          {
+            status: exhausted ? 403 : 503,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
       }
+
+      rollbackCreditReserved = true;
+      remainingCredits = creditBalance;
     }
 
     // Mark the authoritative backend session as in progress.
@@ -637,6 +775,28 @@ Deno.serve(async (req: Request) => {
     );
 
   } catch (err) {
+    if (rollbackCreditReserved && rollbackServiceClient && rollbackUserId && rollbackInterviewId) {
+      if (rollbackRoomService && rollbackRoomName) {
+        try {
+          await rollbackRoomService.deleteRoom(rollbackRoomName);
+        } catch (deleteError) {
+          console.warn("Failed to delete room during unexpected error rollback:", deleteError);
+        }
+      }
+      try {
+        await rollbackServiceClient
+          .from("interview_sessions")
+          .update({ status: "error" })
+          .eq("id", rollbackInterviewId);
+        await rollbackServiceClient.rpc("release_interview_credit", {
+          p_user_id: rollbackUserId,
+          p_interview_id: rollbackInterviewId,
+          p_reason: "error",
+        });
+      } catch (releaseErr) {
+        console.warn("Failed to release reserved credit during unexpected error rollback:", releaseErr);
+      }
+    }
     console.error("interview-session error:", err);
     return new Response(
       JSON.stringify({ error: err instanceof Error ? err.message : "Internal server error" }),

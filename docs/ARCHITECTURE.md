@@ -107,6 +107,7 @@ ALLOWED_JOB_SOURCES = frozenset(
         "lever_ats",
         "weworkremotely_rss",
         "jobicy_rss",
+        "jsearch_api",
     }
 )
 FORBIDDEN_JOB_HOSTS = frozenset({"linkedin.com", "www.linkedin.com"})
@@ -117,10 +118,11 @@ FORBIDDEN_JOB_HOSTS = frozenset({"linkedin.com", "www.linkedin.com"})
 ### 3.2 Permitted Ingestion Pipelines
 1. **Greenhouse Public Career API**: Queries official endpoints (`boards-api.greenhouse.io/v1/boards/{company}/jobs`).
 2. **Lever Public Posting API**: Queries official endpoints (`api.lever.co/v0/postings/{company}`).
-3. **Structured RSS Feeds**: Consumes syndicate feeds (Jobicy, We Work Remotely) with explicit `User-Agent` headers.
-4. **Single-Flight Coordination & 15-Minute Cache TTL**: Prevents outbound rate-limit exhaustion through thread locks and stale-while-revalidate caching.
-5. **Deduplication & Skill Matching**: Deduplicates listings by normalized `(company, title)` and calculates a 0–100 relevance score against student skills.
-6. **One-Click Manual Apply**: Students click to open official job postings directly in new tabs; automated application submission ("auto-apply") is intentionally deferred to protect student accounts.
+3. **Structured RSS Feeds**: Consumes syndicate feeds (Jobicy, We Work Remotely) with explicit `User-Agent` headers and preserves publisher/attribution links.
+4. **JSearch API (`jsearch_api`)**: Queries RapidAPI JSearch with `FORBIDDEN_JOB_HOSTS` filtering (`linkedin.com`, `www.linkedin.com`, and `*.linkedin.com`) enforced in both `frontend-core/lib/jsearch-service.ts` and `automation-and-job-discovery/src/job_discovery/jsearch_client.py`; listings missing valid non-forbidden apply/attribution URLs are skipped, and `source_publisher` / `source_attribution_url` are preserved for clickable attribution.
+5. **Single-Flight Coordination & 15-Minute Cache TTL**: Prevents outbound rate-limit exhaustion through thread locks and stale-while-revalidate caching.
+6. **Deduplication & Skill Matching**: Deduplicates listings by normalized `(company, title)` and calculates a 0–100 relevance score against student skills.
+7. **One-Click Manual Apply**: Students click to open official job postings directly in new tabs; automated application submission ("auto-apply") is intentionally deferred to protect student accounts.
 
 ---
 

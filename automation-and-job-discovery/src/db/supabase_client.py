@@ -86,12 +86,32 @@ class SupabaseHandler:
             location TEXT,
             url TEXT UNIQUE,
             source TEXT,
+            description TEXT,
+            required_skills TEXT,
             matched_skills TEXT,
             relevance_score REAL,
             match_reason TEXT,
             is_remote INTEGER,
             job_type TEXT,
+            employment_type TEXT DEFAULT 'full_time',
+            compensation_type TEXT DEFAULT 'undisclosed',
+            compensation_currency TEXT,
+            compensation_min REAL,
+            compensation_max REAL,
+            application_deadline TEXT,
+            experience_level TEXT,
+            field TEXT,
+            work_mode TEXT,
+            remote_eligibility TEXT,
+            source_publisher TEXT,
+            source_attribution_url TEXT,
+            publication_status TEXT DEFAULT 'unpublished',
+            is_msot_post INTEGER DEFAULT 0,
+            is_sample INTEGER DEFAULT 0,
             posted_at TEXT,
+            last_checked_at TEXT,
+            closed_at TEXT,
+            expires_at TEXT,
             created_at TEXT
         )
         """)
@@ -116,12 +136,35 @@ class SupabaseHandler:
             cursor.execute(
                 "ALTER TABLE readiness_scores ADD COLUMN algorithm_version TEXT DEFAULT 'v1.0.0'"
             )
-        # Migrate discovered_jobs: add student_id column if it was created before this version
+        # Migrate discovered_jobs: add any columns missing in older local SQLite caches
         job_columns = {
             str(row[1]) for row in cursor.execute("PRAGMA table_info(discovered_jobs)").fetchall()
         }
-        if "student_id" not in job_columns:
-            cursor.execute("ALTER TABLE discovered_jobs ADD COLUMN student_id TEXT")
+        for col_name, col_def in (
+            ("student_id", "TEXT"),
+            ("description", "TEXT"),
+            ("required_skills", "TEXT"),
+            ("employment_type", "TEXT DEFAULT 'full_time'"),
+            ("compensation_type", "TEXT DEFAULT 'undisclosed'"),
+            ("compensation_currency", "TEXT"),
+            ("compensation_min", "REAL"),
+            ("compensation_max", "REAL"),
+            ("application_deadline", "TEXT"),
+            ("experience_level", "TEXT"),
+            ("field", "TEXT"),
+            ("work_mode", "TEXT"),
+            ("remote_eligibility", "TEXT"),
+            ("source_publisher", "TEXT"),
+            ("source_attribution_url", "TEXT"),
+            ("publication_status", "TEXT DEFAULT 'unpublished'"),
+            ("is_msot_post", "INTEGER DEFAULT 0"),
+            ("is_sample", "INTEGER DEFAULT 0"),
+            ("last_checked_at", "TEXT"),
+            ("closed_at", "TEXT"),
+            ("expires_at", "TEXT"),
+        ):
+            if col_name not in job_columns:
+                cursor.execute(f"ALTER TABLE discovered_jobs ADD COLUMN {col_name} {col_def}")
         conn.commit()
         conn.close()
 
@@ -257,7 +300,8 @@ class SupabaseHandler:
                     "id,title,company,location,url,source,description,"
                     "required_skills,matched_skills,relevance_score,match_reason,"
                     "is_remote,job_type,employment_type,publication_status,"
-                    "posted_at,student_id,boolean_matched"
+                    "is_msot_post,is_sample,posted_at,last_checked_at,closed_at,"
+                    "expires_at,student_id,boolean_matched"
                 )
                 .eq("student_id", student_id)
                 .gte("created_at", cutoff)
@@ -294,11 +338,38 @@ class SupabaseHandler:
             if "student_id" not in cols:
                 conn.close()
                 return []
+            select_cols = [
+                "id", "title", "company", "location", "url", "source",
+                "matched_skills", "relevance_score", "match_reason",
+                "is_remote", "job_type", "posted_at",
+            ]
+            optional_cols = [
+                "description",
+                "required_skills",
+                "employment_type",
+                "compensation_type",
+                "compensation_currency",
+                "compensation_min",
+                "compensation_max",
+                "application_deadline",
+                "experience_level",
+                "field",
+                "work_mode",
+                "remote_eligibility",
+                "source_publisher",
+                "source_attribution_url",
+                "publication_status",
+                "is_msot_post",
+                "is_sample",
+                "last_checked_at",
+                "closed_at",
+                "expires_at",
+            ]
+            present_optional = [c for c in optional_cols if c in cols]
+            all_select_cols = select_cols + present_optional
             cur.execute(
-                """
-                SELECT id, title, company, location, url, source,
-                       matched_skills, relevance_score, match_reason,
-                       is_remote, job_type, posted_at
+                f"""
+                SELECT {", ".join(all_select_cols)}
                 FROM discovered_jobs
                 WHERE student_id = ? AND created_at >= ?
                 ORDER BY relevance_score DESC
@@ -314,18 +385,31 @@ class SupabaseHandler:
                 "Cache HIT — returning %d cached jobs for student '%s' from SQLite",
                 len(rows), student_id,
             )
-            return [
-                {
+            results: List[Dict[str, Any]] = []
+            for r in rows:
+                record: Dict[str, Any] = {
                     "id": r[0], "title": r[1], "company": r[2], "location": r[3],
                     "url": r[4], "source": r[5],
                     "matched_skills": json.loads(r[6]) if r[6] else [],
                     "relevance_score": r[7], "match_reason": r[8],
                     "is_remote": bool(r[9]), "job_type": r[10],
                     "posted_at": r[11], "student_id": student_id,
-                    "publication_status": "published",
+                    "publication_status": "unpublished",
                 }
-                for r in rows
-            ]
+                for offset, col_name in enumerate(present_optional):
+                    raw_val = r[len(select_cols) + offset]
+                    if col_name == "required_skills":
+                        record[col_name] = json.loads(raw_val) if raw_val else []
+                    elif col_name in ("is_msot_post", "is_sample"):
+                        record[col_name] = bool(raw_val)
+                    elif col_name == "publication_status":
+                        record[col_name] = raw_val or "unpublished"
+                    elif col_name == "description":
+                        record[col_name] = raw_val or ""
+                    else:
+                        record[col_name] = raw_val
+                results.append(record)
+            return results
         except Exception as e:
             logger.warning("SQLite cache read failed for student '%s': %s", student_id, e)
             return []
@@ -352,16 +436,46 @@ class SupabaseHandler:
             "is_remote",
             "job_type",
             "employment_type",
+            "compensation_type",
+            "compensation_currency",
+            "compensation_min",
+            "compensation_max",
+            "application_deadline",
+            "experience_level",
+            "field",
+            "work_mode",
+            "remote_eligibility",
+            "source_publisher",
+            "source_attribution_url",
             "publication_status",
             "is_msot_post",
+            "is_sample",
             "boolean_matched",
             "posted_at",
+            "last_checked_at",
+            "closed_at",
+            "expires_at",
             "updated_at",
         }
         import uuid as _uuid
-        cleaned_jobs = []
+
+        from src.job_discovery.aggregator import canonicalize_job_url
+
+        cleaned_by_canonical: Dict[str, Dict[str, Any]] = {}
+        lookup_urls: List[str] = []
+        seen_lookup: set[str] = set()
         for job in jobs:
             item = {k: v for k, v in job.items() if k in allowed_columns}
+            raw_url = str(item.get("url") or "").strip()
+            canonical_url = canonicalize_job_url(raw_url)
+            if raw_url and raw_url not in seen_lookup:
+                lookup_urls.append(raw_url)
+                seen_lookup.add(raw_url)
+            if canonical_url:
+                item["url"] = canonical_url
+                if canonical_url not in seen_lookup:
+                    lookup_urls.append(canonical_url)
+                    seen_lookup.add(canonical_url)
             # Ensure student_id is valid UUID string or None
             sid = item.get("student_id")
             if sid:
@@ -369,21 +483,73 @@ class SupabaseHandler:
                     item["student_id"] = str(_uuid.UUID(str(sid)))
                 except (ValueError, TypeError):
                     item["student_id"] = None
-            cleaned_jobs.append(item)
+            dedup_key = canonical_url or str(item.get("id") or len(cleaned_by_canonical))
+            cleaned_by_canonical[dedup_key] = item
+
+        cleaned_jobs = list(cleaned_by_canonical.values())
 
         saved_count = 0
         if self.is_live and self.supabase:
             try:
-                # Upsert into Supabase
-                res = (
-                    self.supabase.table("discovered_jobs")
-                    .upsert(cleaned_jobs, on_conflict="url")
-                    .execute()
-                )
+                existing_by_canonical: Dict[str, Dict[str, Any]] = {}
+                if lookup_urls:
+                    existing_res = (
+                        self.supabase.table("discovered_jobs")
+                        .select("id, url, student_id, publication_status, is_msot_post")
+                        .in_("url", lookup_urls)
+                        .execute()
+                    )
+                    for row in (existing_res.data or []):
+                        if not isinstance(row, dict):
+                            continue
+                        row_canonical = canonicalize_job_url(str(row.get("url") or ""))
+                        if row_canonical and row_canonical not in existing_by_canonical:
+                            existing_by_canonical[row_canonical] = row
+
+                new_rows: List[Dict[str, Any]] = []
+                updated_rows: List[Dict[str, Any]] = []
+                for item in cleaned_jobs:
+                    canonical_url = canonicalize_job_url(str(item.get("url") or ""))
+                    existing = existing_by_canonical.get(canonical_url)
+                    if not existing:
+                        new_rows.append(item)
+                        continue
+
+                    preserved = dict(item)
+                    if existing.get("id"):
+                        preserved["id"] = existing["id"]
+                    if existing.get("url"):
+                        preserved["url"] = existing["url"]
+                    # Never overwrite existing ownership or allow student ingestion to claim global MSOT posts.
+                    if existing.get("student_id") is not None or existing.get("is_msot_post") is True:
+                        preserved["student_id"] = existing.get("student_id")
+                    if existing.get("is_msot_post") is True:
+                        preserved["is_msot_post"] = True
+                    existing_status = str(existing.get("publication_status") or "").strip().lower()
+                    if existing_status in {"unpublished", "closed", "retired"}:
+                        preserved["publication_status"] = existing_status
+                    updated_rows.append(preserved)
+
+                total_saved = 0
+                if new_rows:
+                    insert_res = (
+                        self.supabase.table("discovered_jobs")
+                        .upsert(new_rows, on_conflict="url", ignore_duplicates=True)
+                        .execute()
+                    )
+                    total_saved += len(insert_res.data) if insert_res.data is not None else len(new_rows)
+                if updated_rows:
+                    update_res = (
+                        self.supabase.table("discovered_jobs")
+                        .upsert(updated_rows, on_conflict="url")
+                        .execute()
+                    )
+                    total_saved += len(update_res.data) if update_res.data is not None else len(updated_rows)
+
                 return {
                     "success": True,
                     "source": "supabase",
-                    "count": len(res.data) if res.data else len(cleaned_jobs),
+                    "count": total_saved,
                 }
             except Exception as e:
                 logger.error(f"Error upserting jobs into Supabase: {e}")
@@ -394,36 +560,104 @@ class SupabaseHandler:
 
         # Local fallback (development / testing only)
         conn = sqlite3.connect(self.local_db_path)
-        cur = conn.cursor()
-        for job in jobs:
-            try:
-                cur.execute(
-                    """
-                    INSERT OR REPLACE INTO discovered_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                    (
-                        job.get("id"),
-                        job.get("title"),
-                        job.get("company"),
-                        job.get("location"),
-                        job.get("url"),
-                        job.get("source"),
-                        json.dumps(job.get("matched_skills", [])),
-                        job.get("relevance_score", 0.0),
-                        job.get("match_reason", ""),
-                        int(job.get("is_remote", False)),
-                        job.get("job_type", "internship/entry-level"),
-                        job.get("posted_at", datetime.now(timezone.utc).isoformat()),
-                        datetime.now(timezone.utc).isoformat(),
-                    ),
+        errors: List[str] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        try:
+            cur = conn.cursor()
+            for job in jobs:
+                raw_sid = job.get("student_id")
+                sqlite_student_id = (
+                    str(raw_sid).strip()
+                    if raw_sid is not None and str(raw_sid).strip()
+                    else None
                 )
-                saved_count += 1
-            except Exception as e:
-                logger.warning(f"Could not save job {job.get('id')}: {e}")
-        conn.commit()
-        conn.close()
+                canonical_url = canonicalize_job_url(str(job.get("url") or ""))
+                sqlite_url = canonical_url or job.get("url")
+                sqlite_id = job.get("id")
+                sqlite_status = job.get("publication_status") or "unpublished"
+                try:
+                    existing_row = cur.execute(
+                        "SELECT id, student_id, publication_status FROM discovered_jobs WHERE url = ?",
+                        (sqlite_url,),
+                    ).fetchone()
+                    if existing_row:
+                        sqlite_id = existing_row[0]
+                        if existing_row[1] is not None:
+                            sqlite_student_id = existing_row[1]
+                        existing_status = str(existing_row[2] or "").strip().lower()
+                        if existing_status in {"unpublished", "closed", "retired"}:
+                            sqlite_status = existing_status
+                    cur.execute(
+                        """
+                        INSERT OR REPLACE INTO discovered_jobs (
+                            id, student_id, title, company, location, url,
+                            source, description, required_skills, matched_skills,
+                            relevance_score, match_reason, is_remote, job_type,
+                            employment_type, compensation_type,
+                            compensation_currency, compensation_min,
+                            compensation_max, application_deadline,
+                            experience_level, field, work_mode,
+                            remote_eligibility, source_publisher,
+                            source_attribution_url, publication_status,
+                            is_msot_post, is_sample, posted_at,
+                            last_checked_at, closed_at, expires_at, created_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            sqlite_id,
+                            sqlite_student_id,
+                            job.get("title"),
+                            job.get("company"),
+                            job.get("location"),
+                            sqlite_url,
+                            job.get("source"),
+                            job.get("description", ""),
+                            json.dumps(job.get("required_skills", [])),
+                            json.dumps(job.get("matched_skills", [])),
+                            job.get("relevance_score"),
+                            job.get("match_reason", ""),
+                            int(bool(job.get("is_remote", False))),
+                            job.get("job_type", "internship/entry-level"),
+                            job.get("employment_type", "full_time"),
+                            job.get("compensation_type", "undisclosed"),
+                            job.get("compensation_currency"),
+                            job.get("compensation_min"),
+                            job.get("compensation_max"),
+                            job.get("application_deadline"),
+                            job.get("experience_level"),
+                            job.get("field"),
+                            job.get("work_mode"),
+                            job.get("remote_eligibility"),
+                            job.get("source_publisher"),
+                            job.get("source_attribution_url"),
+                            sqlite_status,
+                            int(bool(job.get("is_msot_post", False))),
+                            int(bool(job.get("is_sample", False))),
+                            job.get("posted_at"),
+                            job.get("last_checked_at"),
+                            job.get("closed_at"),
+                            job.get("expires_at"),
+                            job.get("created_at") or now_iso,
+                        ),
+                    )
+                    saved_count += 1
+                except Exception as e:
+                    err_msg = f"Job {job.get('id')}: {e}"
+                    logger.error("Could not save discovered job to SQLite (%s)", err_msg)
+                    errors.append(err_msg)
+            conn.commit()
+        finally:
+            conn.close()
 
-        return {"success": True, "source": "local_sqlite", "count": saved_count}
+        result: Dict[str, Any] = {
+            "success": len(errors) == 0,
+            "source": "local_sqlite",
+            "count": saved_count,
+        }
+        if errors:
+            result["failed_count"] = len(errors)
+            result["errors"] = errors
+        return result
 
     def save_readiness_score(self, score_data: Dict[str, Any]) -> Dict[str, Any]:
         """Pushes placement readiness score to Supabase or local SQLite."""

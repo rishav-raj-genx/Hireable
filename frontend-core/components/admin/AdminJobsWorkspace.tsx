@@ -86,7 +86,7 @@ const EMPLOYMENT_LABELS: Record<DiscoveredJob['employment_type'], string> = {
   internship: 'Internship',
 };
 
-function formatDate(value: string): string {
+function formatDate(value: string | null): string {
   if (!value) return 'Date unavailable';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Date unavailable';
@@ -121,11 +121,12 @@ function isEmploymentType(value: string): value is DiscoveredJob['employment_typ
 }
 
 function isPublicationStatus(value: string): value is DiscoveredJob['publication_status'] {
-  return value === 'published' || value === 'unpublished' || value === 'retired';
+  return value === 'published' || value === 'unpublished' || value === 'closed' || value === 'retired';
 }
 
 function statusBadgeClasses(status: DiscoveredJob['publication_status']): string {
   if (status === 'published') return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+  if (status === 'closed') return 'border-red-500/30 bg-red-500/10 text-red-300';
   if (status === 'retired') return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
   return 'border-stone-700 bg-stone-900 text-stone-400';
 }

@@ -12,6 +12,7 @@ def build_e2e_jobs() -> list[dict[str, Any]]:
             "React, TypeScript, testing, and reliable APIs."
         ),
         "is_remote": True,
+        "is_sample": True,
         "posted_at": "2026-10-17T00:00:00Z",
     }
     return [

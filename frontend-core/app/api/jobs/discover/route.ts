@@ -1,9 +1,56 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerSessionClient } from '@/lib/supabase-session-server';
+import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 import { getOptionalAutomationBaseUrl, serviceRequest } from '@/lib/backend-services';
 import { discoverAndCacheJobs } from '@/lib/jsearch-service';
 
 export const runtime = 'nodejs';
+
+const DEFAULT_MAX_DISCOVER_RESULTS = 100;
+const MIN_DISCOVER_RESULTS = 1;
+const MAX_DISCOVER_RESULTS = 100;
+
+interface DiscoverRequestOptions {
+  forceRefresh: boolean;
+  queryOverride: string;
+  locationsOverride: string[];
+  maxResults: number;
+}
+
+function parseDiscoverOptions(raw: unknown): DiscoverRequestOptions {
+  const defaults: DiscoverRequestOptions = {
+    forceRefresh: false,
+    queryOverride: '',
+    locationsOverride: [],
+    maxResults: DEFAULT_MAX_DISCOVER_RESULTS,
+  };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return defaults;
+  const record = raw as Record<string, unknown>;
+
+  const rawQuery = typeof record.query === 'string'
+    ? record.query
+    : typeof record.role === 'string'
+      ? record.role
+      : '';
+
+  const rawLocations = Array.isArray(record.locations)
+    ? record.locations.filter((loc): loc is string => typeof loc === 'string' && loc.trim().length > 0).map((loc) => loc.trim())
+    : typeof record.location === 'string' && record.location.trim().length > 0
+      ? [record.location.trim()]
+      : [];
+
+  let maxResults = DEFAULT_MAX_DISCOVER_RESULTS;
+  if (typeof record.max_results === 'number' && Number.isFinite(record.max_results)) {
+    maxResults = Math.min(MAX_DISCOVER_RESULTS, Math.max(MIN_DISCOVER_RESULTS, Math.floor(record.max_results)));
+  }
+
+  return {
+    forceRefresh: Boolean(record.force_refresh),
+    queryOverride: rawQuery.trim().slice(0, 128),
+    locationsOverride: rawLocations.slice(0, 20),
+    maxResults,
+  };
+}
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
@@ -26,19 +73,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // Read optional force_refresh flag from request body (sent after role change)
-    let forceRefresh = false;
+    let requestOptions: DiscoverRequestOptions = {
+      forceRefresh: false,
+      queryOverride: '',
+      locationsOverride: [],
+      maxResults: DEFAULT_MAX_DISCOVER_RESULTS,
+    };
     try {
       const body: unknown = await request.json();
-      if (typeof body === 'object' && body !== null && 'force_refresh' in body) {
-        forceRefresh = Boolean((body as Record<string, unknown>).force_refresh);
-      }
+      requestOptions = parseDiscoverOptions(body);
     } catch {
       // Body may be empty — that's fine
     }
 
+    const { forceRefresh, queryOverride, locationsOverride, maxResults } = requestOptions;
     const effectiveTargetRole =
-      (profile.target_role as string | null)?.trim() || 'Full-Stack Software Engineer';
+      queryOverride || (profile.target_role as string | null)?.trim() || '';
 
     const profileSkills = Array.isArray(profile.skills)
       ? (profile.skills as unknown[])
@@ -53,7 +103,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       : [];
 
     // Always include India/Remote so JSearch has a location context
-    const locations = targetLocations.length > 0 ? targetLocations : ['India', 'Remote'];
+    const locations = locationsOverride.length > 0
+      ? locationsOverride
+      : targetLocations.length > 0
+        ? targetLocations
+        : ['India', 'Remote'];
 
     // Primary path: Query automation discovery service if configured
     const automationBase = getOptionalAutomationBaseUrl();
@@ -67,7 +121,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             target_role: effectiveTargetRole,
             locations,
             skills: profileSkills,
-            max_results: 20,
+            max_results: maxResults,
             force_refresh: forceRefresh,
           }),
           timeoutMs: 25_000,
@@ -83,10 +137,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
     }
 
-    // Secondary path: Direct JSearch engine with automatic Supabase caching
+    // Secondary path: Direct JSearch engine with service-role Supabase caching (matches RLS)
     try {
+      const serviceClient = createSupabaseServiceClient();
       const freshJobs = await discoverAndCacheJobs({
-        supabase,
+        supabase: serviceClient,
         studentId: user.id,
         targetRole: effectiveTargetRole,
         skills: profileSkills,
@@ -95,9 +150,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       });
 
       if (freshJobs.length > 0) {
+        const capped = freshJobs.slice(0, maxResults);
         return NextResponse.json({
-          count: freshJobs.length,
-          jobs: freshJobs,
+          count: capped.length,
+          total_available: freshJobs.length,
+          max_results: maxResults,
+          jobs: capped,
           freshness: { source: 'jsearch_direct' },
         });
       }
@@ -105,17 +163,28 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       console.warn('Direct JSearch call failed:', directJSearchErr);
     }
 
-    // Tertiary path: Return existing published jobs from Supabase
-    const { data: cachedDbJobs } = await supabase
+    // Tertiary path: Return only this student's, global (student_id IS NULL), or official MSOT published jobs
+    const { data: cachedDbJobs, error: cacheError } = await supabase
       .from('discovered_jobs')
       .select('*')
       .eq('publication_status', 'published')
+      .or(`student_id.eq.${user.id},student_id.is.null,is_msot_post.eq.true`)
       .order('relevance_score', { ascending: false })
-      .limit(20);
+      .limit(maxResults);
 
+    if (cacheError) {
+      return NextResponse.json(
+        { error: cacheError.message || 'Failed to read cached jobs.' },
+        { status: 502 },
+      );
+    }
+
+    const rows = cachedDbJobs ?? [];
     return NextResponse.json({
-      count: cachedDbJobs?.length ?? 0,
-      jobs: cachedDbJobs ?? [],
+      count: rows.length,
+      total_available: rows.length,
+      max_results: maxResults,
+      jobs: rows,
       freshness: { source: 'supabase_cache' },
     });
   } catch (error) {

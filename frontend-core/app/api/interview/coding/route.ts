@@ -10,6 +10,13 @@ import { isInterviewSessionCompleted } from '@/lib/interview-history';
 import { isValidCodingSessionId } from '@/lib/coding-ide';
 import { shouldAllowDirectCoding } from '@/lib/interview-config';
 import {
+  COUNTABLE_INTERVIEW_SELECT,
+  FREE_INTERVIEW_LIMIT,
+  countCompletedLogicalInterviews,
+  isCodingSession,
+} from '@/lib/interview-credits';
+import { buildSynchronizedReadinessUpdate } from '@/lib/readiness-calculator';
+import {
   FALLBACK_CODING_PROBLEMS,
   type CodingProblemSpec,
   type TestCaseSpec,
@@ -34,12 +41,26 @@ interface CodingSubmissionSnapshot {
 interface PersistCodingAssessmentInput {
   userId: string;
   sessionId?: string;
+  parentInterviewId?: string;
+  consumeStandaloneCredit?: boolean;
   problem: CodingProblemSpec;
   language: string;
   code: string;
   followUpAnswer?: string;
   result: Record<string, unknown>;
   testCases: unknown[];
+}
+
+class CodingEntitlementError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = 'CodingEntitlementError';
+    this.status = status;
+    this.code = code;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -167,20 +188,68 @@ async function persistCodingAssessment(input: PersistCodingAssessmentInput): Pro
     submissions: mergedSubmissions,
   };
 
+  const isStandalone = !input.parentInterviewId;
+  const sessionConfig = {
+    type: 'coding',
+    round: 2,
+    standalone: isStandalone,
+    parent_interview_id: input.parentInterviewId ?? null,
+    session_id: input.sessionId || null,
+    problem_id: input.problem.id,
+    problem_ids: Object.keys(mergedSubmissions),
+    language: input.language,
+  };
+
+  if (input.consumeStandaloneCredit) {
+    // Reserve the slot against a non-completed row first so a failed reservation never leaves a completed row.
+    const { error: placeholderError } = await admin.from('interview_sessions').upsert({
+      id: interviewId,
+      user_id: input.userId,
+      student_id: input.userId,
+      livekit_room_name: interviewId,
+      target_role: profile?.target_role || 'Software Engineer (DSA & Web Dev)',
+      parent_interview_id: null,
+      config: sessionConfig,
+      room_metadata: {},
+      status: 'created',
+      result: {},
+      transcript: [],
+      viva_scores: { submissions: existingSubmissions },
+    }, { onConflict: 'id' });
+
+    if (placeholderError) {
+      throw new Error(`Unable to initialize standalone coding session: ${placeholderError.message}`);
+    }
+
+    const { data: creditBalance, error: creditError } = await admin.rpc(
+      'consume_interview_credit',
+      { p_user_id: input.userId, p_interview_id: interviewId },
+    );
+
+    if (creditError || typeof creditBalance !== 'number') {
+      await admin
+        .from('interview_sessions')
+        .update({ status: 'error' })
+        .eq('id', interviewId);
+      const exhausted = creditError?.code === 'P0001';
+      throw new CodingEntitlementError(
+        exhausted
+          ? 'Free tier limit reached. You have completed your 3 free mock interviews.'
+          : 'Unable to reserve an interview credit. Please try again.',
+        exhausted ? 403 : 503,
+        exhausted ? 'LIMIT_EXCEEDED' : 'CREDIT_RESERVATION_FAILED',
+      );
+    }
+  }
+
   const { error } = await admin.from('interview_sessions').upsert({
     id: interviewId,
     user_id: input.userId,
     student_id: input.userId,
     livekit_room_name: interviewId,
     target_role: profile?.target_role || 'Software Engineer (DSA & Web Dev)',
-    config: {
-      type: 'coding',
-      round: 2,
-      session_id: input.sessionId || null,
-      problem_id: input.problem.id,
-      problem_ids: Object.keys(mergedSubmissions),
-      language: input.language,
-    },
+    parent_interview_id: input.parentInterviewId ?? null,
+    config: sessionConfig,
     room_metadata: {},
     status: 'completed',
     result: {
@@ -198,7 +267,38 @@ async function persistCodingAssessment(input: PersistCodingAssessmentInput): Pro
     completed_at: submittedAt,
   }, { onConflict: 'id' });
 
-  if (error) throw new Error(`Unable to persist coding assessment: ${error.message}`);
+  if (error) {
+    if (input.consumeStandaloneCredit) {
+      await admin
+        .from('interview_sessions')
+        .update({ status: 'error' })
+        .eq('id', interviewId);
+      try {
+        await admin.rpc('release_interview_credit', {
+          p_user_id: input.userId,
+          p_interview_id: interviewId,
+          p_reason: 'error',
+        });
+      } catch (releaseErr) {
+        console.warn('[Coding Complete] Failed to release standalone credit after upsert failure:', releaseErr);
+      }
+    }
+    throw new Error(`Unable to persist coding assessment: ${error.message}`);
+  }
+
+  if (input.consumeStandaloneCredit) {
+    try {
+      const { error: commitError } = await admin.rpc('commit_interview_credit', {
+        p_user_id: input.userId,
+        p_interview_id: interviewId,
+      });
+      if (commitError) {
+        console.warn('[Coding Complete] Failed to commit standalone interview credit:', commitError);
+      }
+    } catch (commitErr) {
+      console.warn('[Coding Complete] Unexpected error committing standalone interview credit:', commitErr);
+    }
+  }
 
   // PHASE 3: MASTER SCORE RECALCULATION
   try {
@@ -270,82 +370,42 @@ async function persistCodingAssessment(input: PersistCodingAssessmentInput): Pro
       mock_interview: newMockScore,
     };
 
-    await admin
-      .from('profiles')
-      .update({
-        scores: updatedScores,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', studentId);
+    const updatedAt = new Date().toISOString();
 
-    // Synchronize readiness_scores table if present
     const { data: existingReadiness } = await admin
       .from('readiness_scores')
       .select('*')
       .eq('student_id', studentId)
       .maybeSingle();
 
-    if (existingReadiness) {
-      const resumeScore = typeof updatedScores.resume === 'number' ? updatedScores.resume : 0;
-      const projectsScore = typeof updatedScores.projects === 'number' ? updatedScores.projects : 0;
-      const githubScore = typeof updatedScores.github === 'number' ? updatedScores.github : 0;
-      const linkedinScore = typeof updatedScores.linkedin === 'number' ? updatedScores.linkedin : 0;
-      const leetcodeScore = typeof updatedScores.leetcode === 'number'
-        ? updatedScores.leetcode
-        : (typeof updatedScores.coding_practice === 'number' ? updatedScores.coding_practice : 0);
-      const leetcodeContribution = Math.min(10, Math.max(0, leetcodeScore * 0.10));
+    const syncedReadiness = existingReadiness
+      ? buildSynchronizedReadinessUpdate(
+        updatedScores,
+        existingReadiness as Record<string, unknown>,
+        newMockScore,
+        updatedAt,
+      )
+      : null;
 
-      const newTotalReadiness = Math.min(
-        100,
-        Math.max(
-          0,
-          Math.round(
-            (resumeScore * 0.25) +
-            (projectsScore * 0.20) +
-            (newMockScore * 0.20) +
-            (githubScore * 0.15) +
-            (linkedinScore * 0.10) +
-            leetcodeContribution
-          )
-        )
-      );
+    await admin
+      .from('profiles')
+      .update({
+        scores: syncedReadiness ? syncedReadiness.scores : updatedScores,
+        updated_at: updatedAt,
+      })
+      .eq('id', studentId);
 
-      const newReadinessLevel = newTotalReadiness >= 75
-        ? 'Placement ready'
-        : newTotalReadiness >= 50
-          ? 'Almost ready'
-          : 'Not ready';
-
-      const rawInputs = typeof existingReadiness.raw_inputs === 'object' && existingReadiness.raw_inputs !== null
-        ? (existingReadiness.raw_inputs as Record<string, unknown>)
-        : {};
-
-      const existingBreakdown = typeof existingReadiness.breakdown === 'object' && existingReadiness.breakdown !== null
-        ? (existingReadiness.breakdown as Record<string, unknown>)
-        : {};
-
-      const updatedBreakdown = {
-        ...existingBreakdown,
-        mock_interview: {
-          raw_score: newMockScore,
-          weight: 0.20,
-          weighted_points: Math.round(newMockScore * 0.20 * 10) / 10,
-          max_points: 20,
-          present: newMockScore > 0,
-        },
-      };
-
+    // Synchronize readiness_scores table using canonical v2.1.0 weights if present
+    if (existingReadiness && syncedReadiness) {
       await admin
         .from('readiness_scores')
         .update({
-          total_score: newTotalReadiness,
-          readiness_level: newReadinessLevel,
-          breakdown: updatedBreakdown,
-          raw_inputs: {
-            ...rawInputs,
-            scores: updatedScores,
-          },
-          updated_at: new Date().toISOString(),
+          total_score: syncedReadiness.total_score,
+          readiness_level: syncedReadiness.readiness_level,
+          breakdown: syncedReadiness.breakdown,
+          raw_inputs: syncedReadiness.raw_inputs,
+          algorithm_version: syncedReadiness.algorithm_version,
+          updated_at: syncedReadiness.updated_at,
         })
         .eq('student_id', studentId);
     }
@@ -1299,7 +1359,7 @@ ${executableCode}
   };
 }
 
-async function verifyStudentVivaCompleted(userId: string): Promise<boolean> {
+async function findCompletedRound1SessionId(userId: string): Promise<string | null> {
   const admin = createSupabaseServiceClient();
   const { data: sessions, error } = await admin
     .from('interview_sessions')
@@ -1309,16 +1369,98 @@ async function verifyStudentVivaCompleted(userId: string): Promise<boolean> {
     .limit(20);
 
   if (error || !Array.isArray(sessions) || sessions.length === 0) {
-    return false;
+    return null;
   }
 
-  // Ensure there is at least one completed session that is NOT a Round 2 coding assessment
-  const vivaSession = sessions.find((s) => {
-    const cfg = typeof s.config === 'object' && s.config !== null ? (s.config as Record<string, unknown>) : {};
-    return isInterviewSessionCompleted(s) && cfg.type !== 'coding' && cfg.round !== 2;
-  });
+  // Ensure there is at least one completed session that is NOT a coding assessment (viva / Round 1 only)
+  const vivaSession = sessions.find(
+    (s) => isInterviewSessionCompleted(s) && !isCodingSession(s),
+  );
 
-  return Boolean(vivaSession);
+  return typeof vivaSession?.id === 'string' && vivaSession.id.trim()
+    ? vivaSession.id.trim()
+    : null;
+}
+
+const ELIGIBLE_PARENT_ROUND1_STATUSES = new Set([
+  'created',
+  'active',
+  'in_progress',
+  'completed',
+]);
+
+async function resolveAttachedRound1Session(
+  userId: string,
+  requestedParentId?: string,
+): Promise<{ attached: boolean; parentInterviewId?: string; errorResponse?: NextResponse }> {
+  if (requestedParentId) {
+    const admin = createSupabaseServiceClient();
+    const { data: parentSession, error: parentError } = await admin
+      .from('interview_sessions')
+      .select('id, user_id, student_id, status, config, result, parent_interview_id')
+      .eq('id', requestedParentId)
+      .maybeSingle();
+
+    if (parentError) {
+      return {
+        attached: false,
+        errorResponse: NextResponse.json(
+          { error: 'Unable to verify parent interview session.' },
+          { status: 503 },
+        ),
+      };
+    }
+
+    if (!parentSession) {
+      return {
+        attached: false,
+        errorResponse: NextResponse.json(
+          { error: 'Parent interview session not found.' },
+          { status: 404 },
+        ),
+      };
+    }
+
+    const owner = parentSession.user_id || parentSession.student_id;
+    if (owner !== userId) {
+      return {
+        attached: false,
+        errorResponse: NextResponse.json(
+          { error: 'Unauthorized to attach coding submission to another user session.' },
+          { status: 403 },
+        ),
+      };
+    }
+
+    if (isCodingSession(parentSession)) {
+      return {
+        attached: false,
+        errorResponse: NextResponse.json(
+          { error: 'Cannot attach a Round 2 coding submission to another coding session.' },
+          { status: 400 },
+        ),
+      };
+    }
+
+    const status = typeof parentSession.status === 'string' ? parentSession.status.trim().toLowerCase() : '';
+    if (!ELIGIBLE_PARENT_ROUND1_STATUSES.has(status)) {
+      return {
+        attached: false,
+        errorResponse: NextResponse.json(
+          { error: `Parent interview session is not eligible for Round 2 coding (status: ${status || 'unknown'}).` },
+          { status: 409 },
+        ),
+      };
+    }
+
+    return { attached: true, parentInterviewId: requestedParentId };
+  }
+
+  const completedRound1Id = await findCompletedRound1SessionId(userId);
+  if (completedRound1Id) {
+    return { attached: true, parentInterviewId: completedRound1Id };
+  }
+  return { attached: false };
 }
 
 export async function GET(req: Request): Promise<NextResponse> {
@@ -1338,7 +1480,7 @@ export async function GET(req: Request): Promise<NextResponse> {
     jobDescription,
   });
 
-  const hasCompletedViva = await verifyStudentVivaCompleted(authData.user.id);
+  const hasCompletedViva = Boolean(await findCompletedRound1SessionId(authData.user.id));
   if (!hasCompletedViva && !directAllowed) {
     return NextResponse.json(
       {
@@ -1403,7 +1545,26 @@ export async function POST(req: Request): Promise<NextResponse> {
     jobDescription: optionalString(rawBody.job_description) ?? optionalString(rawBody.jobDescription),
   });
 
-  const hasCompletedViva = await verifyStudentVivaCompleted(authData.user.id);
+  const rawParentInterviewId = rawBody.parent_interview_id ?? rawBody.round1_interview_id;
+  if (
+    rawParentInterviewId !== undefined
+    && rawParentInterviewId !== null
+    && rawParentInterviewId !== ''
+    && (typeof rawParentInterviewId !== 'string' || !rawParentInterviewId.trim())
+  ) {
+    return NextResponse.json({ error: 'Invalid parent_interview_id.' }, { status: 400 });
+  }
+  const requestedParentId =
+    typeof rawParentInterviewId === 'string' && rawParentInterviewId.trim()
+      ? rawParentInterviewId.trim()
+      : undefined;
+
+  const attachedRound1 = await resolveAttachedRound1Session(authData.user.id, requestedParentId);
+  if (attachedRound1.errorResponse) {
+    return attachedRound1.errorResponse;
+  }
+
+  const hasCompletedViva = attachedRound1.attached;
   if (!hasCompletedViva && !directAllowed) {
     return NextResponse.json(
       {
@@ -1439,6 +1600,95 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
   const lang = (language || 'javascript').toLowerCase();
 
+  let consumeStandaloneCredit = false;
+  if (action === 'submit' && !hasCompletedViva) {
+    let admin: ReturnType<typeof createSupabaseServiceClient>;
+    try {
+      admin = createSupabaseServiceClient();
+    } catch {
+      return NextResponse.json(
+        { error: 'Unable to verify interview credit entitlements.', code: 'SERVICE_UNCONFIGURED' },
+        { status: 503 },
+      );
+    }
+
+    const { data: profile, error: profileError } = await admin
+      .from('profiles')
+      .select('id, interview_credits, is_premium')
+      .eq('id', authData.user.id)
+      .maybeSingle();
+
+    if (profileError || !profile) {
+      return NextResponse.json(
+        { error: 'Unable to load candidate profile entitlements.', code: 'PROFILE_FETCH_FAILED' },
+        { status: 503 },
+      );
+    }
+
+    const isPremium = profile.is_premium === true;
+    const availableCredits = typeof profile.interview_credits === 'number'
+      ? profile.interview_credits
+      : FREE_INTERVIEW_LIMIT;
+
+    let alreadyConsumed = false;
+    if (sessionId) {
+      const codingInterviewId = deriveCodingInterviewId(authData.user.id, sessionId);
+      const { data: existingCoding, error: existingCodingError } = await admin
+        .from('interview_sessions')
+        .select('id, user_id, student_id, credit_consumed_at')
+        .eq('id', codingInterviewId)
+        .maybeSingle();
+
+      if (existingCodingError) {
+        return NextResponse.json(
+          { error: 'Unable to verify existing coding session.', code: 'SESSION_CHECK_FAILED' },
+          { status: 503 },
+        );
+      }
+
+      if (existingCoding) {
+        const owner = existingCoding.user_id || existingCoding.student_id;
+        if (owner && owner !== authData.user.id) {
+          return NextResponse.json(
+            { error: 'Coding session ownership mismatch.' },
+            { status: 403 },
+          );
+        }
+        alreadyConsumed = Boolean(existingCoding.credit_consumed_at);
+      }
+    }
+
+    if (!isPremium && !alreadyConsumed) {
+      const { data: sessionRows, error: countError } = await admin
+        .from('interview_sessions')
+        .select(COUNTABLE_INTERVIEW_SELECT)
+        .or(`user_id.eq.${authData.user.id},student_id.eq.${authData.user.id}`)
+        .eq('status', 'completed');
+
+      if (countError || !Array.isArray(sessionRows)) {
+        return NextResponse.json(
+          { error: 'Unable to verify interview credit usage right now. Please try again.', code: 'COUNT_CHECK_FAILED' },
+          { status: 503 },
+        );
+      }
+
+      const logicalCount = countCompletedLogicalInterviews(sessionRows);
+      if (logicalCount >= FREE_INTERVIEW_LIMIT || availableCredits <= 0) {
+        return NextResponse.json(
+          {
+            error: 'Free tier limit reached. You have completed your 3 free mock interviews.',
+            code: 'LIMIT_EXCEEDED',
+            count: logicalCount,
+            limit: FREE_INTERVIEW_LIMIT,
+          },
+          { status: 403 },
+        );
+      }
+
+      consumeStandaloneCredit = true;
+    }
+  }
+
   const persistSubmission = async (
     result: Record<string, unknown>,
     testCases: unknown[] = [],
@@ -1447,6 +1697,8 @@ export async function POST(req: Request): Promise<NextResponse> {
     return persistCodingAssessment({
       userId: authData.user.id,
       sessionId,
+      parentInterviewId: attachedRound1.parentInterviewId,
+      consumeStandaloneCredit,
       problem,
       language: lang,
       code: cleanedCode,
@@ -1480,7 +1732,15 @@ export async function POST(req: Request): Promise<NextResponse> {
       interviewer_follow_up: 'How do you configure linter and TypeScript compiler checks in CI/CD?',
       optimal_code_diff_note: 'Ensure syntax is free of compilation errors.',
     };
-    const interviewId = await persistSubmission(result);
+    let interviewId: string | null = null;
+    try {
+      interviewId = await persistSubmission(result);
+    } catch (err) {
+      if (err instanceof CodingEntitlementError) {
+        return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+      }
+      throw err;
+    }
     return NextResponse.json({
       status: 'compile_error',
       error: execResult.error,
@@ -1507,7 +1767,15 @@ export async function POST(req: Request): Promise<NextResponse> {
       interviewer_follow_up: 'How do you handle runtime exceptions gracefully in high-availability services?',
       optimal_code_diff_note: 'Ensure error handling covers boundary conditions.',
     };
-    const interviewId = await persistSubmission(result);
+    let interviewId: string | null = null;
+    try {
+      interviewId = await persistSubmission(result);
+    } catch (err) {
+      if (err instanceof CodingEntitlementError) {
+        return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+      }
+      throw err;
+    }
     return NextResponse.json({
       status: 'runtime_error',
       error: execResult.error,
@@ -1578,7 +1846,15 @@ export async function POST(req: Request): Promise<NextResponse> {
           : 'How would you add randomized jitter to the backoff delay to prevent thousands of clients from synchronizing retries during an outage?',
       optimal_code_diff_note: 'Solution aligns well with production standard implementations.',
   };
-  const interviewId = await persistSubmission(result, testCases);
+  let interviewId: string | null = null;
+  try {
+    interviewId = await persistSubmission(result, testCases);
+  } catch (err) {
+    if (err instanceof CodingEntitlementError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+    }
+    throw err;
+  }
 
   return NextResponse.json({
     status: 'ok',

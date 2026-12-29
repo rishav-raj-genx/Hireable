@@ -25,8 +25,14 @@ class InterviewContext(BaseModel):
     projects: list[str] = Field(default_factory=list)
     experience: list[str] = Field(default_factory=list)
     education: list[str] = Field(default_factory=list)
+    job_id: str = ""
     target_company: str = ""
+    company_type: str = ""
+    custom_instructions: str = ""
+    job_location: str = ""
     job_description: str = ""
+    responsibilities: list[str] = Field(default_factory=list)
+    preferred_skills: list[str] = Field(default_factory=list)
 
 
 class SessionConfig(BaseModel):
@@ -46,6 +52,11 @@ class SessionConfig(BaseModel):
     question_source: Literal["curated_bank", "template", "custom"] = "curated_bank"
     round_format: Literal["auto", "viva_only", "coding_only", "viva_then_coding"] = "auto"
     include_coding: bool | None = None
+    job_id: str = ""
+    target_company: str = ""
+    company_type: str = ""
+    custom_instructions: str = ""
+    job_description: str = ""
 
     @property
     def effective_max_minutes(self) -> int:

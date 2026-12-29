@@ -11,10 +11,23 @@ interface ServiceConfig {
   healthPath: '/' | '/health';
 }
 
+type FailureReason = 'not_configured' | 'invalid_configuration' | 'unhealthy' | 'unreachable';
+
+/** What the public response says about a service. The cause of a failure only goes to the server log. */
 interface ServiceHealth {
   status: 'ok' | 'error';
   httpStatus: number | null;
-  detail: unknown;
+  reason?: FailureReason;
+}
+
+function failure(
+  service: ServiceConfig,
+  reason: FailureReason,
+  cause: string,
+  httpStatus: number | null = null,
+): [ServiceName, ServiceHealth] {
+  console.error(`[health] ${service.name} is ${reason}: ${cause}`);
+  return [service.name, { status: 'error', httpStatus, reason }];
 }
 
 function configuredServices(): readonly ServiceConfig[] {
@@ -43,14 +56,7 @@ function configuredServices(): readonly ServiceConfig[] {
 
 async function checkService(service: ServiceConfig): Promise<[ServiceName, ServiceHealth]> {
   if (!service.url) {
-    return [
-      service.name,
-      {
-        status: 'error',
-        httpStatus: null,
-        detail: `${service.environmentVariable} is not configured.`,
-      },
-    ];
+    return failure(service, 'not_configured', `${service.environmentVariable} is not set.`);
   }
 
   let serviceUrl: URL;
@@ -62,14 +68,11 @@ async function checkService(service: ServiceConfig): Promise<[ServiceName, Servi
     serviceUrl.search = '';
     serviceUrl.hash = '';
   } catch {
-    return [
-      service.name,
-      {
-        status: 'error',
-        httpStatus: null,
-        detail: `${service.environmentVariable} is not a valid URL.`,
-      },
-    ];
+    return failure(
+      service,
+      'invalid_configuration',
+      `${service.environmentVariable} is not a valid URL.`,
+    );
   }
 
   const controller = new AbortController();
@@ -80,32 +83,39 @@ async function checkService(service: ServiceConfig): Promise<[ServiceName, Servi
       cache: 'no-store',
       signal: controller.signal,
     });
-    const detail: unknown = await response.json().catch(() => null);
-    return [
-      service.name,
-      {
-        status: response.ok ? 'ok' : 'error',
-        httpStatus: response.status,
-        detail,
-      },
-    ];
+    await response.body?.cancel();
+    if (!response.ok) {
+      return failure(service, 'unhealthy', `HTTP ${response.status}`, response.status);
+    }
+    return [service.name, { status: 'ok', httpStatus: response.status }];
   } catch (error: unknown) {
-    return [
-      service.name,
-      {
-        status: 'error',
-        httpStatus: null,
-        detail: error instanceof Error ? error.message : 'Unknown health-check error',
-      },
-    ];
+    return failure(
+      service,
+      'unreachable',
+      error instanceof Error ? error.message : 'Unknown health-check error',
+    );
   } finally {
     clearTimeout(timeout);
   }
 }
 
+/**
+ * `?mode=liveness` (the default) says this app is running and never depends on the backends.
+ * `?mode=readiness` checks every backend and answers 503 until all of them are healthy.
+ */
 export async function GET(request: Request): Promise<NextResponse> {
   const { searchParams } = new URL(request.url);
   const mode = searchParams.get('mode') ?? 'liveness';
+
+  if (mode === 'liveness') {
+    return NextResponse.json({ status: 'ok', mode });
+  }
+  if (mode !== 'readiness') {
+    return NextResponse.json(
+      { status: 'error', message: 'mode must be "liveness" or "readiness".' },
+      { status: 400 },
+    );
+  }
 
   const entries = await Promise.all(configuredServices().map(checkService));
   const services = Object.fromEntries(entries) as Record<ServiceName, ServiceHealth>;

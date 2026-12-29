@@ -4,7 +4,7 @@ import os
 import uuid
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Security, status
+from fastapi import Depends, FastAPI, HTTPException, Response, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -143,8 +143,11 @@ def health():
 
 
 @app.get("/ready")
-def ready():
-    """Readiness probe: verifies storage operational connectivity and dependencies."""
+def ready(response: Response):
+    """Readiness probe: verifies storage operational connectivity and dependencies.
+
+    Answers 503 when not ready, so an orchestrator holds traffic back.
+    """
     is_operational = db_client.check_operational() if db_client.is_live else False
     storage_mode = "supabase" if db_client.is_live else "sqlite_fallback"
     if config.is_production():
@@ -154,6 +157,9 @@ def ready():
         # In non-production, SQLite local fallback and E2E modes are fully ready
         is_ready = is_operational or is_e2e_mode() or (not db_client.is_live)
         readiness_status = "ok" if is_ready else "degraded"
+
+    if not is_ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     return {
         "status": readiness_status,

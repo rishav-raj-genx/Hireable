@@ -14,6 +14,10 @@ import {
   sanitizeUsername,
 } from '@/lib/onboarding';
 import {
+  READINESS_ALGORITHM_VERSION,
+  computeWeightedReadiness,
+} from '@/lib/readiness-calculator';
+import {
   createIdlePillarState,
   encodeNdjsonEvent,
   isAnalysisPillarKey,
@@ -26,6 +30,137 @@ import {
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
+
+const EXTERNAL_FETCH_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = EXTERNAL_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+interface InterviewSessionRow {
+  score?: unknown;
+  result?: unknown;
+  config?: unknown;
+  completed_at?: unknown;
+  created_at?: unknown;
+}
+
+interface ProjectLiveCheckRow {
+  is_live?: unknown;
+  quality_score?: unknown;
+  passed?: unknown;
+  console_errors?: unknown;
+  mobile_friendly?: unknown;
+}
+
+function deriveMockInterviewScore(sessions: InterviewSessionRow[]): number {
+  for (const session of sessions) {
+    if (typeof session.score === 'number' && Number.isFinite(session.score) && session.score > 0) {
+      return Math.round(session.score);
+    }
+    if (isRecord(session.result) && typeof session.result.interview_score === 'number' && Number.isFinite(session.result.interview_score)) {
+      return Math.round(session.result.interview_score);
+    }
+  }
+  return 0;
+}
+
+function isRecordLike(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function fetchCompletedInterviewSessions(
+  admin: ReturnType<typeof createAdminClient>,
+  studentId: string,
+): Promise<InterviewSessionRow[]> {
+  try {
+    let query: unknown = admin
+      .from('interview_sessions')
+      .select('score, result, config, completed_at, created_at');
+
+    if (isRecordLike(query) && typeof query.or === 'function') {
+      query = (query.or as (filter: string) => unknown)(`student_id.eq.${studentId},user_id.eq.${studentId}`);
+    } else if (isRecordLike(query) && typeof query.eq === 'function') {
+      query = (query.eq as (col: string, val: string) => unknown)('student_id', studentId);
+    }
+
+    if (isRecordLike(query) && typeof query.eq === 'function') {
+      query = (query.eq as (col: string, val: string) => unknown)('status', 'completed');
+    }
+    if (isRecordLike(query) && typeof query.order === 'function') {
+      query = (query.order as (col: string, opts: { ascending: boolean }) => unknown)('created_at', { ascending: false });
+    }
+    if (isRecordLike(query) && typeof query.limit === 'function') {
+      query = (query.limit as (count: number) => unknown)(5);
+    }
+
+    let response: unknown;
+    if (isRecordLike(query) && typeof query.then === 'function') {
+      response = await Promise.resolve(query as unknown as PromiseLike<unknown>);
+    } else if (isRecordLike(query) && typeof query.maybeSingle === 'function') {
+      response = await (query.maybeSingle as () => Promise<unknown>)();
+    } else {
+      return [];
+    }
+
+    if (!isRecordLike(response)) return [];
+    if (Array.isArray(response.data)) {
+      return response.data.filter(isRecordLike);
+    }
+    if (isRecordLike(response.data)) {
+      return [response.data];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchProjectLiveChecks(
+  admin: ReturnType<typeof createAdminClient>,
+  studentId: string,
+): Promise<ProjectLiveCheckRow[]> {
+  try {
+    let query: unknown = admin
+      .from('project_live_checks')
+      .select('is_live, quality_score, passed, console_errors, mobile_friendly')
+      .eq('student_id', studentId);
+
+    if (isRecordLike(query) && typeof query.order === 'function') {
+      query = (query.order as (col: string, opts: { ascending: boolean }) => unknown)('created_at', { ascending: false });
+    }
+    if (isRecordLike(query) && typeof query.limit === 'function') {
+      query = (query.limit as (count: number) => unknown)(10);
+    }
+    if (!isRecordLike(query) || typeof query.then !== 'function') {
+      return [];
+    }
+
+    const response = await Promise.resolve(query as unknown as PromiseLike<unknown>);
+    if (isRecordLike(response) && Array.isArray(response.data)) {
+      return response.data.filter(isRecordLike);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function isGitHubNotFoundError(errorText: string | null): boolean {
+  if (!errorText) return false;
+  const lower = errorText.toLowerCase();
+  return lower.includes('not found') || lower.includes('invalid username');
+}
 
 function readNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
@@ -97,6 +232,36 @@ export interface ProfileScores {
   co_curricular?: number;
 }
 
+type PillarTimestamps = Partial<Record<keyof ProfileScores, string>>;
+type PreservedPillarsMap = Partial<Record<keyof ProfileScores, boolean>>;
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function readReviewError(review: Record<string, unknown> | null): string | null {
+  if (!review) return null;
+  const directError = readNonEmptyString(review.error);
+  if (directError) return directError;
+  if (review.status === 'error' || review.status === 'unavailable') {
+    return readNonEmptyString(review.reason) ?? readNonEmptyString(review.message) ?? 'Pillar review unavailable.';
+  }
+  if (review.available === false || review.unavailable === true) {
+    return readNonEmptyString(review.reason) ?? 'Pillar review unavailable.';
+  }
+  if (review.rate_limited === true && readNumber(review.score) <= 0) {
+    return readNonEmptyString(review.reason) ?? 'Upstream rate limit exceeded.';
+  }
+  if (review.exists === false) {
+    return readNonEmptyString(review.reason) ?? 'Profile data unavailable.';
+  }
+  return null;
+}
+
+function isValidLeetCodeResult(stats: LeetCodeStats | null): boolean {
+  return Boolean(stats && stats.exists === true && !stats.error);
+}
+
 const CATEGORY_NAMES: Record<keyof ProfileScores, string> = {
   resume: 'Resume',
   projects: 'Projects',
@@ -155,16 +320,19 @@ async function computeProjectsScore(
   studentId: string,
   admin: ReturnType<typeof createAdminClient>,
   resumeReview?: Record<string, unknown> | null,
+  prefetchedLinkChecks?: ProjectLiveCheckRow[],
+  resumeError?: string | null,
 ): Promise<number> {
   if (!projects || projects.length === 0) {
-    // If student uploaded a resume and projects are in the resume, derive project readiness from resume evaluation
-    if (resumeReview) {
-      const hasImpact = Boolean(resumeReview.has_project_stack_and_impact);
-      const resScore = typeof resumeReview.score === 'number' ? resumeReview.score : 70;
-      let scoreFromResume = 70;
-      if (hasImpact) scoreFromResume += 15;
-      if (resScore >= 75) scoreFromResume += 10;
-      return Math.min(95, Math.max(50, scoreFromResume));
+    // Only derive project readiness from a valid, readable resume review with verified project impact.
+    if (resumeReview && !resumeError) {
+      const resScore =
+        typeof resumeReview.score === 'number' && Number.isFinite(resumeReview.score)
+          ? resumeReview.score
+          : 0;
+      if (resScore > 0 && resumeReview.has_project_stack_and_impact === true) {
+        return Math.min(95, Math.max(0, Math.round(resScore)));
+      }
     }
     return 0;
   }
@@ -191,14 +359,7 @@ async function computeProjectsScore(
 
   // 3. Live link verification results from project_live_checks (up to 35 points)
   try {
-    const { data: linkChecks } = await admin
-      .from('project_live_checks')
-      .select('is_live, quality_score, passed, console_errors, mobile_friendly')
-      .eq('student_id', studentId)
-      .order('created_at', { ascending: false })
-      .limit(10);
-
-    const checks = Array.isArray(linkChecks) ? linkChecks : [];
+    const checks = prefetchedLinkChecks ?? await fetchProjectLiveChecks(admin, studentId);
     if (checks.length > 0) {
       const passing = checks.filter(
         (c) => c.passed || (c.is_live && (Number(c.quality_score) || 0) >= 60)
@@ -238,39 +399,48 @@ function extractLeetcodeUsername(raw: string): string {
 
 async function computeCodingPracticeScore(
   leetcodeUrl: string | null | undefined,
-  studentId: string,
-  admin: ReturnType<typeof createAdminClient>,
   currentCodingScore: number,
   existingReview?: unknown,
+  completedSessions: InterviewSessionRow[] = [],
   skipExternalFallback = false,
-): Promise<{ score: number; review: LeetCodeStats | null }> {
+): Promise<{ score: number; review: LeetCodeStats | null; error: string | null; preserved: boolean }> {
   let score = 0;
-  let review = normalizeLeetCodeStats(existingReview, leetcodeUrl ? extractLeetcodeUsername(leetcodeUrl) : '');
+  const parsedExisting = normalizeLeetCodeStats(
+    existingReview,
+    leetcodeUrl ? extractLeetcodeUsername(leetcodeUrl) : '',
+  );
+  let lastError: string | null = parsedExisting && !isValidLeetCodeResult(parsedExisting)
+    ? (parsedExisting.error ?? (parsedExisting.exists === false ? 'LeetCode profile unavailable or not found.' : null))
+    : null;
+  let review: LeetCodeStats | null = parsedExisting && isValidLeetCodeResult(parsedExisting) ? parsedExisting : null;
 
   // 1. Fetch live LeetCode stats via microservice or direct public GraphQL / mirror
   if (leetcodeUrl && leetcodeUrl.trim().length > 0) {
     const username = extractLeetcodeUsername(leetcodeUrl);
     if (username && !skipExternalFallback) {
       // If we don't have a verified review with solved problems, reach out to the microservice
-      if (!review || !review.exists || (review.total_solved === 0 && review.score === 0)) {
+      if (!review || (review.total_solved === 0 && review.score === 0)) {
         try {
           const response = await serviceRequest(
             `${getProfileReviewBaseUrl()}/review/leetcode/${encodeURIComponent(username)}`,
-            { timeoutMs: 8_000, maxRetries: 1 },
+            { timeoutMs: EXTERNAL_FETCH_TIMEOUT_MS, maxRetries: 1 },
           );
           const serviceReview = normalizeLeetCodeStats(response, username);
-          if (serviceReview && (serviceReview.total_solved > 0 || serviceReview.exists)) {
+          if (serviceReview && isValidLeetCodeResult(serviceReview)) {
             review = serviceReview;
+            lastError = null;
+          } else if (serviceReview) {
+            lastError = serviceReview.error ?? 'LeetCode profile unavailable or not found.';
           }
-        } catch {
-          // The direct public API below is an independent fallback.
+        } catch (err) {
+          lastError = lastError ?? (err instanceof Error ? err.message : 'LeetCode microservice request failed.');
         }
       }
 
       // If microservice was unreachable or returned 0, try direct LeetCode GraphQL
-      if (!review || !review.exists || (review.total_solved === 0 && review.score === 0)) {
+      if (!review || (review.total_solved === 0 && review.score === 0)) {
         try {
-          const gqlRes = await fetch('https://leetcode.com/graphql', {
+          const gqlRes = await fetchWithTimeout('https://leetcode.com/graphql', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -298,19 +468,20 @@ async function computeCodingPracticeScore(
           });
           if (gqlRes.ok) {
             const directReview = normalizeLeetCodeStats(await gqlRes.json(), username);
-            if (directReview && (directReview.total_solved > 0 || directReview.exists)) {
+            if (directReview && isValidLeetCodeResult(directReview)) {
               review = directReview;
+              lastError = null;
             }
           }
-        } catch {
-          // Fall through to public mirror API below
+        } catch (err) {
+          lastError = lastError ?? (err instanceof Error ? err.message : 'LeetCode GraphQL request failed.');
         }
       }
 
       // If still 0 or blocked by Cloudflare, query resilient public mirror
-      if (!review || !review.exists || (review.total_solved === 0 && review.score === 0)) {
+      if (!review || (review.total_solved === 0 && review.score === 0)) {
         try {
-          const mirrorRes = await fetch(
+          const mirrorRes = await fetchWithTimeout(
             `https://alfa-leetcode-api.onrender.com/userProfile/${encodeURIComponent(username)}`,
             {
               cache: 'no-store',
@@ -320,8 +491,9 @@ async function computeCodingPracticeScore(
           if (mirrorRes.ok) {
             const mirrorData = await mirrorRes.json();
             const mirrorReview = normalizeLeetCodeStats(mirrorData, username);
-            if (mirrorReview && mirrorReview.total_solved > 0) {
+            if (mirrorReview && isValidLeetCodeResult(mirrorReview) && mirrorReview.total_solved > 0) {
               review = mirrorReview;
+              lastError = null;
             }
           }
         } catch {
@@ -333,57 +505,53 @@ async function computeCodingPracticeScore(
     if (review) score = review.score;
   }
 
-  // 2. Completed Round 2 Coding Practice sessions in interview_sessions
-  try {
-    const { data: codingSessions } = await admin
-      .from('interview_sessions')
-      .select('score, result, config')
-      .or(`student_id.eq.${studentId},user_id.eq.${studentId}`)
-      .eq('status', 'completed')
-      .order('completed_at', { ascending: false })
-      .limit(5);
+  let preserved = false;
 
-    const sessions = Array.isArray(codingSessions) ? codingSessions : [];
-    const codingOnly = sessions.filter((s) => {
-      const cfg = isRecord(s.config) ? s.config : {};
-      const res = isRecord(s.result) ? s.result : {};
-      return cfg.type === 'coding' || cfg.round === 2 || Boolean(res.coding_result);
-    });
+  // 2. Reuse completed Round 2 Coding Practice sessions loaded once per request
+  const codingOnly = completedSessions.filter((s) => {
+    const cfg = isRecord(s.config) ? s.config : {};
+    const res = isRecord(s.result) ? s.result : {};
+    return cfg.type === 'coding' || cfg.round === 2 || Boolean(res.coding_result);
+  });
 
-    if (codingOnly.length > 0) {
-      const bestSessionScore = Math.max(
-        ...codingOnly.map((s) => {
-          if (typeof s.score === 'number' && Number.isFinite(s.score)) return s.score;
-          const res = isRecord(s.result) ? s.result : {};
-          if (typeof res.interview_score === 'number' && Number.isFinite(res.interview_score)) return res.interview_score;
-          return 75;
-        })
-      );
-      score = Math.max(score, Math.round((bestSessionScore / 100) * 100));
-    } else if (leetcodeUrl && !review && currentCodingScore > 0) {
-      score = Math.max(score, currentCodingScore);
+  if (codingOnly.length > 0) {
+    const bestSessionScore = Math.max(
+      ...codingOnly.map((s) => {
+        if (typeof s.score === 'number' && Number.isFinite(s.score)) return s.score;
+        const res = isRecord(s.result) ? s.result : {};
+        if (typeof res.interview_score === 'number' && Number.isFinite(res.interview_score)) return res.interview_score;
+        return 0;
+      })
+    );
+    if (bestSessionScore > 0) {
+      score = Math.max(score, Math.round(bestSessionScore));
     }
-  } catch {
-    if (leetcodeUrl && !review && currentCodingScore > 0) {
-      score = Math.max(score, currentCodingScore);
-    }
+  } else if (leetcodeUrl && !review && currentCodingScore > 0) {
+    score = Math.max(score, currentCodingScore);
+    preserved = true;
   }
 
   return {
     score: Math.min(100, Math.max(0, score)),
     review,
+    error: review ? null : lastError,
+    preserved,
   };
 }
 
 /**
- * Phase 1: Fetch Before Update
- * Extracts existing scores from database sources (readiness_scores, candidate_profile_reviews, interview_sessions)
- * to ensure untouched categories (like GitHub or Mock Interview) are NEVER lost or overwritten with 0.
+ * Phase 1: Fetch Before Update (parallelized)
+ * Loads readiness_scores, candidate_profile_reviews, and interview_sessions once in parallel
+ * so untouched or temporarily failing categories preserve valid scores and timestamps.
  */
 async function fetchCurrentScores(
   admin: ReturnType<typeof createAdminClient>,
   studentId: string
-): Promise<ProfileScores> {
+): Promise<{
+  scores: ProfileScores;
+  lastSucceededAt: PillarTimestamps;
+  completedSessions: InterviewSessionRow[];
+}> {
   const scores: ProfileScores = {
     resume: 0,
     projects: 0,
@@ -393,119 +561,145 @@ async function fetchCurrentScores(
     leetcode: 0,
     coding_practice: 0,
   };
+  const lastSucceededAt: PillarTimestamps = {};
 
-  // 1. Try reading from readiness_scores table
-  try {
-    const { data: readinessData } = await admin
-      .from('readiness_scores')
-      .select('breakdown, raw_inputs, total_score')
-      .eq('student_id', studentId)
-      .maybeSingle();
+  const loadReadiness = async (): Promise<void> => {
+    try {
+      const { data: readinessData } = await admin
+        .from('readiness_scores')
+        .select('breakdown, raw_inputs, total_score, updated_at')
+        .eq('student_id', studentId)
+        .maybeSingle();
 
-    if (readinessData) {
-      const breakdown = isRecord(readinessData.breakdown) ? readinessData.breakdown : {};
-      const categories: (keyof ProfileScores)[] = [
-        'resume',
-        'projects',
-        'mock_interview',
-        'github',
-        'linkedin',
-        'leetcode',
-        'coding_practice',
-      ];
-      for (const key of categories) {
-        const item = breakdown[key];
-        const raw = extractNumericScore(item);
-        if (raw > 0) scores[key] = Math.round(raw);
-      }
-
-      // Check raw_inputs.scores if breakdown was incomplete
-      if (isRecord(readinessData.raw_inputs) && isRecord(readinessData.raw_inputs.scores)) {
-        const rawScores = readinessData.raw_inputs.scores;
+      if (readinessData) {
+        const readinessUpdatedAt = readNonEmptyString(
+          (readinessData as Record<string, unknown>).updated_at,
+        );
+        const breakdown = isRecord(readinessData.breakdown) ? readinessData.breakdown : {};
+        const rawInputTimestamps =
+          isRecord(readinessData.raw_inputs) && isRecord(readinessData.raw_inputs.last_succeeded_at)
+            ? readinessData.raw_inputs.last_succeeded_at
+            : {};
+        const categories: (keyof ProfileScores)[] = [
+          'resume',
+          'projects',
+          'mock_interview',
+          'github',
+          'linkedin',
+          'leetcode',
+          'coding_practice',
+        ];
         for (const key of categories) {
-          const val = rawScores[key];
-          if (!scores[key] && typeof val === 'number' && Number.isFinite(val) && val > 0) {
-            scores[key] = Math.round(val);
+          const item = breakdown[key];
+          const raw = extractNumericScore(item);
+          if (raw > 0) scores[key] = Math.round(raw);
+          const itemTs = isRecord(item) ? readNonEmptyString(item.last_succeeded_at) : null;
+          const rawTs = readNonEmptyString(rawInputTimestamps[key]);
+          if (itemTs) {
+            lastSucceededAt[key] = itemTs;
+          } else if (rawTs) {
+            lastSucceededAt[key] = rawTs;
+          } else if (raw > 0 && readinessUpdatedAt) {
+            lastSucceededAt[key] = readinessUpdatedAt;
+          }
+        }
+
+        if (isRecord(readinessData.raw_inputs) && isRecord(readinessData.raw_inputs.scores)) {
+          const rawScores = readinessData.raw_inputs.scores;
+          for (const key of categories) {
+            const val = rawScores[key];
+            if (!scores[key] && typeof val === 'number' && Number.isFinite(val) && val > 0) {
+              scores[key] = Math.round(val);
+              if (!lastSucceededAt[key] && readinessUpdatedAt) {
+                lastSucceededAt[key] = readinessUpdatedAt;
+              }
+            }
           }
         }
       }
+    } catch (err) {
+      console.warn('Failed to load existing readiness scores:', err);
     }
-  } catch (err) {
-    console.warn('Failed to load existing readiness scores:', err);
-  }
+  };
+
+  const loadReview = async (): Promise<void> => {
+    try {
+      const { data: reviewData } = await admin
+        .from('candidate_profile_reviews')
+        .select('result, completed_at, updated_at')
+        .eq('student_id', studentId)
+        .maybeSingle();
+
+      if (reviewData && isRecord(reviewData.result)) {
+        const res = reviewData.result;
+        const reviewRecord = reviewData as Record<string, unknown>;
+        const reviewFallbackTs =
+          readNonEmptyString(reviewRecord.completed_at) ??
+          readNonEmptyString(reviewRecord.updated_at);
+        const resultTimestamps = isRecord(res.last_succeeded_at) ? res.last_succeeded_at : {};
+
+        if (isRecord(res.scores)) {
+          const s = res.scores;
+          const categories: (keyof ProfileScores)[] = ['resume', 'github', 'projects', 'linkedin', 'mock_interview', 'coding_practice', 'leetcode'];
+          for (const key of categories) {
+            const val = s[key];
+            if (!scores[key] && typeof val === 'number' && Number.isFinite(val) && val > 0) {
+              scores[key] = Math.round(val);
+            }
+            const ts = readNonEmptyString(resultTimestamps[key]);
+            if (!lastSucceededAt[key] && ts) {
+              lastSucceededAt[key] = ts;
+            } else if (!lastSucceededAt[key] && (scores[key] ?? 0) > 0 && reviewFallbackTs) {
+              lastSucceededAt[key] = reviewFallbackTs;
+            }
+          }
+        }
+        const resumeRev = isRecord(res.resume_review) ? res.resume_review : null;
+        if (!scores.resume && resumeRev && typeof resumeRev.score === 'number' && Number.isFinite(resumeRev.score)) {
+          scores.resume = Math.round(resumeRev.score);
+          if (!lastSucceededAt.resume && reviewFallbackTs) lastSucceededAt.resume = reviewFallbackTs;
+        }
+        const githubRev = isRecord(res.github_review) ? res.github_review : null;
+        if (!scores.github && githubRev && typeof githubRev.score === 'number' && Number.isFinite(githubRev.score)) {
+          scores.github = Math.round(githubRev.score);
+          if (!lastSucceededAt.github && reviewFallbackTs) lastSucceededAt.github = reviewFallbackTs;
+        }
+        const linkedinRev = isRecord(res.linkedin_review) ? res.linkedin_review : null;
+        if (!scores.linkedin && linkedinRev && typeof linkedinRev.score === 'number' && Number.isFinite(linkedinRev.score)) {
+          scores.linkedin = Math.round(linkedinRev.score);
+          if (!lastSucceededAt.linkedin && reviewFallbackTs) lastSucceededAt.linkedin = reviewFallbackTs;
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to load existing review scores:', err);
+    }
+  };
+
+  const [, , completedSessions] = await Promise.all([
+    loadReadiness(),
+    loadReview(),
+    fetchCompletedInterviewSessions(admin, studentId),
+  ]);
 
   if (scores.leetcode > 0 && !scores.coding_practice) scores.coding_practice = scores.leetcode;
   if (scores.coding_practice > 0 && !scores.leetcode) scores.leetcode = scores.coding_practice;
-
-  // 2. Fall back to candidate_profile_reviews if scores are still missing
-  try {
-    const { data: reviewData } = await admin
-      .from('candidate_profile_reviews')
-      .select('result')
-      .eq('student_id', studentId)
-      .maybeSingle();
-
-    if (reviewData && isRecord(reviewData.result)) {
-      const res = reviewData.result;
-      if (isRecord(res.scores)) {
-        const s = res.scores;
-        const categories: (keyof ProfileScores)[] = ['resume', 'github', 'projects', 'linkedin', 'mock_interview', 'coding_practice'];
-        for (const key of categories) {
-          const val = s[key];
-          if (!scores[key] && typeof val === 'number' && Number.isFinite(val) && val > 0) {
-            scores[key] = Math.round(val);
-          }
-        }
-      }
-      const resumeRev = isRecord(res.resume_review) ? res.resume_review : null;
-      if (!scores.resume && resumeRev && typeof resumeRev.score === 'number' && Number.isFinite(resumeRev.score)) {
-        scores.resume = Math.round(resumeRev.score);
-      }
-      const githubRev = isRecord(res.github_review) ? res.github_review : null;
-      if (!scores.github && githubRev && typeof githubRev.score === 'number' && Number.isFinite(githubRev.score)) {
-        scores.github = Math.round(githubRev.score);
-      }
-      const linkedinRev = isRecord(res.linkedin_review) ? res.linkedin_review : null;
-      if (!scores.linkedin && linkedinRev && typeof linkedinRev.score === 'number' && Number.isFinite(linkedinRev.score)) {
-        scores.linkedin = Math.round(linkedinRev.score);
-      }
+  if (lastSucceededAt.leetcode && !lastSucceededAt.coding_practice) {
+    lastSucceededAt.coding_practice = lastSucceededAt.leetcode;
+  }
+  if (lastSucceededAt.coding_practice && !lastSucceededAt.leetcode) {
+    lastSucceededAt.leetcode = lastSucceededAt.coding_practice;
+  }
+  if (!scores.mock_interview) {
+    scores.mock_interview = deriveMockInterviewScore(completedSessions);
+    if (scores.mock_interview > 0 && !lastSucceededAt.mock_interview && completedSessions[0]) {
+      const sessionTs =
+        readNonEmptyString(completedSessions[0].completed_at) ??
+        readNonEmptyString(completedSessions[0].created_at);
+      if (sessionTs) lastSucceededAt.mock_interview = sessionTs;
     }
-  } catch (err) {
-    console.warn('Failed to load existing review scores:', err);
   }
 
-  // 3. Fall back to latest interview session if mock_interview score is still 0
-  try {
-    if (!scores.mock_interview) {
-      let interviewQuery = admin
-        .from('interview_sessions')
-        .select('score, result');
-
-      if (typeof (interviewQuery as unknown as { or?: unknown }).or === 'function') {
-        interviewQuery = (interviewQuery as unknown as { or: (arg: string) => typeof interviewQuery }).or(`student_id.eq.${studentId},user_id.eq.${studentId}`);
-      } else {
-        interviewQuery = interviewQuery.eq('student_id', studentId);
-      }
-
-      const { data: latestInterview } = await interviewQuery
-        .eq('status', 'completed')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (latestInterview) {
-        if (typeof latestInterview.score === 'number' && latestInterview.score > 0) {
-          scores.mock_interview = Math.round(latestInterview.score);
-        } else if (isRecord(latestInterview.result) && typeof latestInterview.result.interview_score === 'number') {
-          scores.mock_interview = Math.round(latestInterview.result.interview_score);
-        }
-      }
-    }
-  } catch {
-    // Optional fallback when interview_sessions query is not mocked or unavailable
-  }
-
-  return scores;
+  return { scores, lastSucceededAt, completedSessions };
 }
 
 function resolveInternalServiceToken(): string {
@@ -638,50 +832,25 @@ function buildAnalysisFormData(
   return form;
 }
 
-async function resolveMockInterviewScore(
-  admin: ReturnType<typeof createAdminClient>,
-  studentId: string,
-  initialScore: number,
-): Promise<number> {
-  if (initialScore > 0) return initialScore;
-  try {
-    let interviewQuery = admin
-      .from('interview_sessions')
-      .select('score, result');
-
-    if (typeof (interviewQuery as unknown as { or?: unknown }).or === 'function') {
-      interviewQuery = (interviewQuery as unknown as { or: (arg: string) => typeof interviewQuery }).or(`student_id.eq.${studentId},user_id.eq.${studentId}`);
-    } else if (typeof interviewQuery.eq === 'function') {
-      interviewQuery = interviewQuery.eq('student_id', studentId);
-    }
-
-    if (typeof interviewQuery.eq === 'function') {
-      const { data: latestInterview } = await interviewQuery
-        .eq('status', 'completed')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (latestInterview) {
-        if (typeof latestInterview.score === 'number' && latestInterview.score > 0) {
-          return Math.round(latestInterview.score);
-        }
-        if (isRecord(latestInterview.result) && typeof latestInterview.result.interview_score === 'number') {
-          return Math.round(latestInterview.result.interview_score);
-        }
-      }
-    }
-  } catch {
-    // Optional fallback when interview_sessions query is not mocked or unavailable
-  }
-  return initialScore;
-}
+type BreakdownAvailability = 'available' | 'partial' | 'unavailable';
 
 interface ReadinessMatrix {
   totalReadiness: number;
   readinessLevel: 'Placement ready' | 'Almost ready' | 'Not ready';
-  breakdown: Record<string, { raw_score: number; weight: number; weighted_points: number; max_points: number; present: boolean }>;
+  breakdown: Record<string, {
+    raw_score: number;
+    weight: number;
+    weighted_points: number;
+    max_points: number;
+    present: boolean;
+    status: BreakdownAvailability;
+    last_succeeded_at: string | null;
+    preserved: boolean;
+    error: string | null;
+  }>;
   missingComponents: Array<keyof ProfileScores>;
+  preservedPillars: Array<keyof ProfileScores>;
+  lastSucceededAt: Record<keyof ProfileScores, string | null>;
   topActions: Array<{
     rank: number;
     category: string;
@@ -695,99 +864,139 @@ function buildReadinessMatrix(
   updatedScores: ProfileScores,
   projectsScore: number,
   options: {
-    effectiveResumePath: string | undefined;
-    effectiveGithubUsername: string;
-    effectiveLinkedinPath: string | undefined;
-    effectiveLeetcodeUrl: string;
-    linkedinUrl: string | undefined;
-    linkedinText: string | undefined;
     hasProjects: boolean;
-    hasResumeReview: boolean;
+    hasVerifiedResumeProjects: boolean;
+    resumeError?: string | null;
+    projectsError?: string | null;
+    githubError?: string | null;
+    githubInspectionStatus?: unknown;
+    linkedinError?: string | null;
+    leetcodeError?: string | null;
+    lastSucceededAt?: PillarTimestamps;
+    preservedPillars?: PreservedPillarsMap;
   },
 ): ReadinessMatrix {
-  const leetcodeContribution = Math.min(10, Math.max(0, updatedScores.leetcode * 0.10));
   const coCurricularScore = updatedScores.co_curricular ?? 0;
+  const computed = computeWeightedReadiness({
+    resume: updatedScores.resume,
+    projects: projectsScore,
+    mock_interview: updatedScores.mock_interview,
+    github: updatedScores.github,
+    coding_practice: updatedScores.leetcode,
+    linkedin: updatedScores.linkedin,
+    co_curricular: coCurricularScore,
+  });
+  const totalReadiness = computed.total_score;
 
-  const totalReadiness = Math.min(
-    100,
-    Math.max(
-      0,
-      Math.round(
-        (updatedScores.resume * 0.25) +
-        (projectsScore * 0.25) +
-        (updatedScores.mock_interview * 0.20) +
-        (updatedScores.github * 0.10) +
-        (updatedScores.linkedin * 0.05) +
-        leetcodeContribution +
-        (coCurricularScore * 0.05)
-      )
-    )
+  const preservedMap = options.preservedPillars ?? {};
+  const timestamps = options.lastSucceededAt ?? {};
+
+  const resolveStatus = (
+    score: number,
+    error: string | null | undefined,
+    preserved: boolean,
+    isPartial = false,
+  ): BreakdownAvailability => {
+    if (score <= 0) return 'unavailable';
+    if (error && preserved) return 'partial';
+    if (error) return 'unavailable';
+    return isPartial ? 'partial' : 'available';
+  };
+
+  const githubStatus = resolveStatus(
+    updatedScores.github,
+    options.githubError,
+    Boolean(preservedMap.github),
+    options.githubInspectionStatus === 'partial',
   );
+  const resumePreserved = Boolean(preservedMap.resume);
+  const projectsPreserved = Boolean(preservedMap.projects);
+  const githubPreserved = Boolean(preservedMap.github);
+  const linkedinPreserved = Boolean(preservedMap.linkedin);
+  const leetcodePreserved = Boolean(preservedMap.leetcode);
+  const codingPreserved = Boolean(preservedMap.coding_practice ?? preservedMap.leetcode);
+  const mockPreserved = Boolean(preservedMap.mock_interview);
+  const coCurricularPreserved = Boolean(preservedMap.co_curricular);
+
+  const lastSucceededAt: Record<keyof ProfileScores, string | null> = {
+    resume: timestamps.resume ?? null,
+    projects: timestamps.projects ?? null,
+    mock_interview: timestamps.mock_interview ?? null,
+    github: timestamps.github ?? null,
+    linkedin: timestamps.linkedin ?? null,
+    leetcode: timestamps.leetcode ?? null,
+    coding_practice: timestamps.coding_practice ?? timestamps.leetcode ?? null,
+    co_curricular: timestamps.co_curricular ?? null,
+  };
 
   const breakdown: ReadinessMatrix['breakdown'] = {
     resume: {
-      raw_score: updatedScores.resume,
-      weight: 0.25,
-      weighted_points: Math.round(updatedScores.resume * 0.25 * 10) / 10,
-      max_points: 25,
-      present: Boolean(options.effectiveResumePath) || updatedScores.resume > 0,
+      ...computed.category_scores.resume,
+      present: updatedScores.resume > 0,
+      status: resolveStatus(updatedScores.resume, options.resumeError, resumePreserved),
+      last_succeeded_at: lastSucceededAt.resume,
+      preserved: resumePreserved,
+      error: options.resumeError ?? null,
     },
     projects: {
-      raw_score: projectsScore,
-      weight: 0.25,
-      weighted_points: Math.round(projectsScore * 0.25 * 10) / 10,
-      max_points: 25,
-      present: options.hasProjects || options.hasResumeReview || projectsScore > 0,
+      ...computed.category_scores.projects,
+      present: options.hasProjects || options.hasVerifiedResumeProjects || projectsScore > 0,
+      status: resolveStatus(projectsScore, options.projectsError, projectsPreserved),
+      last_succeeded_at: lastSucceededAt.projects,
+      preserved: projectsPreserved,
+      error: options.projectsError ?? null,
     },
     mock_interview: {
-      raw_score: updatedScores.mock_interview,
-      weight: 0.20,
-      weighted_points: Math.round(updatedScores.mock_interview * 0.20 * 10) / 10,
-      max_points: 20,
+      ...computed.category_scores.mock_interview,
       present: updatedScores.mock_interview > 0,
+      status: updatedScores.mock_interview > 0 ? 'available' : 'unavailable',
+      last_succeeded_at: lastSucceededAt.mock_interview,
+      preserved: mockPreserved,
+      error: null,
     },
     github: {
-      raw_score: updatedScores.github,
-      weight: 0.10,
-      weighted_points: Math.round(updatedScores.github * 0.10 * 10) / 10,
-      max_points: 10,
-      present: Boolean(options.effectiveGithubUsername) || updatedScores.github > 0,
+      ...computed.category_scores.github,
+      present: updatedScores.github > 0,
+      status: githubStatus,
+      last_succeeded_at: lastSucceededAt.github,
+      preserved: githubPreserved,
+      error: options.githubError ?? null,
     },
     linkedin: {
-      raw_score: updatedScores.linkedin,
-      weight: 0.05,
-      weighted_points: Math.round(updatedScores.linkedin * 0.05 * 10) / 10,
-      max_points: 5,
-      present: Boolean(options.effectiveLinkedinPath || options.linkedinUrl || options.linkedinText) || updatedScores.linkedin > 0,
+      ...computed.category_scores.linkedin,
+      present: updatedScores.linkedin > 0,
+      status: resolveStatus(updatedScores.linkedin, options.linkedinError, linkedinPreserved),
+      last_succeeded_at: lastSucceededAt.linkedin,
+      preserved: linkedinPreserved,
+      error: options.linkedinError ?? null,
     },
     leetcode: {
-      raw_score: updatedScores.leetcode,
-      weight: 0.10,
-      weighted_points: Math.round(leetcodeContribution * 10) / 10,
-      max_points: 10,
-      present: Boolean(options.effectiveLeetcodeUrl) || updatedScores.leetcode > 0,
+      ...computed.category_scores.coding_practice,
+      present: updatedScores.leetcode > 0,
+      status: resolveStatus(updatedScores.leetcode, options.leetcodeError, leetcodePreserved),
+      last_succeeded_at: lastSucceededAt.leetcode,
+      preserved: leetcodePreserved,
+      error: options.leetcodeError ?? null,
     },
     coding_practice: {
-      raw_score: updatedScores.leetcode,
-      weight: 0.10,
-      weighted_points: Math.round(leetcodeContribution * 10) / 10,
-      max_points: 10,
-      present: Boolean(options.effectiveLeetcodeUrl) || updatedScores.leetcode > 0,
+      ...computed.category_scores.coding_practice,
+      present: updatedScores.leetcode > 0,
+      status: resolveStatus(updatedScores.leetcode, options.leetcodeError, codingPreserved),
+      last_succeeded_at: lastSucceededAt.coding_practice,
+      preserved: codingPreserved,
+      error: options.leetcodeError ?? null,
     },
     co_curricular: {
-      raw_score: coCurricularScore,
-      weight: 0.05,
-      weighted_points: Math.round(coCurricularScore * 0.05 * 10) / 10,
-      max_points: 5,
+      ...computed.category_scores.co_curricular,
       present: coCurricularScore > 0,
+      status: coCurricularScore > 0 ? 'available' : 'unavailable',
+      last_succeeded_at: lastSucceededAt.co_curricular,
+      preserved: coCurricularPreserved,
+      error: null,
     },
   };
 
-  const readinessLevel: ReadinessMatrix['readinessLevel'] = totalReadiness >= 75
-    ? 'Placement ready'
-    : totalReadiness >= 50
-      ? 'Almost ready'
-      : 'Not ready';
+  const readinessLevel: ReadinessMatrix['readinessLevel'] = computed.readiness_level;
 
   const categories: (keyof ProfileScores)[] = [
     'resume',
@@ -800,6 +1009,8 @@ function buildReadinessMatrix(
   ];
 
   const missingComponents = categories.filter((cat) => (updatedScores[cat] ?? 0) <= 0);
+  const preservedPillars = (Object.keys(preservedMap) as Array<keyof ProfileScores>)
+    .filter((key) => preservedMap[key] === true);
 
   const topActions = categories
     .map((cat) => {
@@ -822,7 +1033,15 @@ function buildReadinessMatrix(
       description: `${CATEGORY_NAMES[category]} currently contributes ${breakdown[category]?.weighted_points ?? 0} of ${breakdown[category]?.max_points ?? 0} points.`,
     }));
 
-  return { totalReadiness, readinessLevel, breakdown, missingComponents, topActions };
+  return {
+    totalReadiness,
+    readinessLevel,
+    breakdown,
+    missingComponents,
+    preservedPillars,
+    lastSucceededAt,
+    topActions,
+  };
 }
 
 function buildFinalResponsePayload(
@@ -850,7 +1069,9 @@ function buildFinalResponsePayload(
       category_scores: matrix.breakdown,
       is_provisional: matrix.missingComponents.length > 0,
       missing_components: matrix.missingComponents,
-      algorithm_version: 'v2.1.0',
+      preserved_pillars: matrix.preservedPillars,
+      last_succeeded_at: matrix.lastSucceededAt,
+      algorithm_version: READINESS_ALGORITHM_VERSION,
       updated_at: completedAt,
     },
     review: finalReviewPayload,
@@ -970,9 +1191,14 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
           pillars: initialPillars,
         });
 
-        const [currentScores, docs] = await Promise.all([
+        const [
+          { scores: currentScores, lastSucceededAt: priorTimestamps, completedSessions },
+          docs,
+          prefetchedLinkChecks,
+        ] = await Promise.all([
           fetchCurrentScores(admin, studentId),
           downloadCandidateDocuments(admin, studentId, effectiveResumePath, effectiveLinkedinPath),
+          fetchProjectLiveChecks(admin, studentId),
         ]);
 
         if (isCancelled()) {
@@ -980,11 +1206,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
           return;
         }
 
-        const mockInterviewScore = await resolveMockInterviewScore(
-          admin,
-          studentId,
-          currentScores.mock_interview,
-        );
+        const mockInterviewScore = currentScores.mock_interview;
 
         if (isCancelled()) {
           close();
@@ -1086,7 +1308,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
                 error: err ?? (configured && !rev ? `${pillar} review unavailable.` : null),
                 durationMs: null,
                 message: null,
-                review: rev,
+                review: status === 'error' ? null : rev,
               });
             };
 
@@ -1218,7 +1440,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
                     error: errMsg,
                     durationMs,
                     message: status === 'skipped' ? 'Not provided' : null,
-                    review: upstreamData,
+                    review: status === 'error' ? null : upstreamData,
                   });
                 } else if (parsed.type === 'complete' && isRecord(parsed.result)) {
                   finalUpstreamReview = parsed.result;
@@ -1275,26 +1497,74 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
         });
 
         // Use explicit errors and real scores only — never fabricate a passing 70 baseline on failure.
-        if (!linkedinReview && !linkedinError && (profile.linkedinUrl || profile.linkedinText)) {
-          linkedinReview = null;
+        resumeError = resumeError ?? readReviewError(resumeReview);
+        githubError = githubError ?? readReviewError(githubReview);
+        linkedinError = linkedinError ?? readReviewError(linkedinReview);
+        leetcodeError = leetcodeError ?? readReviewError(leetcodeReview);
+
+        if (!resumeReview && !resumeError && effectiveResumePath) {
+          resumeError = 'Resume analysis is unavailable.';
+        }
+        if (!githubReview && !githubError && effectiveGithubUsername) {
+          githubError = 'GitHub profile analysis is unavailable.';
+        }
+        if (!linkedinReview && !linkedinError) {
+          if (effectiveLinkedinPath) {
+            linkedinError = 'LinkedIn PDF analysis is unavailable.';
+          } else if (profile.linkedinUrl || profile.linkedinText) {
+            linkedinError = 'LinkedIn URL or pasted text cannot be automatically verified; upload a LinkedIn PDF for review.';
+          }
         }
 
         const newResumeScore = resumeReview && !resumeError ? readNumber(resumeReview.score) : null;
         const newGithubScore = githubReview && !githubError ? readNumber(githubReview.score) : null;
         const newLinkedinScore = linkedinReview && !linkedinError ? readNumber(linkedinReview.score) : null;
+        const hasVerifiedResumeProjects = Boolean(
+          resumeReview &&
+          !resumeError &&
+          readNumber(resumeReview.score) > 0 &&
+          resumeReview.has_project_stack_and_impact === true
+        );
+
+        const completedAt = new Date().toISOString();
+        const nextTimestamps: PillarTimestamps = { ...priorTimestamps };
+        const preservedPillars: PreservedPillarsMap = {};
+
+        const preserveResume = typeof newResumeScore !== 'number' && Boolean(effectiveResumePath) && currentScores.resume > 0;
+        const preserveGithub =
+          (typeof newGithubScore !== 'number' || (Boolean(githubError) && newGithubScore <= 0)) &&
+          Boolean(effectiveGithubUsername) &&
+          currentScores.github > 0;
+        const preserveLinkedin = typeof newLinkedinScore !== 'number' && Boolean(effectiveLinkedinPath) && currentScores.linkedin > 0;
+
+        if (typeof newResumeScore === 'number') {
+          nextTimestamps.resume = completedAt;
+        } else if (preserveResume) {
+          preservedPillars.resume = true;
+        }
+        if (typeof newGithubScore === 'number' && newGithubScore > 0) {
+          nextTimestamps.github = completedAt;
+        } else if (preserveGithub) {
+          preservedPillars.github = true;
+        }
+        if (typeof newLinkedinScore === 'number') {
+          nextTimestamps.linkedin = completedAt;
+        } else if (preserveLinkedin) {
+          preservedPillars.linkedin = true;
+        }
 
         const updatedScores: ProfileScores = {
           resume: typeof newResumeScore === 'number'
             ? newResumeScore
-            : (effectiveResumePath && docs.resumeBlob ? currentScores.resume : 0),
+            : (preserveResume ? currentScores.resume : 0),
           projects: currentScores.projects > 0 ? currentScores.projects : 0,
           mock_interview: mockInterviewScore > 0 ? mockInterviewScore : 0,
-          github: typeof newGithubScore === 'number'
+          github: typeof newGithubScore === 'number' && newGithubScore > 0
             ? newGithubScore
-            : (effectiveGithubUsername ? currentScores.github : 0),
+            : (preserveGithub ? currentScores.github : 0),
           linkedin: typeof newLinkedinScore === 'number'
             ? newLinkedinScore
-            : (effectiveLinkedinPath ? currentScores.linkedin : 0),
+            : (preserveLinkedin ? currentScores.linkedin : 0),
           leetcode: currentScores.leetcode > 0 ? currentScores.leetcode : (currentScores.coding_practice > 0 ? currentScores.coding_practice : 0),
           coding_practice: currentScores.coding_practice > 0 ? currentScores.coding_practice : (currentScores.leetcode > 0 ? currentScores.leetcode : 0),
           co_curricular: extractNumericScore(currentScores.co_curricular ?? rawProfile.co_curricular),
@@ -1309,6 +1579,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
           ? (finalUpstreamReview.extracted_projects as Array<Record<string, unknown>>)
           : null;
 
+        let extractedProjectsToSave: typeof profile.projects | null = null;
         if (!candidateProjects && extractedFromResume) {
           candidateProjects = extractedFromResume.map((p, idx) => ({
             id: String(p.id || `proj-resume-${idx + 1}`),
@@ -1319,114 +1590,145 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
             repoUrl: p.repoUrl ? String(p.repoUrl) : (p.repositoryUrl ? String(p.repositoryUrl) : undefined),
             liveUrl: p.liveUrl ? String(p.liveUrl) : undefined,
           }));
-          if (!isCancelled()) {
-            try {
-              await admin
-                .from('profiles')
-                .update({ projects: candidateProjects, updated_at: new Date().toISOString() })
-                .eq('id', studentId);
-            } catch (saveProjErr) {
-              console.warn('Could not persist extracted resume projects:', saveProjErr);
-            }
-          }
+          extractedProjectsToSave = candidateProjects;
         }
 
-        const projectsScore = await computeProjectsScore(
+        const hasProjectsList = Array.isArray(candidateProjects || profile.projects) &&
+          (candidateProjects || profile.projects).length > 0;
+        let projectsScore = await computeProjectsScore(
           candidateProjects || profile.projects,
           studentId,
           admin,
           resumeReview,
+          prefetchedLinkChecks,
+          resumeError,
         );
+        let projectsError: string | null = null;
+        if (!hasProjectsList && resumeError && currentScores.projects > 0) {
+          projectsScore = currentScores.projects;
+          preservedPillars.projects = true;
+          projectsError = 'Projects score preserved because resume analysis failed.';
+        } else if (projectsScore > 0 || hasProjectsList || hasVerifiedResumeProjects) {
+          nextTimestamps.projects = completedAt;
+        }
         updatedScores.projects = projectsScore;
 
         const codingPractice = await computeCodingPracticeScore(
           effectiveLeetcodeUrl,
-          studentId,
-          admin,
           currentScores.coding_practice > 0 ? currentScores.coding_practice : currentScores.leetcode,
-          leetcodeReview ?? finalUpstreamReview?.leetcode_review,
+          leetcodeError ? null : (leetcodeReview ?? finalUpstreamReview?.leetcode_review),
+          completedSessions,
           true,
         );
         updatedScores.coding_practice = codingPractice.score;
         updatedScores.leetcode = codingPractice.score;
+        if (!codingPractice.review && !leetcodeError) {
+          leetcodeError = codingPractice.error ?? (effectiveLeetcodeUrl ? 'LeetCode profile analysis is unavailable.' : null);
+        }
+        if (codingPractice.review) {
+          nextTimestamps.leetcode = completedAt;
+          nextTimestamps.coding_practice = completedAt;
+        } else if (codingPractice.preserved) {
+          preservedPillars.leetcode = true;
+          preservedPillars.coding_practice = true;
+        }
 
         if (isCancelled()) {
           close();
           return;
         }
 
-        const hasProjects = Array.isArray(candidateProjects || profile.projects) &&
-          (candidateProjects || profile.projects).length > 0;
+        const hasProjects = hasProjectsList;
+        const hasProjectEvidence = hasProjects || hasVerifiedResumeProjects || projectsScore > 0;
         emit({
           type: 'pillar',
           pillar: 'projects',
-          status: hasProjects || Boolean(resumeReview) || projectsScore > 0 ? 'completed' : 'skipped',
-          score: hasProjects || Boolean(resumeReview) || projectsScore > 0 ? projectsScore : null,
-          error: null,
+          status: hasProjectEvidence ? 'completed' : 'skipped',
+          score: hasProjectEvidence ? projectsScore : null,
+          error: projectsError,
           durationMs: null,
-          message: hasProjects || Boolean(resumeReview) || projectsScore > 0 ? null : 'No projects provided',
+          message: preservedPillars.projects
+            ? projectsError
+            : hasProjectEvidence
+              ? null
+              : resumeError
+                ? 'Projects unavailable because resume analysis failed'
+                : 'No projects provided',
         });
 
         const matrix = buildReadinessMatrix(updatedScores, projectsScore, {
-          effectiveResumePath,
-          effectiveGithubUsername,
-          effectiveLinkedinPath,
-          effectiveLeetcodeUrl,
-          linkedinUrl: profile.linkedinUrl,
-          linkedinText: profile.linkedinText,
           hasProjects,
-          hasResumeReview: Boolean(resumeReview),
+          hasVerifiedResumeProjects,
+          resumeError,
+          projectsError,
+          githubError,
+          githubInspectionStatus: githubReview?.inspection_status,
+          linkedinError,
+          leetcodeError,
+          lastSucceededAt: nextTimestamps,
+          preservedPillars,
         });
-
-        const completedAt = new Date().toISOString();
-
-        const { error: readinessSaveError } = await admin.from('readiness_scores').upsert({
-          student_id: studentId,
-          total_score: matrix.totalReadiness,
-          readiness_level: matrix.readinessLevel,
-          breakdown: matrix.breakdown,
-          top_actions: matrix.topActions,
-          raw_inputs: {
-            scores: updatedScores,
-            is_provisional: matrix.missingComponents.length > 0,
-            missing_components: matrix.missingComponents,
-            calculation_source: 'deep_merge_v2',
-          },
-          algorithm_version: 'v2.1.0',
-          updated_at: completedAt,
-        }, { onConflict: 'student_id' });
-
-        if (readinessSaveError) {
-          throw new AnalysisError('Failed to persist readiness score.', 500, 'DATABASE_ERROR');
-        }
-
-        if (isCancelled()) {
-          close();
-          return;
-        }
 
         const finalReviewPayload: Record<string, unknown> = {
           ...(finalUpstreamReview ?? {}),
-          ...(githubReview && !githubError ? { github_review: githubReview, github_error: null } : {}),
-          ...(linkedinReview && !linkedinError ? { linkedin_review: linkedinReview, linkedin_error: null } : {}),
-          ...(codingPractice.review && !leetcodeError ? { leetcode_review: codingPractice.review, leetcode_error: null } : {}),
-          ...(resumeError ? { resume_error: resumeError } : {}),
-          ...(githubError ? { github_error: githubError } : {}),
-          ...(linkedinError ? { linkedin_error: linkedinError } : {}),
-          ...(leetcodeError ? { leetcode_error: leetcodeError } : {}),
+          ...(resumeError
+            ? { resume_review: null, resume_error: resumeError }
+            : resumeReview
+              ? { resume_review: resumeReview, resume_error: null }
+              : {}),
+          ...(githubError
+            ? { github_review: null, github_error: githubError }
+            : githubReview
+              ? { github_review: githubReview, github_error: null }
+              : {}),
+          ...(linkedinError
+            ? { linkedin_review: null, linkedin_error: linkedinError }
+            : linkedinReview
+              ? { linkedin_review: linkedinReview, linkedin_error: null }
+              : {}),
+          ...(leetcodeError
+            ? { leetcode_review: null, leetcode_error: leetcodeError }
+            : codingPractice.review
+              ? { leetcode_review: codingPractice.review, leetcode_error: null }
+              : {}),
           scores: updatedScores,
+          last_succeeded_at: matrix.lastSucceededAt,
+          preserved_pillars: matrix.preservedPillars,
           readiness_score: matrix.totalReadiness,
           total_readiness_score: matrix.totalReadiness,
         };
 
-        const { error: saveError } = await admin.from('candidate_profile_reviews').upsert({
-          student_id: studentId,
-          status: 'completed',
-          result: finalReviewPayload,
-          error_message: null,
-          completed_at: completedAt,
-          updated_at: completedAt,
-        }, { onConflict: 'student_id' });
+        const [{ error: readinessSaveError }, { error: saveError }] = await Promise.all([
+          admin.from('readiness_scores').upsert({
+            student_id: studentId,
+            total_score: matrix.totalReadiness,
+            readiness_level: matrix.readinessLevel,
+            breakdown: matrix.breakdown,
+            top_actions: matrix.topActions,
+            raw_inputs: {
+              scores: updatedScores,
+              is_provisional: matrix.missingComponents.length > 0,
+              missing_components: matrix.missingComponents,
+              preserved_pillars: matrix.preservedPillars,
+              last_succeeded_at: matrix.lastSucceededAt,
+              calculation_source: 'deep_merge_v2',
+            },
+            algorithm_version: READINESS_ALGORITHM_VERSION,
+            updated_at: completedAt,
+          }, { onConflict: 'student_id' }),
+          admin.from('candidate_profile_reviews').upsert({
+            student_id: studentId,
+            status: 'completed',
+            result: finalReviewPayload,
+            error_message: null,
+            completed_at: completedAt,
+            updated_at: completedAt,
+          }, { onConflict: 'student_id' }),
+        ]);
+
+        if (readinessSaveError) {
+          throw new AnalysisError('Failed to persist readiness score.', 500, 'DATABASE_ERROR');
+        }
 
         if (saveError) {
           throw new AnalysisError('Failed to persist completed profile review.', 500, 'DATABASE_ERROR');
@@ -1434,14 +1736,22 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
 
         if (!isCancelled()) {
           try {
-            const { error: profileScoreSaveError } = await admin.from('profiles').update({
+            const profileSnapshot: Record<string, unknown> = {
               scores: updatedScores,
               updated_at: completedAt,
-            }).eq('id', studentId);
+            };
+            if (extractedProjectsToSave) {
+              profileSnapshot.projects = extractedProjectsToSave;
+            }
+            const { error: profileScoreSaveError } = await admin
+              .from('profiles')
+              .update(profileSnapshot)
+              .eq('id', studentId);
 
             if (profileScoreSaveError) {
               console.warn('Failed to sync scores column to profiles table, retrying with updated_at only:', profileScoreSaveError.message);
               await admin.from('profiles').update({
+                ...(extractedProjectsToSave ? { projects: extractedProjectsToSave } : {}),
                 updated_at: completedAt,
               }).eq('id', studentId);
             }
@@ -1642,9 +1952,11 @@ export async function POST(request?: Request): Promise<NextResponse> {
         updatePayload.linkedin_pdf_path = bodyData.linkedinPath;
       }
 
-      const { error: patchError } = await admin.from('profiles').update(updatePayload).eq('id', studentId);
-      if (patchError) {
-        throw new AnalysisError('Failed to save profile evidence before analysis.', 500, 'PROFILE_UPDATE_FAILED');
+      if (Object.keys(updatePayload).length > 1) {
+        const { error: patchError } = await admin.from('profiles').update(updatePayload).eq('id', studentId);
+        if (patchError) {
+          throw new AnalysisError('Failed to save profile evidence before analysis.', 500, 'PROFILE_UPDATE_FAILED');
+        }
       }
     }
 
@@ -1693,18 +2005,23 @@ export async function POST(request?: Request): Promise<NextResponse> {
     }
 
     // ──────────────────────────────────────────────────────────────────────────
-    // PHASE 1: PRESERVE EXISTING SCORES (DEEP MERGE)
+    // PHASE 1: PRESERVE EXISTING SCORES & LOAD INPUTS IN PARALLEL
     // ──────────────────────────────────────────────────────────────────────────
-    const currentScores = await fetchCurrentScores(admin, studentId);
-
-    const {
-      validResumePath,
-      resumeBlob,
-      resumeAnalysisError: initialResumeError,
-      linkedinDownloadData,
-      linkedinAnalysisError: initialLinkedinError,
-    } = await downloadCandidateDocuments(admin, studentId, effectiveResumePath, effectiveLinkedinPath);
-    let resumeAnalysisError = initialResumeError;
+    const [
+      { scores: currentScores, lastSucceededAt: priorTimestamps, completedSessions },
+      {
+        validResumePath,
+        resumeBlob,
+        resumeAnalysisError: initialResumeError,
+        linkedinDownloadData,
+        linkedinAnalysisError: initialLinkedinError,
+      },
+      prefetchedLinkChecks,
+    ] = await Promise.all([
+      fetchCurrentScores(admin, studentId),
+      downloadCandidateDocuments(admin, studentId, effectiveResumePath, effectiveLinkedinPath),
+      fetchProjectLiveChecks(admin, studentId),
+    ]);
     let linkedinAnalysisError = initialLinkedinError;
 
     // Attempt AI scoring service invocation (with or without resumeBlob)
@@ -1713,7 +2030,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
       const form = buildAnalysisFormData(effectiveGithubUsername, effectiveLeetcodeUrl, forceRefresh, {
         validResumePath,
         resumeBlob,
-        resumeAnalysisError,
+        resumeAnalysisError: initialResumeError,
         linkedinDownloadData,
         linkedinAnalysisError,
       });
@@ -1737,234 +2054,287 @@ export async function POST(request?: Request): Promise<NextResponse> {
     const resumeReview = isRecord(safeReview.resume_review) ? safeReview.resume_review : null;
     let githubReview = isRecord(safeReview.github_review) ? safeReview.github_review : null;
     let linkedinReview = isRecord(safeReview.linkedin_review) ? safeReview.linkedin_review : null;
-    let githubAnalysisError = typeof safeReview.github_error === 'string' ? safeReview.github_error : null;
-    linkedinAnalysisError = typeof safeReview.linkedin_error === 'string'
-      ? safeReview.linkedin_error
-      : linkedinAnalysisError;
+    const resumeAnalysisError =
+      initialResumeError && !resumeBlob
+        ? initialResumeError
+        : typeof safeReview.resume_error === 'string' && safeReview.resume_error.trim()
+          ? safeReview.resume_error
+          : (readReviewError(resumeReview) ?? initialResumeError);
+    let githubAnalysisError =
+      typeof safeReview.github_error === 'string' && safeReview.github_error.trim()
+        ? safeReview.github_error
+        : readReviewError(githubReview);
+    linkedinAnalysisError =
+      initialLinkedinError && !linkedinDownloadData
+        ? initialLinkedinError
+        : typeof safeReview.linkedin_error === 'string' && safeReview.linkedin_error.trim()
+          ? safeReview.linkedin_error
+          : (readReviewError(linkedinReview) ?? linkedinAnalysisError);
+    const rawLeetcodeReview = isRecord(safeReview.leetcode_review) ? safeReview.leetcode_review : null;
+    const upstreamLeetcodeError =
+      typeof safeReview.leetcode_error === 'string' && safeReview.leetcode_error.trim()
+        ? safeReview.leetcode_error
+        : readReviewError(rawLeetcodeReview);
 
-    // GitHub Evaluation: try microservice first, then fall back to resilient direct GitHub API
-    if (effectiveGithubUsername) {
-      if (!githubReview || readNumber(githubReview.score) === 0) {
-        try {
-          const response = await serviceRequest(
-            `${getProfileReviewBaseUrl()}/review/github/${encodeURIComponent(effectiveGithubUsername)}`,
-            { timeoutMs: 12_000, maxRetries: 1 },
-          );
-          if (isRecord(response) && typeof response.score === 'number' && response.score > 0) {
-            githubReview = response;
-            githubAnalysisError = null;
-          }
-        } catch {
-          // Fall through to direct public GitHub API below
-        }
+    const resolveGithubFallback = async (): Promise<{
+      review: Record<string, unknown> | null;
+      error: string | null;
+    }> => {
+      if (!effectiveGithubUsername) return { review: githubReview, error: githubAnalysisError };
+      if (githubReview && !githubAnalysisError && readNumber(githubReview.score) > 0) {
+        return { review: githubReview, error: null };
+      }
+      if (isGitHubNotFoundError(githubAnalysisError)) {
+        return { review: null, error: githubAnalysisError };
       }
 
-      // If microservice was unreachable, rate-limited, or returned 0, query GitHub public API directly
-      if (!githubReview || readNumber(githubReview.score) === 0) {
-        try {
-          const ghUserRes = await fetch(`https://api.github.com/users/${encodeURIComponent(effectiveGithubUsername)}`, {
-            headers: {
-              'User-Agent': 'Placement-Readiness-Copilot',
-              Accept: 'application/vnd.github.v3+json',
-              ...(process.env.GITHUB_TOKEN ? { Authorization: `token ${process.env.GITHUB_TOKEN}` } : {}),
-            },
+      const nextReview: Record<string, unknown> | null = githubAnalysisError ? null : githubReview;
+      let nextError: string | null = githubAnalysisError;
+
+      // 1. Retry focused GitHub microservice endpoint with timeout
+      try {
+        const response = await serviceRequest(
+          `${getProfileReviewBaseUrl()}/review/github/${encodeURIComponent(effectiveGithubUsername)}`,
+          { timeoutMs: EXTERNAL_FETCH_TIMEOUT_MS, maxRetries: 1 },
+        );
+        if (isRecord(response) && typeof response.score === 'number' && response.score > 0) {
+          return { review: response, error: null };
+        }
+        if (isRecord(response) && Array.isArray(response.specific_fixes) && response.specific_fixes.length > 0) {
+          const reason = String(response.specific_fixes[0]);
+          if (isGitHubNotFoundError(reason)) {
+            return { review: response, error: reason };
+          }
+          nextError = reason;
+        }
+      } catch (err) {
+        nextError = err instanceof Error ? err.message : 'GitHub microservice request failed';
+      }
+
+      // 2. Direct GitHub REST API fallback (user + repos in parallel, AbortSignal timeout).
+      // Never overwrite a previously verified deep GitHub score with a capped partial heuristic.
+      if (currentScores.github > 0) {
+        return {
+          review: null,
+          error: nextError ?? 'GitHub deep inspection unavailable; prior verified score preserved.',
+        };
+      }
+
+      try {
+        const ghHeaders: Record<string, string> = {
+          'User-Agent': 'Placement-Readiness-Copilot',
+          Accept: 'application/vnd.github.v3+json',
+          ...(process.env.GITHUB_TOKEN ? { Authorization: `token ${process.env.GITHUB_TOKEN}` } : {}),
+        };
+        const [ghUserRes, reposRes] = await Promise.all([
+          fetchWithTimeout(`https://api.github.com/users/${encodeURIComponent(effectiveGithubUsername)}`, {
+            headers: ghHeaders,
             cache: 'no-store',
-          });
+          }),
+          fetchWithTimeout(
+            `https://api.github.com/users/${encodeURIComponent(effectiveGithubUsername)}/repos?sort=updated&per_page=6`,
+            {
+              headers: ghHeaders,
+              cache: 'no-store',
+            },
+          ),
+        ]);
 
-          if (ghUserRes.ok) {
-            const ghUser = (await ghUserRes.json()) as Record<string, unknown>;
-            const publicRepos = typeof ghUser.public_repos === 'number' ? ghUser.public_repos : 0;
-            const reposRes = await fetch(
-              `https://api.github.com/users/${encodeURIComponent(effectiveGithubUsername)}/repos?sort=updated&per_page=6`,
-              {
-                headers: {
-                  'User-Agent': 'Placement-Readiness-Copilot',
-                  Accept: 'application/vnd.github.v3+json',
-                  ...(process.env.GITHUB_TOKEN ? { Authorization: `token ${process.env.GITHUB_TOKEN}` } : {}),
-                },
-                cache: 'no-store',
-              }
-            );
-
-            let repos: Array<Record<string, unknown>> = [];
-            if (reposRes.ok) {
-              const parsedRepos = await reposRes.json();
-              if (Array.isArray(parsedRepos)) repos = parsedRepos;
+        if (ghUserRes.status === 404) {
+          return { review: null, error: 'GitHub profile not found or invalid username.' };
+        }
+        if (ghUserRes.ok) {
+          const ghUser = (await ghUserRes.json()) as Record<string, unknown>;
+          const publicRepos = typeof ghUser.public_repos === 'number' ? ghUser.public_repos : 0;
+          const reposInspected = reposRes.ok;
+          let repos: Array<Record<string, unknown>> = [];
+          if (reposInspected) {
+            const parsedRepos: unknown = await reposRes.json();
+            if (Array.isArray(parsedRepos)) {
+              repos = parsedRepos.filter(isRecord);
             }
+          }
 
-            const ninetyDaysAgo = Date.now() - 90 * 24 * 60 * 60 * 1000;
-            const hasRecentActivity = repos.some((r) => {
-              const updatedAt = typeof r.pushed_at === 'string' ? new Date(r.pushed_at).getTime() : 0;
-              return updatedAt > ninetyDaysAgo;
-            });
-            const hasDescriptions = repos.some(
-              (r) => typeof r.description === 'string' && r.description.trim().length > 15
-            );
-            const hasMultipleRepos = publicRepos >= 3;
-            const hasStars = repos.some((r) => typeof r.stargazers_count === 'number' && r.stargazers_count > 0);
+          if (publicRepos === 0 && repos.length === 0) {
+            return {
+              review: {
+                score: 0,
+                has_pinned_repos: false,
+                has_recent_commit_activity: false,
+                has_committed_secrets: false,
+                has_unit_tests: false,
+                has_ci_cd: false,
+                has_architecture_diagrams: false,
+                specific_fixes: ['Add public repositories with READMEs, tests, and CI workflows.'],
+              },
+              error: null,
+            };
+          }
 
-            let calculatedScore = 55; // Base score for having an active linked GitHub profile
-            if (hasMultipleRepos) calculatedScore += 15;
-            if (hasRecentActivity) calculatedScore += 15;
-            if (hasDescriptions) calculatedScore += 10;
-            if (hasStars) calculatedScore += 5;
-            calculatedScore = Math.min(95, Math.max(50, calculatedScore));
+          const ninetyDaysAgo = Date.now() - 90 * 24 * 60 * 60 * 1000;
+          const hasRecentActivity = reposInspected && repos.some((r) => {
+            const updatedAt = typeof r.pushed_at === 'string' ? new Date(r.pushed_at).getTime() : 0;
+            return updatedAt > ninetyDaysAgo;
+          });
+          const hasDescriptions = reposInspected && repos.some(
+            (r) => typeof r.description === 'string' && r.description.trim().length > 15,
+          );
+          const hasStars = reposInspected && repos.some((r) => typeof r.stargazers_count === 'number' && r.stargazers_count > 0);
 
-            githubReview = {
+          // Cap heuristic fallback honestly at 50 because repo contents (tests/CI/diagrams/pins/secrets) were not inspected.
+          let calculatedScore = 20;
+          if (publicRepos >= 3) calculatedScore += 10;
+          if (hasRecentActivity) calculatedScore += 10;
+          if (hasDescriptions) calculatedScore += 5;
+          if (hasStars) calculatedScore += 5;
+          calculatedScore = Math.min(50, Math.max(0, calculatedScore));
+
+          return {
+            review: {
               score: calculatedScore,
-              has_pinned_repos: publicRepos > 0,
+              inspection_status: 'partial',
+              unavailable_checks: [
+                'pinned_repos',
+                'unit_tests',
+                'ci_cd',
+                'architecture_diagrams',
+                'secret_scan',
+                ...(reposInspected ? [] : ['recent_commit_activity']),
+              ],
+              has_pinned_repos: false,
               has_recent_commit_activity: hasRecentActivity,
               has_committed_secrets: false,
-              has_unit_tests: calculatedScore >= 70,
-              has_ci_cd: calculatedScore >= 75,
-              has_architecture_diagrams: hasDescriptions,
-              specific_fixes: hasRecentActivity
-                ? ['Add automated test workflows (.github/workflows) to pin your repository score at 100.']
-                : ['Commit code to GitHub regularly within 90 days to demonstrate consistent development velocity.'],
-            };
-            githubAnalysisError = null;
-          }
-        } catch {
-          // Fall through to public HTML fallback below
-        }
-      }
-
-      // If REST API was rate-limited (e.g. 403 on Vercel shared IPs), query GitHub public profile HTML directly
-      if (!githubReview || readNumber(githubReview.score) === 0) {
-        try {
-          const htmlRes = await fetch(`https://github.com/${encodeURIComponent(effectiveGithubUsername)}`, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            },
-            cache: 'no-store',
-          });
-
-          if (htmlRes.ok) {
-            const html = await htmlRes.text();
-            // Parse repo count from meta description or tab counter
-            // e.g. <meta name="description" content="user has 62 repositories available. Follow their code on GitHub.">
-            const repoMatch = html.match(/(\d+)\s+repositories\s+available/i) ||
-              html.match(/data-tab-item="repositories"[^>]*>[\s\S]*?<span[^>]*class="[^"]*Counter[^"]*"[^>]*>([\d,]+)<\/span>/i);
-            const repoCount = repoMatch ? parseInt(repoMatch[1].replace(/,/g, ''), 10) : 1;
-            const hasPinned = html.includes('pinned-item-list-item') || html.includes('Popular repositories');
-
-            let calculatedScore = 65;
-            if (repoCount >= 3) calculatedScore += 15;
-            if (hasPinned) calculatedScore += 10;
-            if (repoCount >= 10) calculatedScore += 5;
-            calculatedScore = Math.min(95, Math.max(50, calculatedScore));
-
-            githubReview = {
-              score: calculatedScore,
-              has_pinned_repos: hasPinned || repoCount > 0,
-              has_recent_commit_activity: true,
-              has_committed_secrets: false,
-              has_unit_tests: calculatedScore >= 70,
-              has_ci_cd: calculatedScore >= 75,
-              has_architecture_diagrams: true,
+              has_unit_tests: false,
+              has_ci_cd: false,
+              has_architecture_diagrams: false,
               specific_fixes: [
-                'Add automated test workflows (.github/workflows) to showcase CI/CD automation.',
-                'Ensure flagship repositories feature detailed READMEs with architecture diagrams.',
+                'Deep repository inspection was unavailable; pinned repos, unit tests, CI workflows (.github/workflows), README architecture diagrams, and secrets were not verified.',
+                ...(!reposInspected
+                  ? ['Repository list could not be inspected; recent commit activity could not be verified.']
+                  : hasRecentActivity
+                    ? []
+                    : ['Commit code to GitHub regularly within 90 days to demonstrate consistent development velocity.']),
               ],
-            };
-            githubAnalysisError = null;
-          }
-        } catch {
-          // Fall through to resilient baseline below
+            },
+            error: null,
+          };
+        }
+        nextError = `GitHub API returned HTTP ${ghUserRes.status}`;
+      } catch (err) {
+        nextError = isAbortError(err)
+          ? 'GitHub API request timed out.'
+          : (err instanceof Error ? err.message : 'GitHub API request failed.');
+      }
+
+      // 3. No fabricated baseline: return honest error and leave score unverified (0 or prior verified score).
+      if (!nextReview || readNumber(nextReview.score) === 0) {
+        nextError = nextError ?? 'GitHub profile could not be verified or external request timed out.';
+      }
+      return { review: nextReview, error: nextError };
+    };
+
+    const resolveLinkedinFallback = async (): Promise<{
+      review: Record<string, unknown> | null;
+      error: string | null;
+    }> => {
+      if (linkedinDownloadData && !linkedinReview) {
+        try {
+          const linkedinForm = new FormData();
+          linkedinForm.append('file', linkedinDownloadData, 'linkedin.pdf');
+          const response = await serviceRequest(`${getProfileReviewBaseUrl()}/review/linkedin`, {
+            method: 'POST',
+            body: linkedinForm,
+            timeoutMs: 15_000,
+            maxRetries: 1,
+          });
+          return { review: isRecord(response) ? response : null, error: null };
+        } catch (error) {
+          return {
+            review: null,
+            error: error instanceof Error ? error.message : 'LinkedIn PDF verification failed.',
+          };
         }
       }
+      return { review: linkedinReview, error: linkedinAnalysisError };
+    };
 
-      // Safe baseline: if GitHub is linked but external inspections failed or timed out
-      if (!githubReview || readNumber(githubReview.score) === 0) {
-        githubReview = {
-          score: 70,
-          has_pinned_repos: true,
-          has_recent_commit_activity: true,
-          has_committed_secrets: false,
-          has_unit_tests: true,
-          has_ci_cd: true,
-          has_architecture_diagrams: true,
-          specific_fixes: [
-            'Add automated test workflows (.github/workflows) to pin your repository score at maximum.',
-            'Include an architecture diagram and setup instructions in your repository README.',
-          ],
-        };
-        githubAnalysisError = null;
-      }
+    // Run independent pillar fallbacks (GitHub, LinkedIn, LeetCode) in parallel.
+    const [githubFallback, linkedinFallback, codingPractice] = await Promise.all([
+      resolveGithubFallback(),
+      resolveLinkedinFallback(),
+      computeCodingPracticeScore(
+        effectiveLeetcodeUrl,
+        currentScores.coding_practice > 0 ? currentScores.coding_practice : currentScores.leetcode,
+        upstreamLeetcodeError ? null : safeReview.leetcode_review,
+        completedSessions,
+      ),
+    ]);
+
+    const resumeError =
+      resumeAnalysisError ??
+      (!resumeReview && effectiveResumePath ? 'Resume analysis is unavailable.' : null);
+    githubReview = githubFallback.review;
+    githubAnalysisError =
+      githubFallback.error ??
+      readReviewError(githubReview) ??
+      (!githubReview && effectiveGithubUsername ? 'GitHub profile analysis is unavailable.' : null);
+    linkedinReview = linkedinFallback.review;
+    linkedinAnalysisError =
+      linkedinFallback.error ??
+      readReviewError(linkedinReview) ??
+      (!linkedinReview && effectiveLinkedinPath
+        ? 'LinkedIn PDF analysis is unavailable.'
+        : !linkedinReview && (profile.linkedinUrl || profile.linkedinText)
+          ? 'LinkedIn URL or pasted text cannot be automatically verified; upload a LinkedIn PDF for review.'
+          : null);
+    const leetcodeError = codingPractice.review
+      ? null
+      : upstreamLeetcodeError ?? codingPractice.error ?? (effectiveLeetcodeUrl ? 'LeetCode profile analysis is unavailable.' : null);
+
+    const newResumeScore = resumeReview && !resumeError ? readNumber(resumeReview.score) : null;
+    const newGithubScore = githubReview && !githubAnalysisError ? readNumber(githubReview.score) : null;
+    const newLinkedinScore = linkedinReview && !linkedinAnalysisError ? readNumber(linkedinReview.score) : null;
+    const hasVerifiedResumeProjects = Boolean(
+      resumeReview &&
+      !resumeError &&
+      readNumber(resumeReview.score) > 0 &&
+      resumeReview.has_project_stack_and_impact === true
+    );
+
+    const mockInterviewScore = currentScores.mock_interview;
+    const completedAt = new Date().toISOString();
+    const nextTimestamps: PillarTimestamps = { ...priorTimestamps };
+    const preservedPillars: PreservedPillarsMap = {};
+
+    const preserveResume = typeof newResumeScore !== 'number' && Boolean(effectiveResumePath) && currentScores.resume > 0;
+    const preserveGithub =
+      (typeof newGithubScore !== 'number' || newGithubScore <= 0) &&
+      Boolean(effectiveGithubUsername) &&
+      currentScores.github > 0;
+    const preserveLinkedin = typeof newLinkedinScore !== 'number' && Boolean(effectiveLinkedinPath) && currentScores.linkedin > 0;
+
+    if (typeof newResumeScore === 'number') {
+      nextTimestamps.resume = completedAt;
+    } else if (preserveResume) {
+      preservedPillars.resume = true;
+    }
+    if (typeof newGithubScore === 'number' && newGithubScore > 0) {
+      nextTimestamps.github = completedAt;
+    } else if (preserveGithub) {
+      preservedPillars.github = true;
+    }
+    if (typeof newLinkedinScore === 'number') {
+      nextTimestamps.linkedin = completedAt;
+    } else if (preserveLinkedin) {
+      preservedPillars.linkedin = true;
     }
 
-    if (linkedinDownloadData && !linkedinReview) {
-      try {
-        const linkedinForm = new FormData();
-        linkedinForm.append('file', linkedinDownloadData, 'linkedin.pdf');
-        const response = await serviceRequest(`${getProfileReviewBaseUrl()}/review/linkedin`, {
-          method: 'POST',
-          body: linkedinForm,
-          timeoutMs: 30_000,
-        });
-        linkedinReview = isRecord(response) ? response : null;
-      } catch (error) {
-        linkedinAnalysisError = error instanceof Error ? error.message : 'LinkedIn PDF verification failed.';
-      }
-    }
-
-    // Baseline LinkedIn score if URL or text exists but no PDF review
-    if (!linkedinReview && (profile.linkedinUrl || profile.linkedinText) && currentScores.linkedin === 0) {
-      linkedinReview = {
-        score: 70,
-        headline_aligned: true,
-        has_quantified_experience: Boolean(profile.linkedinText),
-        social_proof_detected: true,
-        specific_fixes: ['Attach an exported LinkedIn PDF for in-depth network and headline analysis.'],
-      };
-      linkedinAnalysisError = null;
-    }
-
-    const newResumeScore = resumeReview ? readNumber(resumeReview.score) : null;
-    const newGithubScore = githubReview ? readNumber(githubReview.score) : null;
-    const newLinkedinScore = linkedinReview ? readNumber(linkedinReview.score) : null;
-
-    // Check for latest completed mock interview score if not in currentScores
-    let mockInterviewScore = currentScores.mock_interview;
-    if (!mockInterviewScore) {
-      try {
-        let interviewQuery = admin
-          .from('interview_sessions')
-          .select('score, result');
-
-        if (typeof (interviewQuery as unknown as { or?: unknown }).or === 'function') {
-          interviewQuery = (interviewQuery as unknown as { or: (arg: string) => typeof interviewQuery }).or(`student_id.eq.${studentId},user_id.eq.${studentId}`);
-        } else if (typeof interviewQuery.eq === 'function') {
-          interviewQuery = interviewQuery.eq('student_id', studentId);
-        }
-
-        if (typeof interviewQuery.eq === 'function') {
-          const { data: latestInterview } = await interviewQuery
-            .eq('status', 'completed')
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (latestInterview) {
-            if (typeof latestInterview.score === 'number' && latestInterview.score > 0) {
-              mockInterviewScore = Math.round(latestInterview.score);
-            } else if (isRecord(latestInterview.result) && typeof latestInterview.result.interview_score === 'number') {
-              mockInterviewScore = Math.round(latestInterview.result.interview_score);
-            }
-          }
-        }
-      } catch {
-        // Optional fallback when interview_sessions query is not mocked or unavailable
-      }
-    }
-
-    // Merge State: preserve untouched categories like GitHub and Mock Interview.
+    // Merge State: preserve untouched or failing verified categories and timestamps.
     // Zero fake passes: only real parsed/calculated scores or preserved verified scores.
     const updatedScores: ProfileScores = {
       resume: (typeof newResumeScore === 'number')
         ? newResumeScore
-        : (effectiveResumePath && resumeBlob ? currentScores.resume : 0),
+        : (preserveResume ? currentScores.resume : 0),
 
       projects: currentScores.projects > 0 ? currentScores.projects : 0,
 
@@ -1972,11 +2342,11 @@ export async function POST(request?: Request): Promise<NextResponse> {
 
       github: (typeof newGithubScore === 'number' && newGithubScore > 0)
         ? newGithubScore
-        : (effectiveGithubUsername ? (currentScores.github > 0 ? currentScores.github : 70) : 0),
+        : (preserveGithub ? currentScores.github : 0),
 
       linkedin: (typeof newLinkedinScore === 'number')
         ? newLinkedinScore
-        : (effectiveLinkedinPath ? currentScores.linkedin : 0),
+        : (preserveLinkedin ? currentScores.linkedin : 0),
 
       leetcode: currentScores.leetcode > 0 ? currentScores.leetcode : (currentScores.coding_practice > 0 ? currentScores.coding_practice : 0),
 
@@ -1987,7 +2357,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
 
     // ──────────────────────────────────────────────────────────────────────────
     // PHASE 2: DERIVED "PROJECTS" RECALCULATION
-    // Factor in actual parsed project data and live-link check results
+    // Factor in actual parsed project data and prefetched live-link check results
     // ──────────────────────────────────────────────────────────────────────────
     let candidateProjects = Array.isArray(profile.projects) && profile.projects.length > 0
       ? profile.projects
@@ -1999,6 +2369,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
       ? ((safeReview as Record<string, unknown>).extracted_projects as Array<Record<string, unknown>>)
       : null;
 
+    let extractedProjectsToSave: typeof profile.projects | null = null;
     if (!candidateProjects && extractedFromResume) {
       candidateProjects = extractedFromResume.map((p, idx) => ({
         id: String(p.id || `proj-resume-${idx + 1}`),
@@ -2009,219 +2380,141 @@ export async function POST(request?: Request): Promise<NextResponse> {
         repoUrl: p.repoUrl ? String(p.repoUrl) : (p.repositoryUrl ? String(p.repositoryUrl) : undefined),
         liveUrl: p.liveUrl ? String(p.liveUrl) : undefined,
       }));
-
-      // Persist extracted resume projects to profiles table
-      try {
-        await admin
-          .from('profiles')
-          .update({ projects: candidateProjects, updated_at: new Date().toISOString() })
-          .eq('id', studentId);
-      } catch (saveProjErr) {
-        console.warn('Could not persist extracted resume projects:', saveProjErr);
-      }
+      extractedProjectsToSave = candidateProjects;
     }
 
-    const projectsScore = await computeProjectsScore(
+    const hasProjects = Array.isArray(candidateProjects || profile.projects) &&
+      (candidateProjects || profile.projects).length > 0;
+    let projectsScore = await computeProjectsScore(
       candidateProjects || profile.projects,
       studentId,
       admin,
       resumeReview,
+      prefetchedLinkChecks,
+      resumeError,
     );
+    let projectsError: string | null = null;
+    if (!hasProjects && resumeError && currentScores.projects > 0) {
+      projectsScore = currentScores.projects;
+      preservedPillars.projects = true;
+      projectsError = 'Projects score preserved because resume analysis failed.';
+    } else if (projectsScore > 0 || hasProjects || hasVerifiedResumeProjects) {
+      nextTimestamps.projects = completedAt;
+    }
     updatedScores.projects = projectsScore;
 
-    // Derived "Coding Practice" (LeetCode & problem solving) recalculation
-    const codingPractice = await computeCodingPracticeScore(
-      effectiveLeetcodeUrl,
-      studentId,
-      admin,
-      currentScores.coding_practice > 0 ? currentScores.coding_practice : currentScores.leetcode,
-      safeReview.leetcode_review,
-    );
     updatedScores.coding_practice = codingPractice.score;
     updatedScores.leetcode = codingPractice.score;
+    if (codingPractice.review) {
+      nextTimestamps.leetcode = completedAt;
+      nextTimestamps.coding_practice = completedAt;
+    } else if (codingPractice.preserved) {
+      preservedPillars.leetcode = true;
+      preservedPillars.coding_practice = true;
+    }
 
     // ──────────────────────────────────────────────────────────────────────────
     // PHASE 3: MASTER READINESS CALCULATION (CANONICAL 7-CATEGORY 100-POINT MATRIX)
     // Formula: (resume * 0.25) + (projects * 0.25) + (mock * 0.20) + (github * 0.10) + (coding_practice * 0.10) + (linkedin * 0.05) + (co_curricular * 0.05)
     // Math explicitly caps LeetCode's contribution at 10 points.
     // ──────────────────────────────────────────────────────────────────────────
-    const leetcodeContribution = Math.min(10, Math.max(0, updatedScores.leetcode * 0.10));
-    const coCurricularScore = updatedScores.co_curricular ?? 0;
+    const matrix = buildReadinessMatrix(updatedScores, projectsScore, {
+      hasProjects,
+      hasVerifiedResumeProjects,
+      resumeError,
+      projectsError,
+      githubError: githubAnalysisError,
+      githubInspectionStatus: githubReview?.inspection_status,
+      linkedinError: linkedinAnalysisError,
+      leetcodeError,
+      lastSucceededAt: nextTimestamps,
+      preservedPillars,
+    });
 
-    const totalReadiness = Math.min(
-      100,
-      Math.max(
-        0,
-        Math.round(
-          (updatedScores.resume * 0.25) +
-          (projectsScore * 0.25) +
-          (updatedScores.mock_interview * 0.20) +
-          (updatedScores.github * 0.10) +
-          (updatedScores.linkedin * 0.05) +
-          leetcodeContribution +
-          (coCurricularScore * 0.05)
-        )
-      )
-    );
-
-    const breakdown: Record<string, { raw_score: number; weight: number; weighted_points: number; max_points: number; present: boolean }> = {
-      resume: {
-        raw_score: updatedScores.resume,
-        weight: 0.25,
-        weighted_points: Math.round(updatedScores.resume * 0.25 * 10) / 10,
-        max_points: 25,
-        present: Boolean(effectiveResumePath) || updatedScores.resume > 0,
-      },
-      projects: {
-        raw_score: projectsScore,
-        weight: 0.25,
-        weighted_points: Math.round(projectsScore * 0.25 * 10) / 10,
-        max_points: 25,
-        present: (Array.isArray(candidateProjects || profile.projects) && (candidateProjects || profile.projects).length > 0) || Boolean(resumeReview) || projectsScore > 0,
-      },
-      mock_interview: {
-        raw_score: updatedScores.mock_interview,
-        weight: 0.20,
-        weighted_points: Math.round(updatedScores.mock_interview * 0.20 * 10) / 10,
-        max_points: 20,
-        present: updatedScores.mock_interview > 0,
-      },
-      github: {
-        raw_score: updatedScores.github,
-        weight: 0.10,
-        weighted_points: Math.round(updatedScores.github * 0.10 * 10) / 10,
-        max_points: 10,
-        present: Boolean(effectiveGithubUsername) || updatedScores.github > 0,
-      },
-      linkedin: {
-        raw_score: updatedScores.linkedin,
-        weight: 0.05,
-        weighted_points: Math.round(updatedScores.linkedin * 0.05 * 10) / 10,
-        max_points: 5,
-        present: Boolean(effectiveLinkedinPath || profile.linkedinUrl || profile.linkedinText) || updatedScores.linkedin > 0,
-      },
-      leetcode: {
-        raw_score: updatedScores.leetcode,
-        weight: 0.10,
-        weighted_points: Math.round(leetcodeContribution * 10) / 10,
-        max_points: 10,
-        present: Boolean(effectiveLeetcodeUrl) || updatedScores.leetcode > 0,
-      },
-      coding_practice: {
-        raw_score: updatedScores.leetcode,
-        weight: 0.10,
-        weighted_points: Math.round(leetcodeContribution * 10) / 10,
-        max_points: 10,
-        present: Boolean(effectiveLeetcodeUrl) || updatedScores.leetcode > 0,
-      },
-      co_curricular: {
-        raw_score: coCurricularScore,
-        weight: 0.05,
-        weighted_points: Math.round(coCurricularScore * 0.05 * 10) / 10,
-        max_points: 5,
-        present: coCurricularScore > 0,
-      },
+    // Persist readiness_scores and candidate_profile_reviews in parallel.
+    const finalReviewPayload: Record<string, unknown> = {
+      ...(isRecord(review) ? review : {}),
+      ...(resumeError
+        ? { resume_review: null, resume_error: resumeError }
+        : resumeReview
+          ? { resume_review: resumeReview, resume_error: null }
+          : {}),
+      ...(githubAnalysisError
+        ? { github_review: null, github_error: githubAnalysisError }
+        : githubReview
+          ? { github_review: githubReview, github_error: null }
+          : {}),
+      ...(linkedinAnalysisError
+        ? { linkedin_review: null, linkedin_error: linkedinAnalysisError }
+        : linkedinReview
+          ? { linkedin_review: linkedinReview, linkedin_error: null }
+          : {}),
+      ...(codingPractice.review
+        ? { leetcode_review: codingPractice.review, leetcode_error: null }
+        : leetcodeError
+          ? { leetcode_review: null, leetcode_error: leetcodeError }
+          : {}),
+      scores: updatedScores,
+      last_succeeded_at: matrix.lastSucceededAt,
+      preserved_pillars: matrix.preservedPillars,
+      readiness_score: matrix.totalReadiness,
+      total_readiness_score: matrix.totalReadiness,
     };
 
-    const readinessLevel = totalReadiness >= 75
-      ? 'Placement ready'
-      : totalReadiness >= 50
-        ? 'Almost ready'
-        : 'Not ready';
-
-    const categories: (keyof ProfileScores)[] = [
-      'resume',
-      'projects',
-      'mock_interview',
-      'github',
-      'coding_practice',
-      'linkedin',
-      'co_curricular',
-    ];
-
-    const missingComponents = categories.filter((cat) => (updatedScores[cat] ?? 0) <= 0);
-
-    const topActions = categories
-      .map((cat) => {
-        const weight = CATEGORY_WEIGHTS[cat];
-        const raw = updatedScores[cat] ?? 0;
-        const potentialPointGain = Math.round((100 - raw) * weight);
-        return {
-          category: cat,
-          potentialPointGain,
-        };
-      })
-      .filter(({ potentialPointGain }) => potentialPointGain > 0)
-      .sort((a, b) => b.potentialPointGain - a.potentialPointGain)
-      .slice(0, 5)
-      .map(({ category, potentialPointGain }, index) => ({
-        rank: index + 1,
-        category: CATEGORY_NAMES[category],
-        action: CATEGORY_RECOMMENDATIONS[category],
-        potential_point_gain: potentialPointGain,
-        description: `${CATEGORY_NAMES[category]} currently contributes ${breakdown[category]?.weighted_points ?? 0} of ${breakdown[category]?.max_points ?? 0} points.`,
-      }));
-
-    const completedAt = new Date().toISOString();
-
-    // Database Commit 1: readiness_scores table
-    const { error: readinessSaveError } = await admin.from('readiness_scores').upsert({
-      student_id: studentId,
-      total_score: totalReadiness,
-      readiness_level: readinessLevel,
-      breakdown,
-      top_actions: topActions,
-      raw_inputs: {
-        scores: updatedScores,
-        is_provisional: missingComponents.length > 0,
-        missing_components: missingComponents,
-        calculation_source: 'deep_merge_v2',
-      },
-      algorithm_version: 'v2.1.0',
-      updated_at: completedAt,
-    }, { onConflict: 'student_id' });
+    const [{ error: readinessSaveError }, { error: saveError }] = await Promise.all([
+      admin.from('readiness_scores').upsert({
+        student_id: studentId,
+        total_score: matrix.totalReadiness,
+        readiness_level: matrix.readinessLevel,
+        breakdown: matrix.breakdown,
+        top_actions: matrix.topActions,
+        raw_inputs: {
+          scores: updatedScores,
+          is_provisional: matrix.missingComponents.length > 0,
+          missing_components: matrix.missingComponents,
+          preserved_pillars: matrix.preservedPillars,
+          last_succeeded_at: matrix.lastSucceededAt,
+          calculation_source: 'deep_merge_v2',
+        },
+        algorithm_version: READINESS_ALGORITHM_VERSION,
+        updated_at: completedAt,
+      }, { onConflict: 'student_id' }),
+      admin.from('candidate_profile_reviews').upsert({
+        student_id: studentId,
+        status: 'completed',
+        result: finalReviewPayload,
+        error_message: null,
+        completed_at: completedAt,
+        updated_at: completedAt,
+      }, { onConflict: 'student_id' }),
+    ]);
 
     if (readinessSaveError) {
       throw new AnalysisError('Failed to persist readiness score.', 500, 'DATABASE_ERROR');
     }
 
-    // Database Commit 2: candidate_profile_reviews table
-    const finalReviewPayload = {
-      ...(isRecord(review) ? review : {}),
-      ...(githubReview ? { github_review: githubReview, github_error: null } : {}),
-      ...(linkedinReview ? { linkedin_review: linkedinReview, linkedin_error: null } : {}),
-      ...(codingPractice.review ? { leetcode_review: codingPractice.review, leetcode_error: null } : {}),
-      ...(resumeAnalysisError && !resumeReview ? { resume_error: resumeAnalysisError } : {}),
-      ...(githubAnalysisError && !githubReview ? { github_error: githubAnalysisError } : {}),
-      ...(linkedinAnalysisError && !linkedinReview ? { linkedin_error: linkedinAnalysisError } : {}),
-      scores: updatedScores,
-      readiness_score: totalReadiness,
-      total_readiness_score: totalReadiness,
-    };
-
-    const { error: saveError } = await admin.from('candidate_profile_reviews').upsert({
-      student_id: studentId,
-      status: 'completed',
-      result: finalReviewPayload,
-      error_message: null,
-      completed_at: completedAt,
-      updated_at: completedAt,
-    }, { onConflict: 'student_id' });
-
     if (saveError) {
       throw new AnalysisError('Failed to persist completed profile review.', 500, 'DATABASE_ERROR');
     }
 
-    // Database Commit 3: keep the canonical profile score snapshot in sync (non-fatal)
+    // Database Commit 3: keep profile snapshot (scores + newly extracted projects) in sync once (non-fatal)
     try {
-      const { error: profileScoreSaveError } = await admin.from('profiles').update({
+      const profileSnapshot: Record<string, unknown> = {
         scores: updatedScores,
         updated_at: completedAt,
-      }).eq('id', studentId);
+      };
+      if (extractedProjectsToSave) {
+        profileSnapshot.projects = extractedProjectsToSave;
+      }
+      const { error: profileScoreSaveError } = await admin
+        .from('profiles')
+        .update(profileSnapshot)
+        .eq('id', studentId);
 
       if (profileScoreSaveError) {
         console.warn('Failed to sync scores column to profiles table, retrying with updated_at only:', profileScoreSaveError.message);
         await admin.from('profiles').update({
+          ...(extractedProjectsToSave ? { projects: extractedProjectsToSave } : {}),
           updated_at: completedAt,
         }).eq('id', studentId);
       }
@@ -2230,29 +2523,17 @@ export async function POST(request?: Request): Promise<NextResponse> {
     }
 
     // Frontend Sync: Return complete, recalculated object
-    return NextResponse.json({
-      success: true,
-      message: 'Profile updated and scores recalculated successfully.',
-      scores: updatedScores,
-      projectsScore,
-      totalReadiness,
-      readiness_score: totalReadiness,
-      readiness: {
-        student_id: studentId,
-        total_score: totalReadiness,
-        readiness_level: readinessLevel,
-        breakdown,
-        top_actions: topActions,
-        category_scores: breakdown,
-        is_provisional: missingComponents.length > 0,
-        missing_components: missingComponents,
-        algorithm_version: 'v2.1.0',
-        updated_at: completedAt,
-      },
-      review: finalReviewPayload,
-      force_refresh: forceRefresh,
-      calculationSource: 'deep_merge_v2',
-    });
+    return NextResponse.json(
+      buildFinalResponsePayload(
+        studentId,
+        updatedScores,
+        projectsScore,
+        matrix,
+        finalReviewPayload,
+        completedAt,
+        forceRefresh,
+      ),
+    );
   } catch (error) {
     const errorId = crypto.randomUUID();
     console.warn(`[ProfileAnalysisFailed:${errorId}]`, error);

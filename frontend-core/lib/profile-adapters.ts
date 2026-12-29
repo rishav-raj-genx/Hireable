@@ -6,6 +6,7 @@ import type {
   UserProfile,
   UserRole,
 } from '@/types';
+import { normalizeGitHubMetadata, normalizeUserEditedFields } from '@/lib/github-repo';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -49,7 +50,7 @@ function normalizeProject(value: unknown): CandidateProject | null {
   // Require either a name/title or a description to be present
   if (!name && !description) return null;
 
-  return {
+  const project: CandidateProject = {
     id,
     name: name || 'Project',
     title: title || name || 'Project',
@@ -59,6 +60,20 @@ function normalizeProject(value: unknown): CandidateProject | null {
     liveUrl,
     description: description || 'Portfolio project',
   };
+
+  if (value.source === 'manual' || value.source === 'github') {
+    project.source = value.source;
+  }
+  const githubMetadata = normalizeGitHubMetadata(value.githubMetadata);
+  if (githubMetadata) {
+    project.githubMetadata = githubMetadata;
+  }
+  const userEditedFields = normalizeUserEditedFields(value.userEditedFields);
+  if (userEditedFields) {
+    project.userEditedFields = userEditedFields;
+  }
+
+  return project;
 }
 
 function isRole(value: unknown): value is UserRole {

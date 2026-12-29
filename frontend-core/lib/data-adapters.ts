@@ -1,3 +1,4 @@
+import { normalizeCompensationType, normalizeWorkMode } from '@/lib/discovered-jobs';
 import type {
   ApplicationStatus,
   JobApplication,
@@ -104,16 +105,17 @@ export function normalizeReadinessScore(value: unknown): ReadinessScore | null {
 function normalizeEmploymentType(value: unknown): JobPosting['employmentType'] {
   const normalized = readString(value).toLowerCase().replace(/[\s-]+/g, '_');
   if (normalized.includes('intern')) return 'internship';
-  if (normalized === 'part_time') return 'part_time';
-  if (normalized === 'contract') return 'contract';
+  if (normalized === 'part_time' || normalized === 'parttime') return 'part_time';
+  if (normalized === 'contract' || normalized === 'contractor') return 'contract';
   return 'full_time';
 }
 
 function normalizeJobStatus(value: unknown): JobStatus {
   const status = readString(value).toLowerCase();
-  if (status === 'unpublished') return 'unpublished';
+  if (status === 'published') return 'published';
+  if (status === 'closed') return 'closed';
   if (status === 'retired') return 'retired';
-  return 'published';
+  return 'unpublished';
 }
 
 export function normalizeDiscoveredJobs(value: unknown): JobPosting[] {
@@ -128,6 +130,16 @@ export function normalizeDiscoveredJobs(value: unknown): JobPosting[] {
 
     const matchReason = readString(item.match_reason);
     const createdAt = readString(item.created_at, new Date().toISOString());
+    const minAmount = typeof item.compensation_min === 'number' && Number.isFinite(item.compensation_min)
+      ? item.compensation_min
+      : typeof item.compensation_min === 'string' && item.compensation_min.trim() && Number.isFinite(Number(item.compensation_min))
+        ? Number(item.compensation_min)
+        : null;
+    const maxAmount = typeof item.compensation_max === 'number' && Number.isFinite(item.compensation_max)
+      ? item.compensation_max
+      : typeof item.compensation_max === 'string' && item.compensation_max.trim() && Number.isFinite(Number(item.compensation_max))
+        ? Number(item.compensation_max)
+        : null;
     return [{
       id,
       title,
@@ -142,13 +154,28 @@ export function normalizeDiscoveredJobs(value: unknown): JobPosting[] {
       updatedAt: readString(item.updated_at, createdAt),
       source: readString(item.source) || undefined,
       matchedSkills: readStringArray(item.matched_skills),
-      matchScore: item.relevance_score === null || item.relevance_score === undefined
+      matchScore: item.relevance_score === null || item.relevance_score === undefined || item.relevance_score === ''
         ? undefined
         : clampScore(item.relevance_score),
       matchReason: matchReason || undefined,
       isRemote: typeof item.is_remote === 'boolean' ? item.is_remote : undefined,
       isMsotPost: item.is_msot_post === true,
       postedAt: readString(item.posted_at) || undefined,
+      lastCheckedAt: readString(item.last_checked_at) || undefined,
+      isSample: item.is_sample === true,
+      closedAt: readString(item.closed_at) || undefined,
+      expiresAt: readString(item.expires_at) || undefined,
+      compensationType: 'compensation_type' in item ? normalizeCompensationType(item.compensation_type) : undefined,
+      compensationCurrency: 'compensation_currency' in item ? (readString(item.compensation_currency).trim() || null) : undefined,
+      compensationMin: 'compensation_min' in item ? minAmount : undefined,
+      compensationMax: 'compensation_max' in item ? maxAmount : undefined,
+      applicationDeadline: 'application_deadline' in item ? (readString(item.application_deadline).trim() || null) : undefined,
+      experienceLevel: 'experience_level' in item ? (readString(item.experience_level).trim() || null) : undefined,
+      field: 'field' in item ? (readString(item.field).trim() || null) : undefined,
+      workMode: 'work_mode' in item ? normalizeWorkMode(item.work_mode, item.is_remote === true) : undefined,
+      remoteEligibility: 'remote_eligibility' in item ? (readString(item.remote_eligibility).trim() || null) : undefined,
+      sourcePublisher: 'source_publisher' in item ? (readString(item.source_publisher).trim() || null) : undefined,
+      sourceAttributionUrl: 'source_attribution_url' in item ? (readString(item.source_attribution_url).trim() || null) : undefined,
     }];
   });
 }

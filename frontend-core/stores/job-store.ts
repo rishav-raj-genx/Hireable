@@ -20,6 +20,7 @@ interface JobState {
   deleteJob: (id: string) => Promise<void>;
   togglePublish: (id: string) => Promise<void>;
   getPublishedJobs: () => JobPosting[];
+  reset: () => void;
 }
 
 function toDatabasePayload(job: NewJobPosting | JobPosting | Partial<JobPosting>): Record<string, unknown> {
@@ -68,7 +69,7 @@ export const useJobStore = create<JobState>((set, get) => ({
       if (profile) {
         query = query.eq('publication_status', 'published');
         if (profile.id) {
-          query = query.or(`student_id.eq.${profile.id},is_msot_post.eq.true`);
+          query = query.or(`student_id.eq.${profile.id},student_id.is.null,is_msot_post.eq.true`);
         }
       }
       const { data, error } = await query
@@ -92,7 +93,7 @@ export const useJobStore = create<JobState>((set, get) => ({
             .select('*')
             .eq('publication_status', 'published');
           if (profile.id) {
-            matchQuery = matchQuery.or(`student_id.eq.${profile.id},is_msot_post.eq.true`);
+            matchQuery = matchQuery.or(`student_id.eq.${profile.id},student_id.is.null,is_msot_post.eq.true`);
           }
           if (skill) matchQuery = matchQuery.contains('required_skills', [skill]);
           if (employmentType) matchQuery = matchQuery.eq('employment_type', employmentType);
@@ -196,4 +197,8 @@ export const useJobStore = create<JobState>((set, get) => ({
   },
 
   getPublishedJobs: () => get().jobs.filter((job) => job.status === 'published'),
+
+  reset: () => {
+    set({ jobs: [], matchedJobs: [], isHydrated: false, error: null });
+  },
 }));

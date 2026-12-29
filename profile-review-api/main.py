@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated
 
 import pymupdf
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field
 from ai_reviewer import (
     GithubReview,
     LinkedInReviewResult,
+    ReviewFinding,
     ReviewResult,
     evaluate_github,
     evaluate_linkedin_text,
@@ -30,7 +32,12 @@ from ai_reviewer import (
     extract_projects_from_resume_text,
     get_backend_status,
 )
-from github_service import extract_github_username, fetch_github_data
+from github_service import (
+    GithubRepoFetchError,
+    extract_github_username,
+    fetch_github_data,
+    fetch_github_repo,
+)
 from leetcode_service import extract_leetcode_username, fetch_leetcode_stats
 
 logger = logging.getLogger("profile_review_api")
@@ -375,14 +382,31 @@ async def extract_pdf(
     return await extract_pdf_text(file)
 
 
+def _uninspected_finding(reason: str, target_role: str | None, retest: str) -> ReviewFinding:
+    role_label = target_role.strip() if isinstance(target_role, str) and target_role.strip() else "target role"
+    return ReviewFinding(
+        path="uninspected",
+        evidence=reason,
+        why_it_matters=f"Because inspection did not complete, this pillar cannot be verified for {role_label} screening.",
+        fix=f"Resolve the inspection issue ({reason}) and retry.",
+        retest=retest,
+    )
+
+
 @app.post("/review-resume", response_model=ReviewResult, include_in_schema=False)
 @app.post("/review/resume", response_model=ReviewResult)
 async def review_resume(
     file: Annotated[UploadFile, File()],
+    target_role: Annotated[str | None, Form()] = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> ReviewResult:
     extracted = await extract_pdf_text(file)
-    review = evaluate_text(extracted.text, extracted.page_count, layout_geometry=extracted.layout_geometry)
+    review = evaluate_text(
+        extracted.text,
+        extracted.page_count,
+        layout_geometry=extracted.layout_geometry,
+        target_role=target_role,
+    )
     review.fetched_at = extracted.fetched_at
     review.cache_hit = extracted.cache_hit
     return review
@@ -391,19 +415,73 @@ async def review_resume(
 @app.post("/review/linkedin", response_model=LinkedInReviewResult)
 async def review_linkedin(
     file: Annotated[UploadFile, File()],
+    target_role: Annotated[str | None, Form()] = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> LinkedInReviewResult:
     extracted = await extract_pdf_text(file)
-    review = evaluate_linkedin_text(extracted.text)
+    review = evaluate_linkedin_text(extracted.text, target_role=target_role)
     review.fetched_at = extracted.fetched_at
     review.cache_hit = extracted.cache_hit
     return review
+
+
+class GithubRepoImportRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=500)
+    force_refresh: bool = False
+
+
+class GithubRepoMetadata(BaseModel):
+    owner: str
+    name: str
+    full_name: str
+    html_url: str
+    description: str | None = None
+    default_branch: str | None = None
+    language: str | None = None
+    languages: list[str] = Field(default_factory=list)
+    language_bytes: dict[str, int] = Field(default_factory=dict)
+    topics: list[str] = Field(default_factory=list)
+    stars: int = Field(default=0, ge=0)
+    forks: int = Field(default=0, ge=0)
+    is_fork: bool = False
+    homepage: str | None = None
+    pushed_at: str | None = None
+    days_since_push: int | None = None
+    has_recent_activity: bool = False
+    has_readme: bool = False
+    readme_preview: str | None = None
+    readme_length: int = Field(default=0, ge=0)
+    fetched_at: str
+    source: str = "github_api"
+    cache_hit: bool = False
+    unavailable_checks: list[str] = Field(default_factory=list)
+
+
+@app.post("/github/repo", response_model=GithubRepoMetadata)
+def import_github_repo(
+    payload: GithubRepoImportRequest,
+    _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
+) -> GithubRepoMetadata:
+    try:
+        data = fetch_github_repo(payload.url, force_refresh=payload.force_refresh)
+        return GithubRepoMetadata.model_validate(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except GithubRepoFetchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        logger.error("Unexpected GitHub repo import error for %s: %s", payload.url, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to fetch GitHub repository metadata.",
+        ) from exc
 
 
 @app.post("/review/github", response_model=GithubReview)
 @app.get("/review/github/{username}", response_model=GithubReview)
 def review_github(
     username: str,
+    target_role: str | None = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> GithubReview:
     try:
@@ -421,10 +499,17 @@ def review_github(
                 has_architecture_diagrams=False,
                 code_quality_score=0,
                 specific_fixes=[reason_str],
+                findings=[
+                    _uninspected_finding(
+                        reason_str,
+                        target_role,
+                        f"Fix the GitHub handle or connectivity issue and re-run GET /review/github/{username}.",
+                    )
+                ],
                 fetched_at=raw_fetched_at if isinstance(raw_fetched_at, str) and raw_fetched_at else None,
                 cache_hit=bool(data.get("cache_hit", False)),
             )
-        return evaluate_github(data)
+        return evaluate_github(data, target_role=target_role)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except GithubException as exc:
@@ -550,6 +635,7 @@ async def _evaluate_resume_pillar(
 async def _evaluate_github_pillar(
     github_username: str,
     force_refresh: bool,
+    target_role: str | None = None,
 ) -> tuple[GithubReview | None, str | None]:
     """Evaluates GitHub pillar concurrently with graceful degradation."""
     clean_username = extract_github_username(github_username)
@@ -572,15 +658,23 @@ async def _evaluate_github_pillar(
                     has_architecture_diagrams=False,
                     code_quality_score=0,
                     specific_fixes=[reason_msg],
+                    findings=[
+                        _uninspected_finding(
+                            reason_msg,
+                            target_role,
+                            f"Verify github.com/{clean_username} and re-run profile analysis.",
+                        )
+                    ],
                     fetched_at=raw_fetched_at if isinstance(raw_fetched_at, str) and raw_fetched_at else None,
                     cache_hit=bool(github_data.get("cache_hit", False)),
                 ),
                 reason_msg,
             )
-        review = await asyncio.to_thread(evaluate_github, github_data)
+        review = await asyncio.to_thread(evaluate_github, github_data, target_role=target_role)
         return review, None
     except Exception as exc:
         logger.warning("GitHub evaluation error for user %s: %s", clean_username, exc)
+        err_msg = "Link invalid or service unreachable: GitHub profile not found or could not be verified."
         return (
             GithubReview(
                 score=0,
@@ -591,7 +685,14 @@ async def _evaluate_github_pillar(
                 has_ci_cd=False,
                 has_architecture_diagrams=False,
                 code_quality_score=0,
-                specific_fixes=["Link invalid or service unreachable: GitHub profile not found or could not be verified."],
+                specific_fixes=[err_msg],
+                findings=[
+                    _uninspected_finding(
+                        err_msg,
+                        target_role,
+                        f"Verify github.com/{clean_username} and re-run profile analysis.",
+                    )
+                ],
             ),
             "Link invalid or service unreachable",
         )
@@ -699,7 +800,7 @@ async def _evaluate_linkedin_bytes_pillar(
         return None, "Link invalid or service unreachable"
 
 
-def _failed_resume_review(message: str) -> ReviewResult:
+def _failed_resume_review(message: str, target_role: str | None = None) -> ReviewResult:
     return ReviewResult(
         score=0,
         page_count=1,
@@ -709,10 +810,17 @@ def _failed_resume_review(message: str) -> ReviewResult:
         has_spelling_or_grammar_issues=False,
         has_clean_visual_layout=False,
         specific_fixes=[message],
+        findings=[
+            _uninspected_finding(
+                message,
+                target_role,
+                "Upload a valid PDF or DOCX resume and re-run profile analysis.",
+            )
+        ],
     )
 
 
-def _failed_github_review(message: str) -> GithubReview:
+def _failed_github_review(message: str, target_role: str | None = None) -> GithubReview:
     return GithubReview(
         score=0,
         has_pinned_repos=False,
@@ -723,6 +831,13 @@ def _failed_github_review(message: str) -> GithubReview:
         has_architecture_diagrams=False,
         code_quality_score=0,
         specific_fixes=[message],
+        findings=[
+            _uninspected_finding(
+                message,
+                target_role,
+                "Verify the GitHub profile handle and re-run profile analysis.",
+            )
+        ],
     )
 
 
@@ -845,6 +960,49 @@ def _unpack_linkedin_result(raw: object) -> tuple[LinkedInReviewResult | None, s
     return raw  # type: ignore[return-value]
 
 
+_CANONICAL_READINESS_WEIGHTS: dict[str, Decimal] = {
+    "resume": Decimal("0.25"),
+    "projects": Decimal("0.25"),
+    "mock_interview": Decimal("0.20"),
+    "github": Decimal("0.10"),
+    "coding_practice": Decimal("0.10"),
+    "linkedin": Decimal("0.05"),
+    "co_curricular": Decimal("0.05"),
+}
+
+
+def _compute_canonical_readiness_score(
+    *,
+    resume: float = 0.0,
+    projects: float = 0.0,
+    mock_interview: float = 0.0,
+    github: float = 0.0,
+    coding_practice: float = 0.0,
+    linkedin: float = 0.0,
+    co_curricular: float = 0.0,
+) -> float:
+    """Compute canonical v2.1.0 7-pillar readiness score with exact Decimal ROUND_HALF_UP."""
+    def _clamp(value: float) -> Decimal:
+        try:
+            d = Decimal(str(value))
+        except Exception:
+            return Decimal("0")
+        if not d.is_finite():
+            return Decimal("0")
+        return max(Decimal("0"), min(Decimal("100"), d))
+
+    total = (
+        _clamp(resume) * _CANONICAL_READINESS_WEIGHTS["resume"]
+        + _clamp(projects) * _CANONICAL_READINESS_WEIGHTS["projects"]
+        + _clamp(mock_interview) * _CANONICAL_READINESS_WEIGHTS["mock_interview"]
+        + _clamp(github) * _CANONICAL_READINESS_WEIGHTS["github"]
+        + _clamp(coding_practice) * _CANONICAL_READINESS_WEIGHTS["coding_practice"]
+        + _clamp(linkedin) * _CANONICAL_READINESS_WEIGHTS["linkedin"]
+        + _clamp(co_curricular) * _CANONICAL_READINESS_WEIGHTS["co_curricular"]
+    )
+    return float(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def _build_analyze_response(
     resume_review: ReviewResult,
     github_review: GithubReview | None,
@@ -864,7 +1022,25 @@ def _build_analyze_response(
     if leetcode_review is not None:
         scores.append(leetcode_review.score)
 
-    subtotal_score = round(sum(scores) / len(scores), 2) if scores else 0.0
+    subtotal_score = (
+        float(
+            (sum(Decimal(str(s)) for s in scores) / Decimal(len(scores))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
+        if scores
+        else 0.0
+    )
+    canonical_total_score = _compute_canonical_readiness_score(
+        resume=0.0 if resume_error else resume_review.score,
+        github=0.0 if (github_review is None or github_error) else github_review.score,
+        linkedin=0.0 if (linkedin_review is None or linkedin_error) else linkedin_review.score,
+        coding_practice=(
+            0.0
+            if (leetcode_review is None or leetcode_error or not leetcode_review.exists)
+            else leetcode_review.score
+        ),
+    )
     extracted_projects = extract_projects_from_resume_text(resume_context)
 
     pillar_freshness: list[tuple[str, bool]] = []
@@ -889,7 +1065,7 @@ def _build_analyze_response(
         leetcode_review=leetcode_review,
         extracted_projects=extracted_projects,
         document_review_subtotal=subtotal_score,
-        total_readiness_score=subtotal_score,
+        total_readiness_score=canonical_total_score,
         resume_error=resume_error,
         github_error=github_error,
         linkedin_error=linkedin_error,
@@ -912,6 +1088,7 @@ async def analyze_profile(
     linkedin_pdf: Annotated[UploadFile | None, File()] = None,
     leetcode_url: Annotated[str | None, Form()] = None,
     force_refresh: Annotated[bool, Form()] = False,
+    target_role: Annotated[str | None, Form()] = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> AnalyzeProfileResponse:
     """Bulletproof combined profile analyzer executing all pillars concurrently."""
@@ -925,9 +1102,14 @@ async def analyze_profile(
         pre_extracted_resume, pre_resume_error, resume_context = await _prepare_resume_context(resume)
 
         # Run independent pillars in parallel
+        github_coro = (
+            _evaluate_github_pillar(clean_github, force_refresh, target_role=target_role)
+            if target_role
+            else _evaluate_github_pillar(clean_github, force_refresh)
+        )
         results = await asyncio.gather(
             _run_resume_evaluation(resume, pre_extracted_resume, pre_resume_error),
-            _evaluate_github_pillar(clean_github, force_refresh),
+            github_coro,
             _evaluate_leetcode_pillar(clean_leetcode),
             _evaluate_linkedin_pillar(linkedin_pdf, resume_context=resume_context),
             return_exceptions=True,

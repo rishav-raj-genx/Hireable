@@ -7,6 +7,7 @@ import {
   ROUND2_COMPLETED_KEY,
   ROUND2_EVALUATIONS_KEY,
   buildDraftStorageKey,
+  buildRound2StorageKeys,
   clearCodingSession,
   computeAverageCodingScore,
   computeRemainingSeconds,
@@ -202,15 +203,19 @@ describe('coding-ide helpers (H-109 / #118)', () => {
       })
     ).toBe(75);
 
-    window.localStorage.setItem(ROUND2_AVERAGE_SCORE_KEY, '85');
-    persistRound2Summary({}, null);
-    expect(window.localStorage.getItem(ROUND2_COMPLETED_KEY)).toBe('true');
-    expect(window.sessionStorage.getItem(ROUND2_COMPLETED_KEY)).toBe('true');
-    expect(window.localStorage.getItem(ROUND2_EVALUATIONS_KEY)).toBe('{}');
+    const round2Keys = buildRound2StorageKeys('user-118');
+    window.localStorage.setItem(round2Keys.averageScore, '85');
+    persistRound2Summary({}, null, 'user-118');
+    expect(window.localStorage.getItem(round2Keys.completed)).toBe('true');
+    expect(window.sessionStorage.getItem(round2Keys.completed)).toBe('true');
+    expect(window.localStorage.getItem(round2Keys.evaluations)).toBe('{}');
+    expect(window.localStorage.getItem(round2Keys.averageScore)).toBeNull();
+    expect(window.localStorage.getItem(ROUND2_COMPLETED_KEY)).toBeNull();
+    expect(window.localStorage.getItem(ROUND2_EVALUATIONS_KEY)).toBeNull();
     expect(window.localStorage.getItem(ROUND2_AVERAGE_SCORE_KEY)).toBeNull();
 
-    persistRound2Summary({ two_sum: { overall_score: 0 } }, 0);
-    expect(window.localStorage.getItem(ROUND2_AVERAGE_SCORE_KEY)).toBe('0');
+    persistRound2Summary({ two_sum: { overall_score: 0 } }, 0, 'user-118');
+    expect(window.localStorage.getItem(round2Keys.averageScore)).toBe('0');
   });
 
   it('persists drafts per problem and language including empty string', () => {
@@ -435,10 +440,11 @@ describe('CodingIDE component (H-109 / #118)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Finalize & Submit Exam/i }));
     fireEvent.click(await screen.findByRole('button', { name: /Submit & Complete Exam/i }));
 
+    const round2Keys = buildRound2StorageKeys('user-118');
     await waitFor(() => {
       expect(screen.getByText('Not scored')).toBeTruthy();
     });
-    expect(window.localStorage.getItem(ROUND2_AVERAGE_SCORE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(round2Keys.averageScore)).toBeNull();
     first.unmount();
 
     // Case 2: Countdown expiry auto-submits broken code and records honest 0/100
@@ -452,7 +458,7 @@ describe('CodingIDE component (H-109 / #118)', () => {
 
     await waitFor(() => {
       expect(submitCalls).toHaveLength(1);
-      expect(window.localStorage.getItem(ROUND2_AVERAGE_SCORE_KEY)).toBe('0');
+      expect(window.localStorage.getItem(round2Keys.averageScore)).toBe('0');
       const dialog = screen.getByRole('alertdialog');
       expect(within(dialog).getByText('0 / 100')).toBeTruthy();
     });

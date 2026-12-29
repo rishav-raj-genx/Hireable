@@ -3,14 +3,25 @@
 import React, { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { AuthCanvas } from '@/components/auth/AuthCanvas';
+import { getAuthRedirectErrorMessage } from '@/lib/auth-errors';
+import { safeInternalPath } from '@/lib/auth-routing';
 
 function AuthPageContent() {
   const searchParams = useSearchParams();
   const modeParam = searchParams.get('mode');
-  const redirectTo = searchParams.get('redirectTo') || searchParams.get('redirect');
+  const redirectTo =
+    safeInternalPath(searchParams.get('redirectTo'))
+    ?? safeInternalPath(searchParams.get('redirect'));
+  const authError = getAuthRedirectErrorMessage(searchParams.get('error'));
   const initialMode = modeParam === 'signup' ? 'signup' : 'login';
 
-  return <AuthCanvas initialMode={initialMode} redirectTo={redirectTo} />;
+  return (
+    <AuthCanvas
+      initialMode={initialMode}
+      redirectTo={redirectTo}
+      authError={authError}
+    />
+  );
 }
 
 export default function AuthPage() {

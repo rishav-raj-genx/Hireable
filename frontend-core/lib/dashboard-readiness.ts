@@ -1,4 +1,5 @@
 import type { ReadinessBreakdownItem, ReadinessScore } from '@/types';
+import { getReadinessLevel } from '@/lib/readiness-calculator';
 
 export type RoadmapCategory =
   | 'resume'
@@ -288,7 +289,5 @@ export function buildNextBestActions(readiness: ReadinessScore | null): Dashboar
 export function readinessTier(score: number | undefined, backendLevel?: string): string {
   if (backendLevel?.trim()) return backendLevel;
   if (typeof score !== 'number') return 'Building readiness';
-  if (score >= 75) return 'Placement ready';
-  if (score >= 50) return 'Almost ready';
-  return 'Not ready';
+  return getReadinessLevel(score);
 }

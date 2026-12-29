@@ -1,10 +1,19 @@
-import { INTERVIEW_RECORDING_BUCKET } from '@/lib/interview-recording';
+import {
+  INTERVIEW_RECORDING_BUCKET,
+  INTERVIEW_RECORDING_SIGNED_URL_TTL_SECONDS,
+  clampRecordingSignedUrlTtl,
+  extractInterviewRecordingPath,
+  isSignedRecordingUrlExpired,
+} from '@/lib/interview-recording';
 
 type UnknownRecord = Record<string, unknown>;
 
 export const LOW_CONFIDENCE_THRESHOLD = 0.65;
 export const ADMIN_INTERVIEW_PAGE_SIZE = 25;
-export const ADMIN_AUDIO_SIGNED_URL_TTL_SECONDS = 60 * 60;
+export const ADMIN_AUDIO_SIGNED_URL_TTL_SECONDS = INTERVIEW_RECORDING_SIGNED_URL_TTL_SECONDS;
+
+export { extractInterviewRecordingPath };
+export const isSignedUrlExpired = isSignedRecordingUrlExpired;
 
 export const ADMIN_INTERVIEW_COLUMNS = [
   'id',
@@ -132,95 +141,6 @@ export function parseAdminInterviewPage(rawPage: unknown): number {
   return Math.floor(parsed);
 }
 
-const SIGNED_OR_PUBLIC_RECORDING_PATTERN = new RegExp(
-  `/storage/v1/object/(?:sign|public|authenticated)/${INTERVIEW_RECORDING_BUCKET}/([^?#]+)`,
-);
-
-function decodeSafePath(rawPath: string): string | null {
-  const normalized = rawPath.replace(/^\/+/, '');
-  if (!normalized || normalized.includes('\\')) return null;
-  const decodedSegments: string[] = [];
-  for (const segment of normalized.split('/')) {
-    if (!segment) continue;
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      return null;
-    }
-    if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
-      return null;
-    }
-    decodedSegments.push(decoded);
-  }
-  return decodedSegments.length > 0 ? decodedSegments.join('/') : null;
-}
-
-export function extractInterviewRecordingPath(value: unknown): string | null {
-  const candidate = readString(value);
-  if (!candidate) return null;
-
-  if (/^https?:\/\//i.test(candidate)) {
-    try {
-      const url = new URL(candidate);
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-      const match = url.pathname.match(SIGNED_OR_PUBLIC_RECORDING_PATTERN);
-      return match && match[1] ? decodeSafePath(match[1]) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  // Reject URI schemes such as javascript:, data:, blob:, file:
-  if (candidate.includes(':')) return null;
-
-  const withoutLeadingSlash = candidate.replace(/^\/+/, '');
-  const withoutBucketPrefix = withoutLeadingSlash.startsWith(`${INTERVIEW_RECORDING_BUCKET}/`)
-    ? withoutLeadingSlash.slice(INTERVIEW_RECORDING_BUCKET.length + 1)
-    : withoutLeadingSlash;
-
-  if (!/^[a-zA-Z0-9._\-/]+$/.test(withoutBucketPrefix)) return null;
-  if (!withoutBucketPrefix.includes('/') && !/\.(?:webm|mp3|wav|m4a|ogg|opus|mp4)$/i.test(withoutBucketPrefix)) {
-    return null;
-  }
-
-  return decodeSafePath(withoutBucketPrefix);
-}
-
-function decodeBase64Url(segment: string): string | null {
-  const padded = segment.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(segment.length / 4) * 4, '=');
-  try {
-    if (typeof Buffer !== 'undefined') {
-      return Buffer.from(padded, 'base64').toString('utf8');
-    }
-    if (typeof atob === 'function') {
-      return atob(padded);
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function isSignedUrlExpired(rawUrl: string, nowMs = Date.now()): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    const token = parsed.searchParams.get('token');
-    if (!token) return false;
-    const parts = token.split('.');
-    if (parts.length !== 3) return false;
-    const decoded = decodeBase64Url(parts[1]);
-    if (!decoded) return false;
-    const payload: unknown = JSON.parse(decoded);
-    if (!isRecord(payload)) return false;
-    const exp = readNumber(payload.exp);
-    if (exp === null) return false;
-    return exp * 1000 <= nowMs;
-  } catch {
-    return false;
-  }
-}
-
 function resolveInitialAudioState(
   rawPrimary: unknown,
   rawFallback: unknown,
@@ -261,6 +181,7 @@ export async function resolveInterviewAudioUrls(
   bucket: SignedUrlStorageBucket,
   ttlSeconds = ADMIN_AUDIO_SIGNED_URL_TTL_SECONDS,
 ): Promise<FacultyVivaRecord[]> {
+  const effectiveTtl = clampRecordingSignedUrlTtl(ttlSeconds);
   return Promise.all(
     records.map(async (record): Promise<FacultyVivaRecord> => {
       if (!record.audioPath || (record.audioUrl && record.audioStatus === 'available')) {
@@ -268,7 +189,7 @@ export async function resolveInterviewAudioUrls(
       }
 
       try {
-        const { data, error } = await bucket.createSignedUrl(record.audioPath, ttlSeconds);
+        const { data, error } = await bucket.createSignedUrl(record.audioPath, effectiveTtl);
         const signedUrl = data?.signedUrl ? readHttpUrl(data.signedUrl) : null;
         if (error || !signedUrl) {
           return { ...record, audioUrl: null, audioStatus: 'expired' };

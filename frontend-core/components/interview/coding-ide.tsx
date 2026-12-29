@@ -747,10 +747,10 @@ export function CodingIDE({
       flushDraft();
       const snapshot = overrideEvaluations ?? evaluatedProblemsRef.current;
       const computedAvg = computeAverageCodingScore(snapshot);
-      persistRound2Summary(snapshot, computedAvg);
+      const currentUserId = useAuthStore.getState().user?.id;
+      persistRound2Summary(snapshot, computedAvg, currentUserId);
       clearCodingSession(scopeKey);
 
-      const currentUserId = useAuthStore.getState().user?.id;
       if (currentUserId) {
         await useProfileStore.getState().analyze(currentUserId).catch(() => null);
       }

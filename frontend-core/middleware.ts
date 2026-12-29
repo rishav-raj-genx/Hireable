@@ -81,14 +81,19 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     return response;
   }
 
+  if (
+    !userId &&
+    (pathname === '/dashboard/job-matches' || pathname.startsWith('/dashboard/job-matches/'))
+  ) {
+    return redirectWithCookies(`/dashboard/jobs${search}`, request, response);
+  }
+
   // Intercept protected modules for guests and explicitly route to auth
   const isProtectedGuestRoute =
     !userId &&
     (pathname.startsWith('/admin') ||
       pathname === '/dashboard/interview' ||
       pathname.startsWith('/dashboard/interview/') ||
-      pathname === '/dashboard/job-matches' ||
-      pathname.startsWith('/dashboard/job-matches/') ||
       pathname === '/dashboard/applications' ||
       pathname.startsWith('/dashboard/applications/') ||
       pathname === '/dashboard/tracker' ||

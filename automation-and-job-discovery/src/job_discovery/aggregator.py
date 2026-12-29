@@ -3,6 +3,7 @@ import re
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from src import config
@@ -10,8 +11,8 @@ from src.db.supabase_client import db_client
 from src.job_discovery.boolean_parser import BooleanSearchParser
 from src.job_discovery.e2e_fixtures import build_e2e_jobs
 from src.job_discovery.greenhouse import GreenhouseFetcher
+from src.job_discovery.jsearch_client import JSearchClient, JSearchFetchResult
 from src.job_discovery.lever import LeverFetcher
-from src.job_discovery.jsearch_client import JSearchClient
 from src.job_discovery.rss_fetcher import RSSJobFetcher
 
 logger = logging.getLogger("job_aggregator")
@@ -26,6 +27,163 @@ ALLOWED_JOB_SOURCES = frozenset(
     }
 )
 FORBIDDEN_JOB_HOSTS = frozenset({"linkedin.com", "www.linkedin.com"})
+
+
+TRACKING_QUERY_PARAMS = frozenset({
+    "ref",
+    "referrer",
+    "source",
+    "src",
+    "fbclid",
+    "gclid",
+    "dclid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
+    "yclid",
+    "igshid",
+    "trk",
+    "trkinfo",
+    "campaign",
+    "campaign_id",
+    "medium",
+    "gh_src",
+    "lever-source",
+    "lever-origin",
+    "ashby_source",
+    "s",
+    "si",
+    "share",
+    "ncid",
+    "cmpid",
+    "mkt_tok",
+})
+
+
+def canonicalize_job_url(raw_url: str) -> str:
+    """Canonicalize a job URL while preserving requisition identifiers.
+
+    Strips known tracking params (e.g. utm_*, ref, fbclid), normalizes http -> https,
+    lowercases host, removes default ports, drops fragment, removes trailing slash,
+    and sorts remaining query parameters deterministically.
+    """
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return ""
+
+    parsed = urllib.parse.urlsplit(cleaned)
+    if not parsed.scheme or not parsed.netloc:
+        return cleaned.split("#", 1)[0].rstrip("/").lower()
+
+    original_scheme = parsed.scheme.lower()
+    scheme = "https" if original_scheme == "http" else original_scheme
+
+    hostname = (parsed.hostname or "").lower()
+    port = parsed.port
+    is_default_port = port in (80, 443) and original_scheme in {"http", "https"}
+    if port and not is_default_port:
+        netloc = f"{hostname}:{port}"
+    else:
+        netloc = hostname
+
+    path = re.sub(r"/+$", "", parsed.path)
+    if path == "":
+        path = ""
+
+    kept_params: List[Tuple[str, str]] = []
+    for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=False):
+        lower_key = key.strip().lower()
+        if not lower_key:
+            continue
+        if lower_key.startswith("utm_") or lower_key in TRACKING_QUERY_PARAMS:
+            continue
+        kept_params.append((lower_key, value.strip()))
+    kept_params.sort(key=lambda pair: (pair[0], pair[1]))
+    query = urllib.parse.urlencode(kept_params, doseq=False)
+
+    return urllib.parse.urlunsplit((scheme, netloc, path, query, ""))
+
+
+def _parse_posted_at(value: Any) -> Optional[datetime]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        if ts > 1e12:
+            ts /= 1000.0
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _merge_duplicate_job(existing: Dict[str, Any], candidate: Dict[str, Any], canonical_url: str) -> Dict[str, Any]:
+    existing_dt = _parse_posted_at(existing.get("posted_at"))
+    candidate_dt = _parse_posted_at(candidate.get("posted_at"))
+    candidate_is_fresher = candidate_dt is not None and (existing_dt is None or candidate_dt > existing_dt)
+
+    merged = dict(existing)
+    if canonical_url:
+        merged["url"] = canonical_url
+
+    if candidate_is_fresher:
+        merged["posted_at"] = candidate.get("posted_at")
+        for field in (
+            "location",
+            "title",
+            "is_remote",
+            "work_mode",
+            "remote_eligibility",
+            "description",
+            "application_deadline",
+            "experience_level",
+            "field",
+            "employment_type",
+            "compensation_type",
+            "compensation_currency",
+            "compensation_min",
+            "compensation_max",
+            "required_skills",
+            "source_publisher",
+            "source_attribution_url",
+        ):
+            val = candidate.get(field)
+            if val is not None and val != "" and val != []:
+                merged[field] = val
+    else:
+        for field in (
+            "location",
+            "description",
+            "application_deadline",
+            "compensation_currency",
+            "compensation_min",
+            "compensation_max",
+            "required_skills",
+            "source_publisher",
+            "source_attribution_url",
+        ):
+            existing_val = merged.get(field)
+            cand_val = candidate.get(field)
+            if (existing_val is None or existing_val == "" or existing_val == []) and (
+                cand_val is not None and cand_val != "" and cand_val != []
+            ):
+                merged[field] = cand_val
+
+    return merged
 
 
 class JobAggregator:
@@ -48,6 +206,7 @@ class JobAggregator:
         self._last_refresh_attempt: float = 0.0
         self._refresh_lock = threading.Lock()
         self._source_status: Dict[str, str] = {}
+        self._last_jsearch_result: Optional[JSearchFetchResult] = None
 
     def get_source_freshness(self) -> Dict[str, Any]:
         """Returns metadata regarding cache age and upstream source health."""
@@ -59,6 +218,9 @@ class JobAggregator:
             "is_stale": age_seconds is None or age_seconds >= self.CACHE_TTL_SECONDS,
             "ttl_seconds": self.CACHE_TTL_SECONDS,
             "source_status": dict(self._source_status),
+            "jsearch_outcome": (
+                self._last_jsearch_result.to_dict() if self._last_jsearch_result else None
+            ),
         }
 
     def get_raw_pool(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
@@ -192,14 +354,24 @@ class JobAggregator:
 
         # ── PRIMARY PATH: JSearch API ─────────────────────────────────────────
         if self.jsearch.is_configured and not config.AUTOMATION_E2E_MODE:
-            raw_jobs = self.jsearch.discover_for_profile(
+            fetch_result = self.jsearch.discover_for_profile(
                 target_role=target_role,
                 skills=effective_skills,
                 locations=effective_locations,
                 max_results=max_results,
             )
+            self._last_jsearch_result = fetch_result
+            if fetch_result.succeeded:
+                self._source_status["jsearch"] = fetch_result.status
+                self._cached_at = time.time()
+            else:
+                self._source_status["jsearch"] = (
+                    f"{fetch_result.status}: {fetch_result.error}"
+                    if fetch_result.error
+                    else fetch_result.status
+                )
             matched_jobs = self._score_jsearch_jobs(
-                raw_jobs=raw_jobs,
+                raw_jobs=fetch_result.jobs,
                 student_skills=effective_skills,
                 target_role=target_role,
             )
@@ -240,6 +412,63 @@ class JobAggregator:
 
         return final_jobs
 
+    @staticmethod
+    def _resolve_employment_type(job: Dict[str, Any], is_intern: bool) -> str:
+        for field_name in ("employment_type", "job_type"):
+            raw_emp = str(job.get(field_name) or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if raw_emp in ("internship", "part_time", "contract", "full_time"):
+                return raw_emp
+            if raw_emp in ("contractor", "freelance", "fixed_term", "contract_to_hire"):
+                return "contract"
+            if raw_emp in ("intern", "co_op", "coop"):
+                return "internship"
+        title = str(job.get("title") or "")
+        if re.search(r"\b(contract|contractor|freelance|fixed[\s-]?term)\b", title, re.IGNORECASE):
+            return "contract"
+        if re.search(r"\bpart[\s-]?time\b", title, re.IGNORECASE):
+            return "part_time"
+        return "internship" if is_intern else "full_time"
+
+    @staticmethod
+    def _job_searchable_text(job: Dict[str, Any]) -> str:
+        required_skills = " ".join(
+            str(s).strip() for s in (job.get("required_skills") or []) if s and str(s).strip()
+        )
+        return " ".join(
+            part
+            for part in (
+                str(job.get("title") or ""),
+                str(job.get("company") or ""),
+                str(job.get("location") or ""),
+                str(job.get("description") or ""),
+                required_skills,
+                str(job.get("field") or ""),
+                str(job.get("experience_level") or ""),
+                str(job.get("employment_type") or ""),
+                str(job.get("work_mode") or ""),
+                str(job.get("remote_eligibility") or ""),
+            )
+            if part
+        )
+
+    @staticmethod
+    def _structured_job_fields(job: Dict[str, Any], emp_type: str) -> Dict[str, Any]:
+        return {
+            "job_type": "internship/entry-level" if emp_type == "internship" else emp_type,
+            "employment_type": emp_type,
+            "compensation_type": job.get("compensation_type") or "undisclosed",
+            "compensation_currency": job.get("compensation_currency"),
+            "compensation_min": job.get("compensation_min"),
+            "compensation_max": job.get("compensation_max"),
+            "application_deadline": job.get("application_deadline"),
+            "experience_level": job.get("experience_level"),
+            "field": job.get("field"),
+            "work_mode": job.get("work_mode"),
+            "remote_eligibility": job.get("remote_eligibility"),
+            "source_publisher": job.get("source_publisher"),
+            "source_attribution_url": job.get("source_attribution_url"),
+        }
+
     def _score_jsearch_jobs(
         self,
         raw_jobs: List[Dict[str, Any]],
@@ -252,15 +481,12 @@ class JobAggregator:
             if not self._is_permitted_job(job):
                 continue
 
-            searchable_text = (
-                f"{job['title']} {job['company']} "
-                f"{job.get('location', '')} {job.get('description', '')}"
-            )
-            matched_skills_found = []
-            for skill in student_skills:
-                pattern = r"(?:\b|_)" + re.escape(skill.lower()) + r"(?:\b|_)"
-                if re.search(pattern, searchable_text.lower()):
-                    matched_skills_found.append(skill)
+            searchable_text = self._job_searchable_text(job)
+            matched_skills_found = [
+                skill
+                for skill in student_skills
+                if BooleanSearchParser.term_matches(skill, searchable_text)
+            ]
 
             relevance, match_reason = self._compute_relevance(
                 job=job,
@@ -275,7 +501,7 @@ class JobAggregator:
             ) and not bool(
                 re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
             )
-            emp_type = job.get("employment_type", "internship" if is_intern else "full_time")
+            emp_type = self._resolve_employment_type(job, is_intern)
 
             results.append({
                 "id": job["id"],
@@ -290,11 +516,14 @@ class JobAggregator:
                 "relevance_score": max(50.0, relevance),
                 "match_reason": match_reason or f"Matched via JSearch for '{target_role}'",
                 "is_remote": job.get("is_remote", False),
-                "job_type": "internship/entry-level" if is_intern else "full_time",
-                "employment_type": emp_type,
+                **self._structured_job_fields(job, emp_type),
                 "publication_status": "published",
                 "is_msot_post": False,
+                "is_sample": bool(job.get("is_sample", False)),
                 "posted_at": job.get("posted_at"),
+                "last_checked_at": job.get("last_checked_at"),
+                "closed_at": job.get("closed_at"),
+                "expires_at": job.get("expires_at"),
                 "boolean_matched": True,
             })
         return results
@@ -309,27 +538,26 @@ class JobAggregator:
     ) -> List[Dict[str, Any]]:
         """Legacy filter using Greenhouse/Lever/RSS pool with boolean matching."""
         matched_jobs: List[Dict[str, Any]] = []
+        BooleanSearchParser.validate_syntax(boolean_query)
         for job in pool:
-            searchable_text = (
-                f"{job['title']} {job['company']} "
-                f"{job.get('location', '')} {job.get('description', '')}"
-            )
-            try:
-                matches_query = BooleanSearchParser.matches(boolean_query, searchable_text)
-            except Exception:
-                matches_query = False
+            searchable_text = self._job_searchable_text(job)
+            matches_query = BooleanSearchParser.matches(boolean_query, searchable_text)
             if not matches_query:
                 continue
 
-            matched_skills_found = []
-            for skill in student_skills:
-                pattern = r"(?:\b|_)" + re.escape(skill.lower()) + r"(?:\b|_)"
-                if re.search(pattern, searchable_text.lower()):
-                    matched_skills_found.append(skill)
+            matched_skills_found = (
+                [
+                    skill
+                    for skill in student_skills
+                    if BooleanSearchParser.term_matches(skill, searchable_text)
+                ]
+                if has_provided_skills
+                else []
+            )
 
             relevance, match_reason = self._compute_relevance(
                 job=job,
-                student_skills=student_skills,
+                student_skills=student_skills if has_provided_skills else [],
                 matched_skills=matched_skills_found,
                 target_role=target_role,
                 matches_boolean=matches_query,
@@ -339,7 +567,7 @@ class JobAggregator:
             ) and not bool(
                 re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
             )
-            emp_type = "internship" if is_intern else "full_time"
+            emp_type = self._resolve_employment_type(job, is_intern)
             matched_jobs.append({
                 "id": job["id"],
                 "title": job["title"],
@@ -353,52 +581,16 @@ class JobAggregator:
                 "relevance_score": relevance,
                 "match_reason": match_reason,
                 "is_remote": job.get("is_remote", False),
-                "job_type": "internship/entry-level" if is_intern else "full_time",
-                "employment_type": emp_type,
+                **self._structured_job_fields(job, emp_type),
                 "publication_status": "published",
+                "is_sample": bool(job.get("is_sample", False)),
                 "posted_at": job.get("posted_at"),
+                "last_checked_at": job.get("last_checked_at"),
+                "closed_at": job.get("closed_at"),
+                "expires_at": job.get("expires_at"),
                 "boolean_matched": matches_query,
             })
 
-        if not matched_jobs and not has_provided_skills:
-            for job in pool:
-                searchable_text = (
-                    f"{job['title']} {job['company']} "
-                    f"{job.get('location', '')} {job.get('description', '')}".lower()
-                )
-                role_words = [w.lower() for w in target_role.split() if len(w) > 2]
-                if any(w in searchable_text for w in role_words):
-                    relevance, match_reason = self._compute_relevance(
-                        job=job,
-                        student_skills=student_skills,
-                        matched_skills=[],
-                        target_role=target_role,
-                        matches_boolean=False,
-                    )
-                    is_intern = bool(
-                        re.search(r"\b(intern|internship|co-op|trainee)\b", job["title"], re.IGNORECASE)
-                    ) and not bool(
-                        re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
-                    )
-                    matched_jobs.append({
-                        "id": job["id"],
-                        "title": job["title"],
-                        "company": job["company"],
-                        "location": job.get("location", "Remote"),
-                        "url": job["url"],
-                        "source": job["source"],
-                        "description": job.get("description", "") or match_reason,
-                        "required_skills": list(job.get("required_skills") or []),
-                        "matched_skills": [],
-                        "relevance_score": max(50, relevance),
-                        "match_reason": f"Recommended based on your target role ({target_role}).",
-                        "is_remote": job.get("is_remote", False),
-                        "job_type": "internship/entry-level" if is_intern else "full_time",
-                        "employment_type": "internship" if is_intern else "full_time",
-                        "publication_status": "published",
-                        "posted_at": job.get("posted_at"),
-                        "boolean_matched": True,
-                    })
         return matched_jobs
 
     @staticmethod
@@ -416,24 +608,35 @@ class JobAggregator:
         return True
 
     def _deduplicate_jobs(self, jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        seen_keys = set()
-        unique_jobs = []
+        index_by_key: Dict[str, int] = {}
+        unique_jobs: List[Dict[str, Any]] = []
 
         for job in jobs:
-            # Normalize URL (strip tracking params and trailing slash)
-            url_norm = job.get("url", "").split("?")[0].rstrip("/").lower()
-            title_norm = re.sub(r"[^a-z0-9]", "", job.get("title", "").lower())
-            company_norm = re.sub(r"[^a-z0-9]", "", job.get("company", "").lower())
+            canonical_url = canonicalize_job_url(str(job.get("url", "") or ""))
+            title_norm = re.sub(r"[^a-z0-9]", "", str(job.get("title", "") or "").lower())
+            company_norm = re.sub(r"[^a-z0-9]", "", str(job.get("company", "") or "").lower())
 
-            combo_key = f"{company_norm}_{title_norm}"
-            if url_norm and url_norm in seen_keys:
-                continue
-            if combo_key in seen_keys:
+            # Prefer canonical URL (preserving requisition IDs). Fall back to
+            # company + title only when a record has no usable URL.
+            if canonical_url:
+                dedup_key = f"url:{canonical_url}"
+            else:
+                dedup_key = f"company_title:{company_norm}_{title_norm}"
+
+            existing_idx = index_by_key.get(dedup_key)
+            if existing_idx is not None:
+                unique_jobs[existing_idx] = _merge_duplicate_job(
+                    unique_jobs[existing_idx],
+                    job,
+                    canonical_url,
+                )
                 continue
 
-            seen_keys.add(url_norm)
-            seen_keys.add(combo_key)
-            unique_jobs.append(job)
+            entry = dict(job)
+            if canonical_url:
+                entry["url"] = canonical_url
+            index_by_key[dedup_key] = len(unique_jobs)
+            unique_jobs.append(entry)
 
         return unique_jobs
 

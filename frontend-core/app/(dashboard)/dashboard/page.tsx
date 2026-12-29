@@ -53,7 +53,7 @@ const QUICK_LINKS = [
   { href: '/dashboard/interview', label: 'Interview Studio', description: 'Round 1 technical viva & speech practice', icon: Mic2 },
   { href: '/dashboard/review-details', label: 'Detailed Review', description: 'Pass/fail audit, evidence, and rewrites', icon: Trophy },
   { href: '/dashboard/tracker', label: 'Applications', description: 'Hireable ATS pipeline tracker', icon: KanbanSquare },
-  { href: '/dashboard/jobs', label: 'Jobs & Internships', description: 'Verified role matches & 1-click apply', icon: BriefcaseBusiness },
+  { href: '/dashboard/jobs', label: 'Jobs & Internships', description: 'Verified role matches & application tracking', icon: BriefcaseBusiness },
   { href: '/dashboard/profile', label: 'Profile Evidence', description: 'Manage resume, GitHub, and credentials', icon: Files },
 ] as const;
 

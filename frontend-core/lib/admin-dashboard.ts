@@ -5,6 +5,7 @@ export interface MsotDashboardSummary {
   total: number;
   published: number;
   unpublished: number;
+  closed: number;
   retired: number;
   totalApplicants: number;
   recentJobs: MsotJobWithApplicants[];
@@ -15,7 +16,8 @@ export function hasAdminRole(value: unknown): boolean {
   return (value as Record<string, unknown>).role === 'admin';
 }
 
-function postedTime(value: string): number {
+function postedTime(value: string | null): number {
+  if (!value) return 0;
   const parsed = new Date(value).getTime();
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -26,11 +28,13 @@ export function summarizeMsotJobs(
 ): MsotDashboardSummary {
   let published = 0;
   let unpublished = 0;
+  let closed = 0;
   let retired = 0;
   let totalApplicants = 0;
 
   for (const job of jobs) {
     if (job.publication_status === 'published') published += 1;
+    else if (job.publication_status === 'closed') closed += 1;
     else if (job.publication_status === 'retired') retired += 1;
     else unpublished += 1;
     totalApplicants += job.applicants.length;
@@ -44,6 +48,7 @@ export function summarizeMsotJobs(
     total: jobs.length,
     published,
     unpublished,
+    closed,
     retired,
     totalApplicants,
     recentJobs,
