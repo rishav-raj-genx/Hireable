@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import type { UserProfile, UserRole } from '@/types';
 import { getAuthErrorMessage } from '@/lib/auth-errors';
+import { clearClientBrowserCaches } from '@/lib/client-cleanup';
 import {
   normalizeUserProfile,
   PROFILE_SELECT_COLUMNS,
@@ -223,11 +224,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signOut: async () => {
+    const activeUserId = get().user?.id;
     try {
       const { error } = await supabase.auth.signOut();
+      clearClientBrowserCaches(activeUserId);
       set({ user: null, isPreview: true, isGuest: true, error: error ? getAuthErrorMessage(error, 'sign_out') : null });
     } catch (error: unknown) {
       const message = getAuthErrorMessage(error, 'sign_out');
+      clearClientBrowserCaches(activeUserId);
       set({ user: null, isPreview: true, isGuest: true, error: message });
     }
   },

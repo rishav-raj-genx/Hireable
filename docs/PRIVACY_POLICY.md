@@ -53,12 +53,10 @@ In accordance with Problem 2 rules, candidates maintain complete authority to pu
 
 ### 4.1 Deletion Sequence (`DELETE /api/profile/delete`)
 When a candidate requests account deletion from the dashboard:
-1. **Verification**: Confirms active session token matches `student_id`.
-2. **Profile & Resume Purge**: Deletes candidate record from `profiles`, removing uploaded resume text and ATS benchmarks.
-3. **Transcript Cascade**: Foreign key constraints atomically delete all associated records in `interview_sessions` and `readiness_evaluations`.
-4. **Application Tracker Purge**: Deletes all active application tracking entries in `applications`.
-5. **Audio Artifact Purge**: Invokes Supabase Storage client to permanently delete recorded WAV artifacts from `interview-recordings`.
-6. **Execution Velocity**: The atomic hard delete transaction completes in **under 120ms**.
+1. **Verification**: Confirms the active Supabase session identifies the deleting user (`auth.uid()`).
+2. **Storage API Purge**: Removes the user's objects via the Supabase Storage API across `candidate-documents`, `resumes`, and `interview_recordings` before deleting database rows.
+3. **Database & Auth Cascade**: Invokes `public.delete_user_account()` to delete user-owned records across `readiness_scores`, `project_live_checks`, `application_tracker`, `mock_interview_results` (if present), `candidate_profile_reviews` (if present), `interview_sessions`, `profiles`, and `auth.users`.
+4. **Browser Cache Cleanup**: Runs the shared sign-out cleanup helper to clear client-side user caches and session state while preserving other accounts' offline rows.
 
 ---
 

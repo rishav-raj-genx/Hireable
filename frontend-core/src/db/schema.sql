@@ -373,7 +373,7 @@ CREATE OR REPLACE FUNCTION public.delete_user_account()
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, auth, storage
+SET search_path = public, auth
 AS $$
 DECLARE
     calling_user_id UUID;
@@ -383,14 +383,8 @@ BEGIN
         RAISE EXCEPTION 'Not authenticated';
     END IF;
 
-    DELETE FROM storage.objects
-    WHERE bucket_id IN ('interview_recordings', 'candidate-documents')
-      AND (
-        (storage.foldername(name))[1] = calling_user_id::text
-        OR owner = calling_user_id
-        OR name LIKE calling_user_id::text || '/%'
-      );
-
+    -- Storage objects are purged through the Storage API by DELETE /api/profile/delete
+    -- before calling this RPC (Supabase blocks direct SQL deletes on storage.objects).
     DELETE FROM public.readiness_scores WHERE student_id = calling_user_id::text;
     DELETE FROM public.project_live_checks WHERE student_id = calling_user_id::text;
     DELETE FROM public.application_tracker WHERE student_id = calling_user_id::text;

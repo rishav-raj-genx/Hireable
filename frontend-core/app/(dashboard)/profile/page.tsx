@@ -24,6 +24,8 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { toast } from '@/lib/toast';
+import { clearClientBrowserCaches } from '@/lib/client-cleanup';
+import { removeDocumentFromBuckets } from '@/lib/document-storage';
 import { BreakdownMeter } from '@/components/readiness/breakdown-meter';
 import { AnalysisProgressPanel } from '@/components/profile/analysis-progress-panel';
 import { ANALYSIS_PILLAR_KEYS } from '@/lib/profile-analysis-stream';
@@ -88,12 +90,8 @@ async function cleanupSupersededStorageFile(
   nextPath: string,
 ): Promise<string | null> {
   if (!previousPath || previousPath === nextPath) return null;
-  try {
-    const { error } = await supabase.storage.from('candidate-documents').remove([previousPath]);
-    return error ? error.message : null;
-  } catch (err: unknown) {
-    return err instanceof Error ? err.message : 'Storage cleanup failed.';
-  }
+  const { error } = await removeDocumentFromBuckets(supabase.storage, previousPath);
+  return error;
 }
 
 function formatScoreUpdatedAt(value?: string): string {
@@ -266,11 +264,9 @@ export default function ProfilePage() {
     }
 
     try {
-      const { error: removeError } = await supabase.storage
-        .from('candidate-documents')
-        .remove([currentPath]);
+      const { error: removeError } = await removeDocumentFromBuckets(supabase.storage, currentPath);
       if (removeError) {
-        throw new Error(removeError.message || 'Failed to delete document from storage.');
+        throw new Error(removeError);
       }
 
       const columnToUpdate = kind === 'resume' ? 'resume_pdf_path' : 'linkedin_pdf_path';
@@ -554,19 +550,24 @@ export default function ProfilePage() {
     }
   };
 
-  // Delete Account Action (invoking delete_user_account RPC)
+  // Delete Account Action (Storage API purge + DB cascade via DELETE /api/profile/delete)
   const handleDeleteAccount = async () => {
     if (confirmDeleteText !== 'DELETE') {
       toast.error('Please type DELETE to confirm account deletion.');
       return;
     }
 
+    const deletedUserId = user?.id;
     setIsDeletingAccount(true);
     try {
-      const { error } = await supabase.rpc('delete_user_account');
-      if (error) throw error;
+      const response = await fetch('/api/profile/delete', { method: 'DELETE' });
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Failed to delete account.');
+      }
 
       await useAuthStore.getState().signOut();
+      clearClientBrowserCaches(deletedUserId);
       toast.success('Your account and all associated data have been permanently deleted.');
       router.replace('/signin');
     } catch (err: unknown) {
