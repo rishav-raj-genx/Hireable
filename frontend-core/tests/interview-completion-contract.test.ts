@@ -7,6 +7,7 @@ import InterviewSessionPage from '@/app/(dashboard)/dashboard/interview/session/
 import type { LiveKitResultsPayload } from '@/types';
 
 const mockUpdate = vi.fn();
+const mockRpc = vi.fn();
 const mockGetUser = vi.fn();
 const mockSessionMaybeSingle = vi.fn();
 const mockPush = vi.fn();
@@ -31,6 +32,7 @@ vi.mock('@/lib/supabase-session-server', () => ({
 
 vi.mock('@/lib/supabase-service-server', () => ({
   createSupabaseServiceClient: () => ({
+    rpc: (...args: unknown[]) => mockRpc(...args),
     from: (table: string) => {
       if (table === 'interview_sessions') {
         return {
@@ -264,6 +266,7 @@ describe('POST /api/interview/complete generated column contract', () => {
       error: null,
     });
     mockUpdate.mockResolvedValue({ error: null });
+    mockRpc.mockResolvedValue({ data: true, error: null });
   });
 
   it('omits generated interview_score from UPDATE columns and keeps it inside result JSONB', async () => {

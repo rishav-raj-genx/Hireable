@@ -42,7 +42,9 @@ vi.mock('@/lib/supabase-service-server', () => ({
       if (table === 'interview_sessions') {
         return {
           select: () => ({
-            or: mockCountQuery,
+            or: () => ({
+              eq: mockCountQuery,
+            }),
           }),
           insert: (row: Record<string, unknown>) => mockInsert(row),
           update: () => ({
@@ -99,7 +101,7 @@ describe('/api/interview/start job and resume metadata propagation (Issue #51)',
       },
       error: null,
     });
-    mockCountQuery.mockResolvedValue({ count: 0, error: null });
+    mockCountQuery.mockResolvedValue({ data: [], error: null });
     mockInsert.mockResolvedValue({ error: null });
     mockCreateSignedUrl.mockResolvedValue({
       data: { signedUrl: 'https://storage.example/resumes/student-51.pdf?sig=abc' },

@@ -8,6 +8,11 @@ import {
   normalizeRoundFormat,
   resolveRoundFormatPlan,
 } from '@/lib/interview-config';
+import {
+  COUNTABLE_INTERVIEW_SELECT,
+  FREE_INTERVIEW_LIMIT,
+  countCompletedLogicalInterviews,
+} from '@/lib/interview-credits';
 import type {
   CompanyType,
   Difficulty,
@@ -156,15 +161,16 @@ export async function POST(request: NextRequest) {
     const isPremium = profile.is_premium === true;
     const availableCredits = typeof profile.interview_credits === 'number'
       ? profile.interview_credits
-      : 3;
+      : FREE_INTERVIEW_LIMIT;
 
-    // Check lifetime interview count from interview_sessions
-    const { count: sessionCount, error: countError } = await adminClient
+    // Count completed logical Round 1 / standalone interviews (excludes error, abandoned, and Round 2 coding sub-rows)
+    const { data: sessionRows, error: countError } = await adminClient
       .from('interview_sessions')
-      .select('id', { count: 'exact', head: true })
-      .or(`user_id.eq.${user.id},student_id.eq.${user.id}`);
+      .select(COUNTABLE_INTERVIEW_SELECT)
+      .or(`user_id.eq.${user.id},student_id.eq.${user.id}`)
+      .eq('status', 'completed');
 
-    if (countError || typeof sessionCount !== 'number') {
+    if (countError || !Array.isArray(sessionRows)) {
       console.error('[Interview Start] Failed to query interview_sessions count:', countError);
       return NextResponse.json(
         {
@@ -175,15 +181,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const totalSessions = sessionCount;
+    const totalSessions = countCompletedLogicalInterviews(sessionRows);
 
-    if (!isPremium && (totalSessions >= 3 || availableCredits <= 0)) {
+    if (!isPremium && (totalSessions >= FREE_INTERVIEW_LIMIT || availableCredits <= 0)) {
       return NextResponse.json(
         {
           error: 'Free tier limit reached. You have completed your 3 free mock interviews.',
           code: 'LIMIT_EXCEEDED',
           count: totalSessions,
-          limit: 3,
+          limit: FREE_INTERVIEW_LIMIT,
         },
         { status: 403 },
       );
@@ -367,6 +373,7 @@ export async function POST(request: NextRequest) {
     const hasLiveKitConfig = Boolean(rawApiKey && rawApiSecret && isValidLiveKitUrl(wsUrl));
     let roomService: RoomServiceClient | null = null;
     let roomCreated = false;
+    let creditReserved = false;
 
     const markSessionErrored = async (): Promise<void> => {
       if (roomService && roomCreated) {
@@ -378,6 +385,20 @@ export async function POST(request: NextRequest) {
         .from('interview_sessions')
         .update({ status: 'error' })
         .eq('id', interviewId);
+      if (creditReserved) {
+        try {
+          const { error: releaseError } = await adminClient.rpc('release_interview_credit', {
+            p_user_id: user.id,
+            p_interview_id: interviewId,
+            p_reason: 'error',
+          });
+          if (releaseError) {
+            console.warn('[Interview Start] Failed to release reserved credit during rollback:', releaseError);
+          }
+        } catch (err: unknown) {
+          console.warn('[Interview Start] Unexpected error releasing reserved credit:', err);
+        }
+      }
     };
 
     let token = '';
@@ -458,6 +479,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      creditReserved = true;
       remainingCredits = creditBalance;
     }
 

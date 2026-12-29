@@ -93,6 +93,79 @@ interface RoomMetadata {
   experienceLevel?: string;
 }
 
+const FREE_INTERVIEW_LIMIT = 3;
+const COUNTABLE_INTERVIEW_SELECT =
+  "id, status, config, parent_interview_id, abandoned:result->>is_abandoned, result_status:result->>session_status";
+const NON_COUNTABLE_RESULT_STATUSES = new Set([
+  "abandoned",
+  "cancelled",
+  "canceled",
+  "failed",
+]);
+
+interface CountableInterviewRow {
+  id?: string | null;
+  status?: unknown;
+  config?: unknown;
+  result?: unknown;
+  parent_interview_id?: unknown;
+  abandoned?: unknown;
+  result_status?: unknown;
+}
+
+function normalizeToken(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isTruthyFlag(value: unknown): boolean {
+  return value === true || normalizeToken(value) === "true";
+}
+
+function parseJsonRecord(value: unknown): Record<string, unknown> {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+// Mirror of frontend-core/lib/interview-credits.ts (Edge Functions bundle independently on Deno).
+function isCountableLogicalInterview(row: CountableInterviewRow): boolean {
+  if (normalizeToken(row.status) !== "completed") return false;
+
+  const result = parseJsonRecord(row.result);
+  const resultStatus = normalizeToken(row.result_status ?? result.session_status);
+  if (NON_COUNTABLE_RESULT_STATUSES.has(resultStatus)) return false;
+
+  const isAbandoned = row.abandoned !== undefined ? row.abandoned : result.is_abandoned;
+  if (isTruthyFlag(isAbandoned)) return false;
+
+  const config = parseJsonRecord(row.config);
+  const parentId =
+    typeof row.parent_interview_id === "string" && row.parent_interview_id.trim()
+      ? row.parent_interview_id.trim()
+      : typeof config.parent_interview_id === "string" && config.parent_interview_id.trim()
+      ? config.parent_interview_id.trim()
+      : "";
+  if (parentId) return false;
+  if (isTruthyFlag(config.standalone)) return false;
+
+  const type = normalizeToken(config.type);
+  const isRoundTwo = row.config !== null && (config.round === 2 || normalizeToken(config.round) === "2");
+  return type !== "coding" && !isRoundTwo;
+}
+
+function countCompletedLogicalInterviews(rows: readonly CountableInterviewRow[]): number {
+  let count = 0;
+  for (const row of rows) {
+    if (isCountableLogicalInterview(row)) count += 1;
+  }
+  return count;
+}
+
 function hasWrappingQuotes(value: string): boolean {
   return (
     (value.startsWith('"') && value.endsWith('"')) ||
@@ -188,6 +261,13 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  let rollbackServiceClient: ReturnType<typeof createClient> | null = null;
+  let rollbackUserId: string | null = null;
+  let rollbackInterviewId: string | null = null;
+  let rollbackRoomName: string | null = null;
+  let rollbackRoomService: { deleteRoom: (name: string) => Promise<unknown> } | null = null;
+  let rollbackCreditReserved = false;
+
   try {
     // --- JWT verification ---
     const authHeader = req.headers.get("Authorization");
@@ -207,6 +287,7 @@ Deno.serve(async (req: Request) => {
     const serviceClient = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+    rollbackServiceClient = serviceClient;
 
     // Verify the JWT and extract the user
     const { data: userData, error: userError } = await serviceClient.auth.getUser(accessToken);
@@ -267,14 +348,15 @@ Deno.serve(async (req: Request) => {
     const isPremium = profile.is_premium === true;
     const interviewCredits = typeof profile.interview_credits === "number"
       ? profile.interview_credits
-      : 3;
+      : FREE_INTERVIEW_LIMIT;
 
-    const { count: sessionCount, error: countError } = await serviceClient
+    const { data: sessionRows, error: countError } = await serviceClient
       .from("interview_sessions")
-      .select("id", { count: "exact", head: true })
-      .or(`user_id.eq.${jwtUserId},student_id.eq.${jwtUserId}`);
+      .select(COUNTABLE_INTERVIEW_SELECT)
+      .or(`user_id.eq.${jwtUserId},student_id.eq.${jwtUserId}`)
+      .eq("status", "completed");
 
-    if (countError || typeof sessionCount !== "number") {
+    if (countError || !Array.isArray(sessionRows)) {
       console.error("Failed to query interview_sessions count:", countError);
       return new Response(
         JSON.stringify({
@@ -285,15 +367,15 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const totalSessions = sessionCount;
+    const totalSessions = countCompletedLogicalInterviews(sessionRows);
 
-    if (!isPremium && (totalSessions >= 3 || interviewCredits <= 0)) {
+    if (!isPremium && (totalSessions >= FREE_INTERVIEW_LIMIT || interviewCredits <= 0)) {
       return new Response(
         JSON.stringify({
           error: "Free tier limit reached. You have completed your 3 free mock interviews.",
           code: "LIMIT_EXCEEDED",
           count: totalSessions,
-          limit: 3,
+          limit: FREE_INTERVIEW_LIMIT,
         }),
         { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -495,6 +577,10 @@ Deno.serve(async (req: Request) => {
 
     // Create the room with metadata — fails closed on errors
     const roomService = new RoomServiceClient(livekitUrl, liveKitApiKey, liveKitApiSecret);
+    rollbackUserId = jwtUserId;
+    rollbackInterviewId = interviewId;
+    rollbackRoomName = roomName;
+    rollbackRoomService = roomService;
     let roomCreated = false;
 
     try {
@@ -663,6 +749,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
+      rollbackCreditReserved = true;
       remainingCredits = creditBalance;
     }
 
@@ -688,6 +775,28 @@ Deno.serve(async (req: Request) => {
     );
 
   } catch (err) {
+    if (rollbackCreditReserved && rollbackServiceClient && rollbackUserId && rollbackInterviewId) {
+      if (rollbackRoomService && rollbackRoomName) {
+        try {
+          await rollbackRoomService.deleteRoom(rollbackRoomName);
+        } catch (deleteError) {
+          console.warn("Failed to delete room during unexpected error rollback:", deleteError);
+        }
+      }
+      try {
+        await rollbackServiceClient
+          .from("interview_sessions")
+          .update({ status: "error" })
+          .eq("id", rollbackInterviewId);
+        await rollbackServiceClient.rpc("release_interview_credit", {
+          p_user_id: rollbackUserId,
+          p_interview_id: rollbackInterviewId,
+          p_reason: "error",
+        });
+      } catch (releaseErr) {
+        console.warn("Failed to release reserved credit during unexpected error rollback:", releaseErr);
+      }
+    }
     console.error("interview-session error:", err);
     return new Response(
       JSON.stringify({ error: err instanceof Error ? err.message : "Internal server error" }),

@@ -3,6 +3,11 @@ import { AccessToken } from 'livekit-server-sdk';
 
 import { createServerSessionClient } from '@/lib/supabase-session-server';
 import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
+import {
+  COUNTABLE_INTERVIEW_SELECT,
+  FREE_INTERVIEW_LIMIT,
+  countCompletedLogicalInterviews,
+} from '@/lib/interview-credits';
 
 export const runtime = 'nodejs';
 
@@ -142,7 +147,7 @@ export async function POST(request: NextRequest) {
     const isPremium = profile.is_premium === true;
     const availableCredits = typeof profile.interview_credits === 'number'
       ? profile.interview_credits
-      : 3;
+      : FREE_INTERVIEW_LIMIT;
     const alreadyConsumed = Boolean(sessionRecord?.credit_consumed_at);
 
     // Allow reconnecting to an owned active session that already reserved/consumed a credit.
@@ -154,12 +159,13 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const { count: sessionCount, error: countError } = await adminClient
+      const { data: sessionRows, error: countError } = await adminClient
         .from('interview_sessions')
-        .select('id', { count: 'exact', head: true })
-        .or(`user_id.eq.${user.id},student_id.eq.${user.id}`);
+        .select(COUNTABLE_INTERVIEW_SELECT)
+        .or(`user_id.eq.${user.id},student_id.eq.${user.id}`)
+        .eq('status', 'completed');
 
-      if (countError || typeof sessionCount !== 'number') {
+      if (countError || !Array.isArray(sessionRows)) {
         console.error('[LiveKit Token] Failed to query interview_sessions count:', countError);
         return NextResponse.json(
           { error: 'Unable to verify interview credit usage right now. Please try again.', code: 'COUNT_CHECK_FAILED' },
@@ -167,13 +173,15 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      if (sessionCount >= 3 || availableCredits <= 0) {
+      const sessionCount = countCompletedLogicalInterviews(sessionRows);
+
+      if (sessionCount >= FREE_INTERVIEW_LIMIT || availableCredits <= 0) {
         return NextResponse.json(
           {
             error: 'Free tier limit reached. You have completed your 3 free mock interviews.',
             code: 'LIMIT_EXCEEDED',
             count: sessionCount,
-            limit: 3,
+            limit: FREE_INTERVIEW_LIMIT,
           },
           { status: 403 },
         );

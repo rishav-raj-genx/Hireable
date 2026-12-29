@@ -18,6 +18,12 @@ import {
 import type { CandidateProfileReviewRecord, UserProfile } from '@/types';
 import type { ReadinessScore } from '@/types';
 import { normalizeReadinessScore } from '@/lib/data-adapters';
+import {
+  COUNTABLE_INTERVIEW_SELECT,
+  FREE_INTERVIEW_LIMIT,
+  computeEffectiveFreeCredits,
+  countCompletedLogicalInterviews,
+} from '@/lib/interview-credits';
 
 interface ProfileState {
   profile: UserProfile | null;
@@ -86,16 +92,21 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
         supabase.from('candidate_profile_reviews').select('*').eq('student_id', userId).maybeSingle(),
         supabase.from('readiness_scores').select('*').eq('student_id', userId).maybeSingle(),
-        supabase.from('interview_sessions').select('id', { count: 'exact', head: true }).or(`user_id.eq.${userId},student_id.eq.${userId}`),
+        supabase
+          .from('interview_sessions')
+          .select(COUNTABLE_INTERVIEW_SELECT)
+          .or(`user_id.eq.${userId},student_id.eq.${userId}`)
+          .eq('status', 'completed'),
       ]);
       if (profileResponse.error) throw profileResponse.error;
       if (reviewResponse.error && reviewResponse.error.code !== 'PGRST116') throw reviewResponse.error;
       if (readinessResponse.error && readinessResponse.error.code !== 'PGRST116') throw readinessResponse.error;
       const profile = normalizeUserProfile(profileResponse.data as unknown);
       if (!profile) throw new Error('The candidate profile response was invalid.');
-      const sessionCount = typeof sessionCountResponse?.count === 'number' ? sessionCountResponse.count : 0;
-      const rawCredits = typeof profile.interviewCredits === 'number' ? profile.interviewCredits : 3;
-      const effectiveCredits = Math.max(0, Math.min(rawCredits, 3 - sessionCount));
+      const sessionRows = Array.isArray(sessionCountResponse?.data) ? sessionCountResponse.data : [];
+      const sessionCount = countCompletedLogicalInterviews(sessionRows);
+      const rawCredits = typeof profile.interviewCredits === 'number' ? profile.interviewCredits : FREE_INTERVIEW_LIMIT;
+      const effectiveCredits = computeEffectiveFreeCredits(rawCredits, sessionCount);
       profile.interviewCredits = effectiveCredits;
       profile.interviewCount = sessionCount;
       set({

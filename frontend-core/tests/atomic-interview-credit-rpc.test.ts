@@ -95,7 +95,15 @@ describe('Issue #13: atomic consume_interview_credit RPC, fail-closed handling, 
       }
       return {
         select: () => ({
-          or: async () => ({ count: 2, error: null }),
+          or: () => ({
+            eq: async () => ({
+              data: [
+                { id: 'r1_1', status: 'completed', config: { type: 'voice', round: 1 } },
+                { id: 'r1_2', status: 'completed', config: { type: 'voice', round: 1 } },
+              ],
+              error: null,
+            }),
+          }),
         }),
         insert: async (row: Record<string, unknown>) => {
           insertedIds.push(String(row.id));
@@ -144,8 +152,8 @@ describe('Issue #13: atomic consume_interview_credit RPC, fail-closed handling, 
     const profileUpdateSpy = vi.fn();
     const sessionUpdateSpy = vi.fn(() => ({ eq: async () => ({ error: null }) }));
 
-    let countResult: { count: number | null; error: { message: string } | null } = {
-      count: null,
+    let countResult: { data: Array<Record<string, unknown>> | null; error: { message: string } | null } = {
+      data: null,
       error: { message: 'connection reset' },
     };
 
@@ -172,7 +180,9 @@ describe('Issue #13: atomic consume_interview_credit RPC, fail-closed handling, 
       }
       return {
         select: () => ({
-          or: async () => countResult,
+          or: () => ({
+            eq: async () => countResult,
+          }),
         }),
         insert: insertSpy,
         update: sessionUpdateSpy,
@@ -194,7 +204,7 @@ describe('Issue #13: atomic consume_interview_credit RPC, fail-closed handling, 
     expect(hoisted.adminRpc).not.toHaveBeenCalled();
 
     // 2. Empty LiveKit token fails closed with 502 and does not call RPC.
-    countResult = { count: 0, error: null };
+    countResult = { data: [], error: null };
     hoisted.toJwt.mockResolvedValueOnce('');
     const emptyTokenRes = await POST(makeReq());
     expect(emptyTokenRes.status).toBe(502);
@@ -255,7 +265,16 @@ describe('Issue #13: atomic consume_interview_credit RPC, fail-closed handling, 
       }
       return {
         select: () => ({
-          or: async () => ({ count: 3, error: null }),
+          or: () => ({
+            eq: async () => ({
+              data: [
+                { id: 'r1_1', status: 'completed', config: { type: 'voice', round: 1 } },
+                { id: 'r1_2', status: 'completed', config: { type: 'voice', round: 1 } },
+                { id: 'r1_3', status: 'completed', config: { type: 'voice', round: 1 } },
+              ],
+              error: null,
+            }),
+          }),
         }),
       };
     });

@@ -195,12 +195,53 @@ export async function POST(request: NextRequest) {
     }
 
     if (finalStatus !== 'completed') {
+      let creditReleased = false;
+      let remainingCredits: number | undefined;
+      try {
+        const { data: releasedBalance, error: releaseError } = await adminClient.rpc(
+          'release_interview_credit',
+          {
+            p_user_id: user.id,
+            p_interview_id: interviewId,
+            p_reason: 'abandoned',
+          },
+        );
+        if (releaseError) {
+          console.warn('[Session Complete] Failed to release reserved interview credit:', releaseError);
+        } else if (typeof releasedBalance === 'number') {
+          creditReleased = true;
+          remainingCredits = releasedBalance;
+        }
+      } catch (releaseErr) {
+        console.warn('[Session Complete] Unexpected error releasing interview credit:', releaseErr);
+      }
+
       return NextResponse.json({
         success: true,
         interviewId,
         status: finalStatus,
         finalScore,
+        creditReleased,
+        ...(remainingCredits !== undefined ? { remainingCredits } : {}),
       });
+    }
+
+    let creditCommitted = false;
+    try {
+      const { data: committed, error: commitError } = await adminClient.rpc(
+        'commit_interview_credit',
+        {
+          p_user_id: user.id,
+          p_interview_id: interviewId,
+        },
+      );
+      if (commitError) {
+        console.warn('[Session Complete] Failed to commit interview credit:', commitError);
+      } else {
+        creditCommitted = committed === true;
+      }
+    } catch (commitErr) {
+      console.warn('[Session Complete] Unexpected error committing interview credit:', commitErr);
     }
 
     // PHASE 3: MASTER SCORE RECALCULATION
@@ -330,6 +371,7 @@ export async function POST(request: NextRequest) {
       vivaScore,
       ideScore,
       newMockScore,
+      creditCommitted,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error completing session';
