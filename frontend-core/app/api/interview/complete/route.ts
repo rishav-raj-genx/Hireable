@@ -180,7 +180,6 @@ export async function POST(request: NextRequest) {
       .from('interview_sessions')
       .update({
         status: finalStatus,
-        interview_score: finalScore,
         transcript: normalizedTranscript,
         code_history: codeHistory,
         viva_scores: vivaScores,

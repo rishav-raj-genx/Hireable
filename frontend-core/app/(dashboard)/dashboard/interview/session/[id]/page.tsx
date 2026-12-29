@@ -75,6 +75,12 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
 
   const [connectionAttempted, setConnectionAttempted] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [unsavedCompletion, setUnsavedCompletion] = useState<{
+    payload: LiveKitResultsPayload;
+    transcript: LiveKitResultsPayload['transcript'];
+    errorMessage: string;
+    isRetrying: boolean;
+  } | null>(null);
   const finishTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const isLiveKitId = id.startsWith('intv_');
@@ -134,20 +140,10 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
     includeCoding?: boolean;
   } | null>(null);
 
-  const handleResults = useCallback(async (p: LiveKitResultsPayload) => {
-    if (finishTimeoutRef.current) {
-      clearTimeout(finishTimeoutRef.current);
-      finishTimeoutRef.current = null;
-    }
-    await finalizeRecording();
-
-    // Deep state saving to backend database
-    const transcriptTurns = p.transcript && p.transcript.length > 0
-      ? p.transcript
-      : liveKitStore.currentInterview?.transcripts || [];
-
-    let persisted = false;
-    let vivaCompleted = false;
+  const persistCompletion = useCallback(async (
+    resultsPayload: LiveKitResultsPayload,
+    transcriptTurns: LiveKitResultsPayload['transcript'],
+  ) => {
     try {
       const response = await fetch('/api/interview/complete', {
         method: 'POST',
@@ -155,43 +151,82 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
         body: JSON.stringify({
           interviewId: id,
           transcript: transcriptTurns,
-          vivaScores: p,
-          result: p,
+          vivaScores: resultsPayload,
+          result: resultsPayload,
           status: 'completed',
         }),
       });
       const completionPayload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
-        throw new Error(readCompletionError(completionPayload) ?? 'Interview completion could not be persisted.');
+        const errorMessage =
+          readCompletionError(completionPayload)
+          ?? 'Interview completion could not be persisted.';
+        setUnsavedCompletion({
+          payload: resultsPayload,
+          transcript: transcriptTurns,
+          errorMessage,
+          isRetrying: false,
+        });
+        toast.error(errorMessage);
+        return;
       }
-      persisted = true;
-      vivaCompleted = readCompletionStatus(completionPayload) === 'completed';
-    } catch (saveErr) {
-      toast.error(saveErr instanceof Error ? saveErr.message : 'Interview completion could not be persisted.');
-    }
 
-    if (typeof window !== 'undefined') {
-      sessionStorage.setItem(`interview_result_${id}`, JSON.stringify(p));
-      localStorage.setItem(`interview_result_${id}`, JSON.stringify(p));
+      const vivaCompleted = readCompletionStatus(completionPayload) === 'completed';
+      setUnsavedCompletion(null);
+
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(`interview_result_${id}`, JSON.stringify(resultsPayload));
+        localStorage.setItem(`interview_result_${id}`, JSON.stringify(resultsPayload));
+      }
+      liveKitStore.setResults(resultsPayload);
+      if (vivaCompleted) {
+        markRound1Completed(user?.id);
+        if (user?.id) {
+          void useProfileStore.getState().analyze(user.id);
+        }
+        toast.success(
+          sessionMeta?.roundFormat === 'viva_then_coding' || sessionMeta?.includeCoding === true
+            ? 'Interview completed. Coding IDE round is ready.'
+            : 'Interview completed. Your results are ready.'
+        );
+      } else {
+        toast.warning('Interview ended without a completed score. Review the session status.');
+      }
+      router.push(`/dashboard/interview/results/${id}`);
+    } catch (saveErr) {
+      const errorMessage = saveErr instanceof Error
+        ? saveErr.message
+        : 'Interview completion could not be persisted.';
+      setUnsavedCompletion({
+        payload: resultsPayload,
+        transcript: transcriptTurns,
+        errorMessage,
+        isRetrying: false,
+      });
+      toast.error(errorMessage);
     }
-    liveKitStore.setResults(p);
-    if (persisted && vivaCompleted) {
-      markRound1Completed(user?.id);
+  }, [id, liveKitStore, router, sessionMeta?.includeCoding, sessionMeta?.roundFormat, user?.id]);
+
+  const handleResults = useCallback(async (p: LiveKitResultsPayload) => {
+    if (finishTimeoutRef.current) {
+      clearTimeout(finishTimeoutRef.current);
+      finishTimeoutRef.current = null;
     }
-    if (persisted && vivaCompleted && user?.id) {
-      void useProfileStore.getState().analyze(user.id);
-    }
-    if (persisted && vivaCompleted) {
-      toast.success(
-        sessionMeta?.roundFormat === 'viva_then_coding' || sessionMeta?.includeCoding === true
-          ? 'Interview completed. Coding IDE round is ready.'
-          : 'Interview completed. Your results are ready.'
-      );
-    } else {
-      toast.warning('Interview ended. Results are available, though session completion could not be persisted.');
-    }
-    router.push(`/dashboard/interview/results/${id}`);
-  }, [finalizeRecording, id, liveKitStore, router, sessionMeta?.includeCoding, sessionMeta?.roundFormat, user?.id]);
+    setIsFinishing(false);
+    await finalizeRecording();
+
+    const transcriptTurns = p.transcript && p.transcript.length > 0
+      ? p.transcript
+      : liveKitStore.currentInterview?.transcripts || [];
+
+    await persistCompletion(p, transcriptTurns);
+  }, [finalizeRecording, liveKitStore.currentInterview?.transcripts, persistCompletion]);
+
+  const handleRetryCompletion = useCallback(async () => {
+    if (!unsavedCompletion || unsavedCompletion.isRetrying) return;
+    setUnsavedCompletion((prev) => (prev ? { ...prev, isRetrying: true } : null));
+    await persistCompletion(unsavedCompletion.payload, unsavedCompletion.transcript);
+  }, [persistCompletion, unsavedCompletion]);
 
   useEffect(() => {
     if (!id) return;
@@ -484,6 +519,63 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
     return null;
   }
 
+  if (unsavedCompletion) {
+    const retainedTurns = unsavedCompletion.transcript?.length ?? 0;
+    return (
+      <div className="mx-auto max-w-2xl">
+        <Card role="alert" className="rounded-2xl border border-amber-900/50 bg-amber-950/20 shadow-none">
+          <CardContent className="flex flex-col items-center justify-center gap-4 py-14 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-amber-900/50 bg-amber-950/40">
+              <AlertCircle className="h-7 w-7 text-amber-400" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold text-stone-100">
+                Interview results not saved yet
+              </h2>
+              <p className="max-w-md text-xs text-stone-300">
+                {unsavedCompletion.errorMessage}
+              </p>
+              <p className="max-w-md text-[11px] text-stone-400">
+                Your session has not been marked completed on the server
+                {retainedTurns > 0 ? ` (${retainedTurns} transcript turns kept for retry)` : ''}.
+                Retry saving before leaving this page.
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 pt-2">
+              <Button
+                type="button"
+                disabled={unsavedCompletion.isRetrying}
+                onClick={() => void handleRetryCompletion()}
+                className="bg-[#D93829] text-xs font-semibold text-white hover:bg-[#C22F21] disabled:opacity-60"
+              >
+                {unsavedCompletion.isRetrying && (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                )}
+                {unsavedCompletion.isRetrying ? 'Retrying save…' : 'Retry saving results'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => router.push('/dashboard/interview')}
+                className="border-stone-800 bg-stone-900 text-xs text-stone-200 hover:bg-stone-800"
+              >
+                Back to interviews
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => router.push('/dashboard')}
+                className="text-xs text-stone-400 hover:bg-stone-800 hover:text-stone-200"
+              >
+                Return to dashboard
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (isTextMode) {
     return (
       <div className="mx-auto max-w-4xl space-y-6">
@@ -496,51 +588,7 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
           experienceLevel={sessionMeta?.experienceLevel}
           userId={user?.id}
           onFinish={async (resultsPayload) => {
-            let persisted = false;
-            let vivaCompleted = false;
-            try {
-              const response = await fetch('/api/interview/complete', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  interviewId: id,
-                  transcript: resultsPayload.transcript || [],
-                  vivaScores: resultsPayload,
-                  result: resultsPayload,
-                  status: 'completed',
-                }),
-              });
-              const completionPayload: unknown = await response.json().catch(() => null);
-              if (!response.ok) {
-                throw new Error(readCompletionError(completionPayload) ?? 'Interview completion could not be persisted.');
-              }
-              persisted = true;
-              vivaCompleted = readCompletionStatus(completionPayload) === 'completed';
-            } catch (saveErr) {
-              toast.error(saveErr instanceof Error ? saveErr.message : 'Interview completion could not be persisted.');
-            }
-
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(`interview_result_${id}`, JSON.stringify(resultsPayload));
-              localStorage.setItem(`interview_result_${id}`, JSON.stringify(resultsPayload));
-            }
-            if (persisted && vivaCompleted) markRound1Completed(user?.id);
-            liveKitStore.setResults(resultsPayload);
-
-            if (persisted && vivaCompleted && user?.id) {
-              void useProfileStore.getState().analyze(user.id);
-            }
-
-            if (persisted && vivaCompleted) {
-              toast.success(
-                sessionMeta?.roundFormat === 'viva_then_coding' || sessionMeta?.includeCoding === true
-                  ? 'Interview completed. Coding IDE round is ready.'
-                  : 'Interview completed. Your results are ready.'
-              );
-            } else {
-              toast.warning('Interview ended. Results are available, though session completion could not be persisted.');
-            }
-            router.push(`/dashboard/interview/results/${id}`);
+            await persistCompletion(resultsPayload, resultsPayload.transcript || []);
           }}
           onAbandon={() => {
             router.push('/dashboard/interview');
