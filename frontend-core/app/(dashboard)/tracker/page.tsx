@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { BriefcaseBusiness, KanbanSquare, Loader2, Plus, X } from 'lucide-react';
 import { toast } from '@/lib/toast';
@@ -27,20 +27,29 @@ export default function TrackerPage() {
   const addModalRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  const openAddModal = () => {
-    returnFocusRef.current = document.activeElement as HTMLElement | null;
+  const openAddModal = useCallback(() => {
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setIsAddModalOpen(true);
-  };
-  const closeAddModal = () => {
+  }, []);
+  const closeAddModal = useCallback(() => {
     setIsAddModalOpen(false);
-    returnFocusRef.current?.focus();
-  };
+    const target = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (target && target.isConnected) {
+      target.focus();
+    }
+  }, []);
 
   useEffect(() => {
     if (!isAddModalOpen) return;
-    addModalRef.current
-      ?.querySelector<HTMLElement>('input, select, textarea, button')
-      ?.focus();
+    const container = addModalRef.current;
+    const initialFocus =
+      container?.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+      ) ??
+      container?.querySelector<HTMLElement>('button:not([disabled]), a[href]');
+    initialFocus?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         closeAddModal();
@@ -49,24 +58,28 @@ export default function TrackerPage() {
       if (event.key !== 'Tab' || !addModalRef.current) return;
       const focusable = Array.from(
         addModalRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input, select, textarea, a[href]',
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])',
         ),
       );
       if (focusable.length === 0) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const active = document.activeElement;
+      const isInside = active instanceof Node && addModalRef.current.contains(active);
+      if (!isInside) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && active === last) {
         event.preventDefault();
         first.focus();
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAddModalOpen]);
+  }, [closeAddModal, isAddModalOpen]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [form, setForm] = useState<{
     company: string;
