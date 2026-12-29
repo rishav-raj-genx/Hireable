@@ -121,3 +121,19 @@ def test_scorer_failure_still_persists_raw_transcript() -> None:
     ]
     assert store.saved_result is result
     assert result.is_fallback is True
+
+
+def test_finalizer_deduplicates_consecutive_identical_replayed_turns() -> None:
+    finalizer = InterviewFinalizer(InterviewContext(skills=["Python"]), CountingLLM())
+    finalizer.record("assistant", "Describe your project.")
+    finalizer.record("user", "I checked fifteen invoices.")
+    finalizer.record("student", "  I checked   fifteen invoices. ")
+    finalizer.record("assistant", "What about retries?")
+    finalizer.record("student", "I checked fifteen invoices.")
+
+    assert [(t.speaker, t.text) for t in finalizer.transcript] == [
+        ("ai", "Describe your project."),
+        ("student", "I checked fifteen invoices."),
+        ("ai", "What about retries?"),
+        ("student", "I checked fifteen invoices."),
+    ]

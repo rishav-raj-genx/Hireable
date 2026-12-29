@@ -37,7 +37,18 @@ class InterviewFinalizer:
     def record(self, role: str, text: str, timestamp_sec: float | None = None) -> None:
         speaker = "student" if role in {"student", "user"} else "ai"
         cleaned = text.strip()
-        if cleaned and len(self.transcript) < self.MAX_TRANSCRIPT_TURNS:
+        if not cleaned:
+            return
+        with self._lock:
+            if len(self.transcript) >= self.MAX_TRANSCRIPT_TURNS:
+                return
+            if self.transcript:
+                last = self.transcript[-1]
+                if (
+                    last.speaker == speaker
+                    and " ".join(last.text.lower().split()) == " ".join(cleaned.lower().split())
+                ):
+                    return
             ts = timestamp_sec if timestamp_sec is not None else round(time.monotonic() - self._start_time, 1)
             turn_id = len(self.transcript) + 1
             self.transcript.append(

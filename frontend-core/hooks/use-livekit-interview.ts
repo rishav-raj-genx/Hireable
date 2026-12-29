@@ -1292,21 +1292,41 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
       const textToRecord = (answerText ?? currentCandidateAnswer).trim();
 
       if (textToRecord) {
+        const previousActive = transcriptsRef.current.find((item) => item.id === 'student_voice_active');
+        const matchesActive = Boolean(previousActive && previousActive.text.trim() === textToRecord);
+        const now = Date.now();
         const candidateEntry: LiveKitTranscriptEntry = {
-          id: `ans_${Date.now()}`,
+          ...(matchesActive && previousActive
+            ? {
+                ...(previousActive.rawSttText !== undefined ? { rawSttText: previousActive.rawSttText } : {}),
+                ...(previousActive.correctedText !== undefined ? { correctedText: previousActive.correctedText } : {}),
+                ...(previousActive.sttConfidence !== undefined ? { sttConfidence: previousActive.sttConfidence } : {}),
+                ...(previousActive.sttAlternatives !== undefined ? { sttAlternatives: previousActive.sttAlternatives } : {}),
+                ...(previousActive.disputedFacts !== undefined ? { disputedFacts: previousActive.disputedFacts } : {}),
+                ...(previousActive.correction !== undefined ? { correction: previousActive.correction } : {}),
+                ...(previousActive.markingDeferred !== undefined ? { markingDeferred: previousActive.markingDeferred } : {}),
+              }
+            : {}),
+          id: `ans_${now}`,
           speaker: 'student',
           text: textToRecord,
           final: true,
-          timestamp: Date.now(),
+          timestamp: now,
         };
-        addTranscript(candidateEntry);
-        optionsRef.current.onTranscript?.({
-          id: candidateEntry.id,
-          speaker: 'student',
-          text: textToRecord,
-          final: true,
-          timestamp: Date.now(),
+        setTranscripts((prev) => {
+          const activeIndex = prev.findIndex((item) => item.id === 'student_voice_active');
+          let updated: LiveKitTranscriptEntry[];
+          if (activeIndex !== -1) {
+            updated = [...prev];
+            updated[activeIndex] = candidateEntry;
+            updated = updated.filter((item) => item.id !== 'student_voice_active');
+          } else {
+            updated = [...prev, candidateEntry];
+          }
+          transcriptsRef.current = updated;
+          return updated;
         });
+        optionsRef.current.onTranscript?.(candidateEntry);
       }
 
       setCurrentCandidateAnswer('');
@@ -1346,7 +1366,7 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
         });
       }
     },
-    [addTranscript, currentCandidateAnswer, markLatencyStage, presentQuestionIndex, speakInterviewerAudio, stopListeningToCandidate]
+    [currentCandidateAnswer, markLatencyStage, presentQuestionIndex, speakInterviewerAudio, stopListeningToCandidate]
   );
 
   const compileResultsNow = useCallback(() => {

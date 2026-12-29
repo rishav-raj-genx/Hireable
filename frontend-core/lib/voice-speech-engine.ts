@@ -1300,6 +1300,54 @@ export function isBargeInUtterance(
   return tokenizeForEchoCheck(cleaned).length >= 2;
 }
 
+export function mergeTranscriptSegments(existing: string, incoming: string): string {
+  const left = existing.trim();
+  const right = incoming.trim();
+  if (!left) return right;
+  if (!right) return left;
+
+  const normalize = (value: string): string => value.toLowerCase().replace(/\s+/g, ' ').trim();
+  const leftNorm = normalize(left);
+  const rightNorm = normalize(right);
+  const leftWords = left.split(/\s+/);
+  const rightWords = right.split(/\s+/);
+  const leftWordsNorm = leftNorm.split(' ');
+  const rightWordsNorm = rightNorm.split(' ');
+
+  if (leftNorm === rightNorm && rightWordsNorm.length >= 2) {
+    return left;
+  }
+  if (
+    leftWordsNorm.length >= 2 &&
+    (rightNorm.startsWith(`${leftNorm} `) || rightNorm === leftNorm)
+  ) {
+    return right;
+  }
+  if (
+    rightWordsNorm.length >= 2 &&
+    leftNorm.endsWith(` ${rightNorm}`)
+  ) {
+    return left;
+  }
+
+  const maxOverlap = Math.min(leftWordsNorm.length, rightWordsNorm.length);
+  for (let overlap = maxOverlap; overlap >= 2; overlap -= 1) {
+    let matches = true;
+    for (let i = 0; i < overlap; i += 1) {
+      if (leftWordsNorm[leftWordsNorm.length - overlap + i] !== rightWordsNorm[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      const remainder = rightWords.slice(overlap).join(' ');
+      return remainder ? `${left} ${remainder}` : left;
+    }
+  }
+
+  return `${left} ${right}`;
+}
+
 export class BrowserSpeechRecognizer {
   private recognition: SpeechRecognitionInstance | null = null;
   private isListening = false;
@@ -1309,6 +1357,8 @@ export class BrowserSpeechRecognizer {
   private onSpeechActivityCallback: (() => void) | null = null;
   private restartTimeout: number | null = null;
   private accumulatedFinalText = '';
+  private lastInterimText = '';
+  private finalizedByIndex = new Map<number, string>();
   private currentFullTranscript = '';
   private consecutiveErrors = 0;
   private lastSyncError: string | null = null;
@@ -1374,18 +1424,24 @@ export class BrowserSpeechRecognizer {
         for (let i = startIdx; i < event.results.length; ++i) {
           const item = event.results[i];
           const alternatives = extractTranscriptAlternatives(item);
-          const text = alternatives[0]?.text || '';
+          const text = (alternatives[0]?.text || '').trim();
+          if (!text) continue;
+          const normalizedText = text.toLowerCase().replace(/\s+/g, ' ');
           const disputed = detectAmbiguousNumberFacts(alternatives);
+          if (item.isFinal) {
+            if (this.finalizedByIndex.get(i) === normalizedText) {
+              continue;
+            }
+            this.finalizedByIndex.set(i, normalizedText);
+            newFinalText = mergeTranscriptSegments(newFinalText, text);
+          } else {
+            interimText = mergeTranscriptSegments(interimText, text);
+          }
           if (alternatives.length > 0) {
             latestAlternatives = alternatives;
           }
           if (disputed.length > 0) {
             latestDisputedFacts = [...latestDisputedFacts, ...disputed];
-          }
-          if (item.isFinal) {
-            newFinalText += (newFinalText ? ' ' : '') + text.trim();
-          } else {
-            interimText += (interimText ? ' ' : '') + text.trim();
           }
         }
 
@@ -1394,13 +1450,16 @@ export class BrowserSpeechRecognizer {
         }
 
         if (newFinalText) {
-          this.accumulatedFinalText = (this.accumulatedFinalText ? this.accumulatedFinalText + ' ' : '') + newFinalText;
+          this.accumulatedFinalText = mergeTranscriptSegments(this.accumulatedFinalText, newFinalText);
         }
+        this.lastInterimText = interimText;
 
-        const completeText = (this.accumulatedFinalText + (interimText ? ' ' + interimText : '')).trim();
+        const completeText = interimText
+          ? mergeTranscriptSegments(this.accumulatedFinalText, interimText)
+          : this.accumulatedFinalText;
         this.currentFullTranscript = completeText;
 
-        if (this.onTranscriptCallback && completeText) {
+        if (this.onTranscriptCallback && completeText && (newFinalText || interimText)) {
           const meta: SpeechTranscriptMeta = {
             alternatives: latestAlternatives,
             ...(latestAlternatives[0]?.confidence !== undefined
@@ -1424,6 +1483,8 @@ export class BrowserSpeechRecognizer {
 
         // Permission denials must fail immediately and never retry in a loop
         if (err === 'not-allowed' || err === 'service-not-allowed') {
+          this.commitInterim();
+          this.finalizedByIndex.clear();
           this.lastSyncError = err;
           this.isListening = false;
           this.isRecognitionActive = false;
@@ -1435,18 +1496,25 @@ export class BrowserSpeechRecognizer {
           return;
         }
 
-        // If network error occurred, discard the instance so a fresh WebSocket is created next time
+        // Preserve uncommitted interim text before tearing down the instance on network/capture errors
         if (err === 'network') {
+          this.commitInterim();
+          this.finalizedByIndex.clear();
           try {
             this.recognition?.abort();
           } catch {
             // Safe ignore
           }
           this.recognition = null;
+          this.isRecognitionActive = false;
+        } else if (err === 'audio-capture') {
+          this.commitInterim();
+          this.finalizedByIndex.clear();
+          this.isRecognitionActive = false;
         }
 
-        // Only alert on persistent permission or fatal issues
-        if (err === 'audio-capture' || this.consecutiveErrors >= 3) {
+        // Surface network, audio-capture, and repeated errors immediately so callers can inform the candidate
+        if (err === 'network' || err === 'audio-capture' || this.consecutiveErrors >= 3) {
           this.lastSyncError = err;
           this.onErrorCallback?.(err);
         }
@@ -1456,7 +1524,11 @@ export class BrowserSpeechRecognizer {
         }
       };
 
-      this.recognition.onend = () => {
+      const currentInstance = this.recognition;
+      currentInstance.onend = () => {
+        if (this.recognition !== currentInstance) return;
+        this.commitInterim();
+        this.finalizedByIndex.clear();
         this.isRecognitionActive = false;
         // If not already waiting for an error backoff, schedule restart
         if (this.isListening && this.restartTimeout === null) {
@@ -1536,6 +1608,14 @@ export class BrowserSpeechRecognizer {
     }
   }
 
+  private commitInterim(): void {
+    const trimmed = this.lastInterimText.trim();
+    if (!trimmed) return;
+    this.accumulatedFinalText = mergeTranscriptSegments(this.accumulatedFinalText, trimmed);
+    this.lastInterimText = '';
+    this.currentFullTranscript = this.accumulatedFinalText;
+  }
+
   public isSupported(): boolean {
     if (typeof window === 'undefined') return false;
     const windowRef = window as unknown as Record<string, unknown>;
@@ -1543,8 +1623,11 @@ export class BrowserSpeechRecognizer {
   }
 
   public resetTranscript(seedText = ''): void {
-    this.accumulatedFinalText = seedText.trim();
-    this.currentFullTranscript = seedText.trim();
+    const cleaned = seedText.trim();
+    this.accumulatedFinalText = cleaned;
+    this.lastInterimText = '';
+    this.finalizedByIndex.clear();
+    this.currentFullTranscript = cleaned;
   }
 
   public getAccumulatedText(): string {
@@ -1577,6 +1660,8 @@ export class BrowserSpeechRecognizer {
   }
 
   public stop(): void {
+    this.commitInterim();
+    this.finalizedByIndex.clear();
     this.isListening = false;
     if (this.restartTimeout !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.restartTimeout);
