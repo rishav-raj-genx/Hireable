@@ -244,7 +244,7 @@ function ApplicationCard({
         value={currentStatus}
         onValueChange={(value: ApplicationStatus) => void onMove(application.id, value)}
       >
-        <SelectTrigger className="mt-2.5 h-7 border-stone-800 bg-stone-950/80 text-xs text-stone-300 focus:ring-[#D93829]">
+        <SelectTrigger aria-label={`Status for ${application.jobTitle} at ${application.company}`} className="mt-2.5 h-7 border-stone-800 bg-stone-950/80 text-xs text-stone-300 focus:ring-[#D93829]">
           <SelectValue />
         </SelectTrigger>
         <SelectContent className="border-stone-800 bg-[#28201E] text-stone-200">
