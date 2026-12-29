@@ -141,7 +141,10 @@ function toIsoTimestamptz(value: string, label: string): string {
 export function statusAppliedAt(status: ApplicationStatus, date: string): string | null {
   if (status === 'saved') return null;
   const trimmed = date.trim();
-  if (!trimmed) return new Date().toISOString();
+  if (!trimmed) {
+    if (status === 'withdrawn' || status === 'archived') return null;
+    return new Date().toISOString();
+  }
   return toIsoTimestamptz(trimmed, 'application date');
 }
 

@@ -171,7 +171,9 @@ export type ApplicationStatus =
   | 'interview'
   | 'interviewing'
   | 'offer'
-  | 'rejected';
+  | 'rejected'
+  | 'withdrawn'
+  | 'archived';
 
 export const KANBAN_COLUMNS: Array<{ id: ApplicationStatus; label: string }> = [
   { id: 'saved', label: 'Saved' },
@@ -180,6 +182,12 @@ export const KANBAN_COLUMNS: Array<{ id: ApplicationStatus; label: string }> = [
   { id: 'interview', label: 'Interview' },
   { id: 'offer', label: 'Offer' },
   { id: 'rejected', label: 'Rejected' },
+];
+
+export const APPLICATION_STATUS_OPTIONS: Array<{ id: ApplicationStatus; label: string }> = [
+  ...KANBAN_COLUMNS,
+  { id: 'withdrawn', label: 'Withdrawn' },
+  { id: 'archived', label: 'Archived' },
 ];
 
 export interface JobApplication {

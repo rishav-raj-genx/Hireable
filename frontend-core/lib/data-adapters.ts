@@ -181,7 +181,17 @@ export function normalizeDiscoveredJobs(value: unknown): JobPosting[] {
 }
 
 export function isApplicationStatus(value: string): value is ApplicationStatus {
-  return ['saved', 'applied', 'shortlisted', 'interview', 'interviewing', 'offer', 'rejected'].includes(value);
+  return [
+    'saved',
+    'applied',
+    'shortlisted',
+    'interview',
+    'interviewing',
+    'offer',
+    'rejected',
+    'withdrawn',
+    'archived',
+  ].includes(value);
 }
 
 export function normalizeApplicationStatus(value: unknown): ApplicationStatus {

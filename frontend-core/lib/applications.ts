@@ -15,6 +15,8 @@ const APPLICATION_STATUS_RANK: Record<ApplicationStatus, number> = {
   interviewing: 3,
   offer: 4,
   rejected: 5,
+  withdrawn: 6,
+  archived: 7,
 };
 
 export function normalizeApplicationField(value: string | undefined): string {
@@ -113,6 +115,36 @@ export function isConfirmedStage(status: ApplicationStatus): boolean {
 export function formatApplicationStageLabel(status: ApplicationStatus): string {
   if (status === 'interview' || status === 'interviewing') return 'Interview';
   return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+export function isInactiveApplicationStatus(status: ApplicationStatus): boolean {
+  return status === 'withdrawn' || status === 'archived';
+}
+
+export function isClosedPostingStatus(publicationStatus: unknown): boolean {
+  if (typeof publicationStatus !== 'string') return false;
+  const normalized = publicationStatus.trim().toLowerCase();
+  return normalized === 'closed' || normalized === 'retired' || normalized === 'unpublished';
+}
+
+export function buildPracticeInterviewHref(application: Pick<JobApplication, 'jobTitle' | 'company' | 'jobId'>): string {
+  const params = new URLSearchParams();
+  if (application.jobTitle.trim()) params.set('role', application.jobTitle.trim());
+  if (application.company.trim()) params.set('company', application.company.trim());
+  if (application.jobId?.trim()) params.set('jobId', application.jobId.trim());
+  const query = params.toString();
+  return query ? `/dashboard/interview?${query}` : '/dashboard/interview';
+}
+
+export function safeApplicationUrl(url?: string): string | null {
+  if (!url || !url.trim()) return null;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function openExternalPosting(url: string): boolean {
