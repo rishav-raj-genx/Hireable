@@ -251,6 +251,14 @@ export interface ReadinessScore {
   updatedAt?: string;
 }
 
+export interface ReviewFinding {
+  path: string;
+  evidence: string;
+  why_it_matters: string;
+  fix: string;
+  retest: string;
+}
+
 export interface ResumeReviewResult {
   score: number;
   page_count: number;
@@ -260,11 +268,13 @@ export interface ResumeReviewResult {
   has_spelling_or_grammar_issues: boolean;
   spelling_grammar_issues: string[];
   specific_fixes: string[];
+  findings?: ReviewFinding[];
 }
 
 export interface GithubReviewResult {
   score: number;
   specific_fixes: string[];
+  findings?: ReviewFinding[];
 }
 
 export interface LinkedInReviewResult {
@@ -272,6 +282,7 @@ export interface LinkedInReviewResult {
   has_complete_profile: boolean;
   skills_relevant: boolean;
   suggested_rewrites: string[];
+  findings?: ReviewFinding[];
 }
 
 export interface CandidateProfileReview {

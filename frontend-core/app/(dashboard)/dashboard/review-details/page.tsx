@@ -26,6 +26,8 @@ import { Badge } from '@/components/ui/badge';
 import { useAuthStore } from '@/stores/auth-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { supabase } from '@/lib/supabase-client';
+import { ReviewFindingsList } from '@/components/profile/review-findings-list';
+import type { ReviewFinding } from '@/types';
 import { toast } from 'sonner';
 
 interface RawReviewResult {
@@ -38,6 +40,7 @@ interface RawReviewResult {
     has_spelling_or_grammar_issues?: boolean;
     spelling_grammar_issues?: string[];
     specific_fixes?: string[];
+    findings?: ReviewFinding[];
     has_github_link?: boolean;
     has_leetcode_link?: boolean;
     has_project_links?: boolean;
@@ -45,6 +48,7 @@ interface RawReviewResult {
   github_review?: {
     score?: number;
     specific_fixes?: string[];
+    findings?: ReviewFinding[];
     pinned_repos_count?: number;
     has_recent_commits?: boolean;
     has_committed_secrets?: boolean;
@@ -58,6 +62,7 @@ interface RawReviewResult {
     has_photo?: boolean;
     photo_detected?: boolean;
     suggested_rewrites?: string[];
+    findings?: ReviewFinding[];
     headline_critique?: string;
   };
   scores?: Record<string, number>;
@@ -290,21 +295,16 @@ export default function ReviewDetailsPage() {
               )}
 
               {/* Specific Fixes */}
-              {Boolean(resume?.specific_fixes?.length) && (
+              {Boolean(resume?.findings?.length || resume?.specific_fixes?.length) && (
                 <div className="space-y-2 pt-2">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-stone-400">
                     Actionable Resume Improvements
                   </span>
-                  <div className="grid gap-2">
-                    {resume?.specific_fixes?.map((fix, i) => (
-                      <div key={i} className="rounded-lg border border-stone-800 bg-stone-900/40 p-3 text-xs text-stone-300 flex items-start gap-2">
-                        <span className="grid h-4 w-4 shrink-0 place-items-center rounded bg-stone-800 font-mono text-[10px] font-bold text-stone-400">
-                          {i + 1}
-                        </span>
-                        <span>{fix}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <ReviewFindingsList
+                    findings={resume?.findings}
+                    fallbackFixes={resume?.specific_fixes}
+                    variant="compact"
+                  />
                 </div>
               )}
             </CardContent>
@@ -381,21 +381,16 @@ export default function ReviewDetailsPage() {
                 </div>
               </div>
 
-              {Boolean(github?.specific_fixes?.length) && (
+              {Boolean(github?.findings?.length || github?.specific_fixes?.length) && (
                 <div className="space-y-2 pt-2">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-stone-400">
                     GitHub Recommendations
                   </span>
-                  <div className="grid gap-2">
-                    {github?.specific_fixes?.map((fix, i) => (
-                      <div key={i} className="rounded-lg border border-stone-800 bg-stone-900/40 p-3 text-xs text-stone-300 flex items-start gap-2">
-                        <span className="grid h-4 w-4 shrink-0 place-items-center rounded bg-stone-800 font-mono text-[10px] font-bold text-stone-400">
-                          {i + 1}
-                        </span>
-                        <span>{fix}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <ReviewFindingsList
+                    findings={github?.findings}
+                    fallbackFixes={github?.specific_fixes}
+                    variant="compact"
+                  />
                 </div>
               )}
             </CardContent>

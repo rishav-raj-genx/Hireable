@@ -65,6 +65,24 @@ def extract_docx_text(file_bytes: bytes) -> str:
 ModelProvider = Literal["groq", "openai", "ollama", "static"]
 
 
+class ReviewFinding(BaseModel):
+    path: str = Field(
+        description="Inspected file, repository, or section path, or 'uninspected' when not checked."
+    )
+    evidence: str = Field(
+        description="Concrete observed evidence from the inspected artifact, or why it was uninspected."
+    )
+    why_it_matters: str = Field(
+        description="Why this gap matters for the candidate's target role."
+    )
+    fix: str = Field(
+        description="Specific actionable correction referencing the affected path."
+    )
+    retest: str = Field(
+        description="Concrete verification step to confirm the fix after re-running review."
+    )
+
+
 class ReviewResult(BaseModel):
     score: int = Field(ge=0, le=100)
     page_count: int = Field(ge=0)
@@ -89,6 +107,7 @@ class ReviewResult(BaseModel):
     )
     spelling_grammar_issues: list[str] = Field(default_factory=list)
     specific_fixes: list[str] = Field(default_factory=list)
+    findings: list[ReviewFinding] = Field(default_factory=list)
     fetched_at: str | None = None
     cache_hit: bool = False
 
@@ -103,6 +122,7 @@ class GithubReview(BaseModel):
     has_architecture_diagrams: bool = Field(default=False, description="Whether READMEs contain architecture or system workflow diagrams")
     code_quality_score: int = Field(default=0, ge=0, le=100, description="Score based on structure, linters, CI, and tests")
     specific_fixes: list[str] = Field(default_factory=list)
+    findings: list[ReviewFinding] = Field(default_factory=list)
     fetched_at: str | None = None
     cache_hit: bool = False
 
@@ -122,8 +142,92 @@ class LinkedInReviewResult(BaseModel):
     specific_fixes: list[str] = Field(
         default_factory=list, description="Specific actionable fixes to improve LinkedIn profile"
     )
+    findings: list[ReviewFinding] = Field(default_factory=list)
     fetched_at: str | None = None
     cache_hit: bool = False
+
+
+_NON_ENGINEERING_ROLE_PATTERN = re.compile(
+    r"\b("
+    r"product\s+manager|pm\b|project\s+manager|program\s+manager|"
+    r"designer|ux|ui/ux|graphic|brand|illustrator|copywriter|content|"
+    r"marketing|growth|seo|social\s+media|sales|account\s+executive|sdr|bdr|"
+    r"business\s+analyst|operations|ops\b|supply\s+chain|hr\b|human\s+resources|"
+    r"recruiter|talent|finance|accounting|financial\s+analyst|consultant|"
+    r"legal|communications|pr\b|teacher|educator|writer|editor"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_CODE_EXTENSION_SET = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".c", ".cpp",
+    ".cs", ".rb", ".php", ".swift", ".kt", ".scala", ".sql", ".sh",
+}
+
+
+def _normalize_target_role(target_role: Optional[str]) -> str:
+    return target_role.strip() if isinstance(target_role, str) and target_role.strip() else "Software Engineer"
+
+
+def _is_non_engineering_role(target_role: Optional[str]) -> bool:
+    if not isinstance(target_role, str) or not target_role.strip():
+        return False
+    return bool(_NON_ENGINEERING_ROLE_PATTERN.search(target_role))
+
+
+def _is_non_code_portfolio(repositories: list[object], target_role: Optional[str] = None) -> bool:
+    if _is_non_engineering_role(target_role):
+        return True
+    dict_repos = [r for r in repositories if isinstance(r, dict)]
+    if not dict_repos:
+        return False
+    for repo in dict_repos:
+        structure = repo.get("structure") if isinstance(repo.get("structure"), dict) else {}
+        if structure.get("has_source_directory") or structure.get("has_dependency_manifest"):
+            return False
+        if int(repo.get("source_files_analyzed", 0) or 0) > 0:
+            return False
+        top_files = structure.get("top_level_files")
+        if isinstance(top_files, list) and any(
+            isinstance(f, str) and os.path.splitext(f.lower())[1] in _CODE_EXTENSION_SET
+            for f in top_files
+        ):
+            return False
+    return True
+
+
+def _repo_inspection_error(repo: Mapping[str, object], prefix: str) -> str | None:
+    errors = repo.get("inspection_errors")
+    if not isinstance(errors, list):
+        return None
+    for item in errors:
+        if isinstance(item, str) and item.lower().startswith(prefix.lower()):
+            return item
+    return None
+
+
+def _summarize_entries(entries: object, fallback: str = "empty directory listing") -> str:
+    if isinstance(entries, list):
+        names = [str(e) for e in entries if isinstance(e, str) and e.strip()]
+        if names:
+            return ", ".join(names[:8]) + (f" (+{len(names) - 8} more)" if len(names) > 8 else "")
+    return fallback
+
+
+def _finding_for_legacy_fix(
+    fix: str,
+    *,
+    default_path: str,
+    target_role: str,
+    retest: str,
+) -> ReviewFinding:
+    return ReviewFinding(
+        path=default_path,
+        evidence=fix,
+        why_it_matters=f"Directly affects screening strength and evidence clarity for {target_role} evaluations.",
+        fix=fix,
+        retest=retest,
+    )
 
 
 class ReviewBackendError(RuntimeError):
@@ -345,8 +449,13 @@ ATS_CORE_KEYWORDS = {
 
 
 def _static_resume_review(
-    text: str, page_count: int, layout_geometry: Optional[dict[str, object]] = None
+    text: str,
+    page_count: int,
+    layout_geometry: Optional[dict[str, object]] = None,
+    target_role: Optional[str] = None,
 ) -> ReviewResult:
+    role_label = _normalize_target_role(target_role)
+    is_non_eng = _is_non_engineering_role(target_role)
     normalized = text.lower()
     words = re.findall(r"[a-zA-Z']+", normalized)
     section_matches = sum(
@@ -361,20 +470,30 @@ def _static_resume_review(
     is_ats_friendly = len(words) >= 40 and section_matches >= 2 and unusual_character_count == 0
     uses_action_verbs = any(word in ACTION_VERBS for word in words)
 
-    # 1. Coding Profile Links Check
-    has_links = bool(re.search(r"(github\.com|leetcode\.com|gitlab\.com|portfolio)", normalized))
+    # 1. Coding / Portfolio Links Check
+    link_pattern = (
+        r"(behance\.net|dribbble\.com|notion\.site|figma\.com|linkedin\.com|github\.com|portfolio|medium\.com)"
+        if is_non_eng
+        else r"(github\.com|leetcode\.com|gitlab\.com|portfolio)"
+    )
+    has_links = bool(re.search(link_pattern, normalized))
 
     # 2. Quantifiable Metrics Check (e.g., "Increased speed by 20%", "500 req/sec", "$12K")
     has_metrics = bool(re.search(
-        r"\b\d+(?:\.\d+)?%|\b\d+x\b|\b\d+[\s]*(?:users|req(?:uests)?|rps|qps|ms|seconds|minutes|k|m|million|billion|clients|sessions|tps)\b|\$\d+",
+        r"\b\d+(?:\.\d+)?%|\b\d+x\b|\b\d+[\s]*(?:users|req(?:uests)?|rps|qps|ms|seconds|minutes|k|m|million|billion|clients|sessions|tps|leads|conversions|campaigns|hours)\b|\$\d+",
         normalized
     ))
 
     # 3. Project Stack, Impact, and Links Check
-    has_tech_keywords = any(kw in normalized for kw in ("react", "next.js", "python", "typescript", "postgres", "node", "docker", "api"))
+    project_keywords = (
+        ("figma", "sql", "excel", "tableau", "analytics", "campaign", "roadmap", "research", "growth", "crm", "notion")
+        if is_non_eng
+        else ("react", "next.js", "python", "typescript", "postgres", "node", "docker", "api")
+    )
+    has_tech_keywords = any(kw in normalized for kw in project_keywords)
     has_project_stack = "project" in normalized and has_tech_keywords and has_metrics
 
-    # 4. ATS Technical Keywords Check
+    # 4. ATS Keywords Check
     ats_matches = sum(kw in normalized for kw in ATS_CORE_KEYWORDS)
     has_ats_keywords = ats_matches >= 3
 
@@ -399,32 +518,143 @@ def _static_resume_review(
     fixes: list[str] = [
         "[Heuristic Check] Rule-based evaluation used. Visual layout, columns, tables, and complex grammar verified structurally."
     ]
+    findings: list[ReviewFinding] = []
+    retest_resume = "Re-upload the updated resume and run POST /review/resume (or click Re-Evaluate Profile)."
 
     # Ruthless Cap: If bullet points lack quantifiable metrics, cap score at 60/100
     if not has_metrics:
-        fixes.insert(0, "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Top-tier recruiters reject vague statements like 'improved speed'. Quantify engineering outcomes with numbers, percentages, or latencies (e.g., 'Reduced p99 latency by 35% across 10,000 active sessions').")
+        cap_fix = "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Top-tier recruiters reject vague statements like 'improved speed'. Quantify outcomes with numbers, percentages, or measurable impact (e.g., 'Reduced p99 latency by 35% across 10,000 active sessions' or 'Grew qualified leads by 22%')."
+        fixes.insert(0, cap_fix)
+        findings.append(ReviewFinding(
+            path="resume:experience",
+            evidence="0 quantifiable metrics (%, x, counts, latency, or currency values) matched in extracted resume text.",
+            why_it_matters=f"{role_label} hiring managers screen for measurable outcomes to distinguish ownership from task lists.",
+            fix="Add at least 2-3 quantified metrics showing scale, delta, or timeframe on your top experience or project bullets.",
+            retest=retest_resume,
+        ))
 
     if not is_one_page:
         fixes.append(f"Resume is {page_count} pages instead of 1.")
+        findings.append(ReviewFinding(
+            path="resume:pages",
+            evidence=f"PDF/DOCX page_count={page_count} (expected 1 page for early-career candidates).",
+            why_it_matters=f"{role_label} recruiters spend seconds on initial scans; multi-page student resumes dilute high-impact bullets.",
+            fix=f"Trim lower-signal bullets and whitespace to fit the resume cleanly onto 1 page (currently {page_count} pages).",
+            retest=retest_resume,
+        ))
     if not is_ats_friendly:
         fixes.append("Use standard section headings, selectable text, and a single-column ATS-friendly layout.")
+        findings.append(ReviewFinding(
+            path="resume:layout" if layout_geometry else "uninspected",
+            evidence=(
+                f"word_count={len(words)}, standard_headings_matched={section_matches}/4, "
+                f"unusual_chars={unusual_character_count}, is_multi_column={is_multi_column}"
+                if layout_geometry
+                else f"word_count={len(words)}, standard_headings_matched={section_matches}/4; layout_geometry was not supplied."
+            ),
+            why_it_matters=f"ATS parsing errors drop {role_label} applications before a human reviewer sees them.",
+            fix="Use selectable text, standard section headings (Experience, Projects, Skills, Education), and a single-column layout.",
+            retest=retest_resume,
+        ))
     if is_multi_column:
         fixes.append("Layout Geometry: Multi-column structure detected. ATS parsers read horizontally across columns, corrupting experience timelines. Convert to a single-column layout.")
+        findings.append(ReviewFinding(
+            path="resume:layout_geometry",
+            evidence="layout_geometry.is_multi_column=True detected during PDF/DOCX block extraction.",
+            why_it_matters=f"Multi-column templates scramble reading order in ATS parsers for {role_label} screening.",
+            fix="Convert the resume to a single-column flow without side-by-side tables or text boxes.",
+            retest=retest_resume,
+        ))
     if has_narrow_margins:
         fixes.append("Layout Geometry: Document margins are too narrow (<0.25in / 18pt), risking text clipping and parser rejection. Maintain standard 0.5in–1.0in margins.")
+        findings.append(ReviewFinding(
+            path="resume:layout_geometry",
+            evidence="layout_geometry.has_narrow_margins=True (margin < 18pt / 0.25in).",
+            why_it_matters="Overly tight margins clip text in PDF previews and ATS renderers.",
+            fix="Increase left/right/top/bottom page margins to 0.5in–1.0in (36pt–72pt).",
+            retest=retest_resume,
+        ))
     if not uses_action_verbs:
         fixes.append("Start achievement bullets with strong action verbs and quantify outcomes.")
+        findings.append(ReviewFinding(
+            path="resume:experience",
+            evidence="0 strong action verbs from the review verb list found in extracted resume text.",
+            why_it_matters=f"Action-led bullets make {role_label} contributions immediately scannable.",
+            fix="Begin each bullet with a concrete past-tense verb (e.g., Built, Led, Reduced, Launched, Automated, Designed).",
+            retest=retest_resume,
+        ))
     if not has_links:
-        fixes.append("Add prominent clickable GitHub and LeetCode/coding profile URLs to your contact header.")
+        link_fix = (
+            "Add prominent clickable portfolio, case-study, or LinkedIn URLs to your contact header."
+            if is_non_eng
+            else "Add prominent clickable GitHub and LeetCode/coding profile URLs to your contact header."
+        )
+        fixes.append(link_fix)
+        findings.append(ReviewFinding(
+            path="resume:header",
+            evidence=(
+                "No portfolio, case-study, or LinkedIn URL detected in extracted resume text."
+                if is_non_eng
+                else "No github.com, leetcode.com, gitlab.com, or portfolio URL detected in extracted resume text."
+            ),
+            why_it_matters=f"Recruiters reviewing {role_label} candidates expect verifiable external work samples in the header.",
+            fix=link_fix,
+            retest=retest_resume,
+        ))
     if not has_project_stack:
-        fixes.append("Detail technologies used, measurable performance impact, and repository/live demo links for each project.")
+        proj_fix = (
+            "Detail tools used, measurable outcomes, and case-study or live links for each project."
+            if is_non_eng
+            else "Detail technologies used, measurable performance impact, and repository/live demo links for each project."
+        )
+        fixes.append(proj_fix)
+        findings.append(ReviewFinding(
+            path="resume:projects",
+            evidence=f"has_project_section={'project' in normalized}, matched_tools={has_tech_keywords}, has_metrics={has_metrics}.",
+            why_it_matters=f"Hiring teams for {role_label} roles evaluate applied depth and measurable outcomes in project entries.",
+            fix=proj_fix,
+            retest=retest_resume,
+        ))
     if has_generic_summary:
         fixes.append("Deducted points for generic summary. Remove clichés like 'hardworking student' or 'seeking an entry-level role' and replace with a targeted technical skills profile.")
-    if not has_ats_keywords:
+        findings.append(ReviewFinding(
+            path="resume:summary",
+            evidence="Detected cliché summary phrasing (e.g., 'seeking an entry-level', 'hardworking individual', 'quick learner').",
+            why_it_matters=f"Generic openers waste prime top-of-page space without signaling {role_label} fit.",
+            fix=f"Replace the generic summary with 1-2 lines stating your {role_label} focus, core tools, and strongest quantified outcome.",
+            retest=retest_resume,
+        ))
+    if not has_ats_keywords and not is_non_eng:
         fixes.append("Missing core ATS keywords for software engineering. Ensure industry-standard skills (languages, databases, frameworks, CI/CD) are explicitly represented in a Skills section.")
+        findings.append(ReviewFinding(
+            path="resume:skills",
+            evidence=f"Matched {ats_matches}/3 minimum core technical ATS keywords in extracted resume text.",
+            why_it_matters=f"ATS keyword matching filters {role_label} resumes missing core stack terminology.",
+            fix="Add an explicit Skills section listing the languages, frameworks, databases, and tooling used in your experience and projects.",
+            retest=retest_resume,
+        ))
     if not has_clean_layout and not has_narrow_margins:
         fixes.append("Improve visual hierarchy with clear section dividers, consistent font sizes, and uncluttered margins.")
-    fixes.extend(grammar_and_spelling_issues)
+        findings.append(ReviewFinding(
+            path="resume:layout" if layout_geometry else "uninspected",
+            evidence=(
+                f"unusual_chars={unusual_character_count}, standard_headings_matched={section_matches}/4."
+                if layout_geometry
+                else f"unusual_chars={unusual_character_count}, standard_headings_matched={section_matches}/4; layout_geometry was not supplied."
+            ),
+            why_it_matters=f"Poor visual hierarchy makes key {role_label} achievements harder to scan quickly.",
+            fix="Use clear section dividers, consistent typography, and balanced whitespace across sections.",
+            retest=retest_resume,
+        ))
+    for issue in grammar_and_spelling_issues:
+        fixes.append(issue)
+        findings.append(ReviewFinding(
+            path="resume:body",
+            evidence=issue,
+            why_it_matters=f"Spelling and grammar slips reduce credibility for detail-oriented {role_label} roles.",
+            fix=issue,
+            retest=retest_resume,
+        ))
 
     # Balanced score out of 100
     points = 0
@@ -465,13 +695,23 @@ def _static_resume_review(
         has_ats_keywords=has_ats_keywords,
         spelling_grammar_issues=grammar_and_spelling_issues,
         specific_fixes=fixes,
+        findings=findings,
     )
 
 
 def evaluate_text(
-    text: str, page_count: int, layout_geometry: Optional[dict[str, object]] = None
+    text: str,
+    page_count: int,
+    layout_geometry: Optional[dict[str, object]] = None,
+    target_role: Optional[str] = None,
 ) -> ReviewResult:
-    static_review = _static_resume_review(text, page_count, layout_geometry=layout_geometry)
+    role_label = _normalize_target_role(target_role)
+    static_review = _static_resume_review(
+        text,
+        page_count,
+        layout_geometry=layout_geometry,
+        target_role=target_role,
+    )
     if get_provider_sequence() == ["static"]:
         return static_review
 
@@ -550,29 +790,342 @@ Provide actionable, high-standard recommendations in specific_fixes. Return only
             if issue not in review.specific_fixes:
                 review.specific_fixes.append(issue)
 
+    if not review.findings:
+        if static_review.findings:
+            review.findings = list(static_review.findings)
+        else:
+            review.findings = [
+                _finding_for_legacy_fix(
+                    fix,
+                    default_path="resume:body",
+                    target_role=role_label,
+                    retest="Re-upload the updated resume and run POST /review/resume.",
+                )
+                for fix in review.specific_fixes
+                if not fix.startswith("[Heuristic Check]")
+            ]
+
     return review
 
 
-def evaluate_github(github_data: Mapping[str, object]) -> GithubReview:
+def _build_github_findings_and_fixes(
+    github_data: Mapping[str, object],
+    repositories: list[object],
+    *,
+    target_role: Optional[str],
+    has_tests_any: bool,
+    has_ci_any: bool,
+    has_diagram_any: bool,
+    has_manifest_any: bool,
+    has_readme_any: bool,
+    has_pinned: bool,
+    has_recent: bool,
+) -> tuple[list[ReviewFinding], list[str], bool]:
+    role_label = _normalize_target_role(target_role)
+    non_code = _is_non_code_portfolio(repositories, target_role=target_role)
+    username = str(github_data.get("username") or "profile").strip()
+    profile_path = f"github.com/{username}"
+    retest_gh = f"Push changes to GitHub and re-run GET /review/github/{username} (or click Re-Evaluate Profile)."
+    findings: list[ReviewFinding] = []
+    fixes: list[str] = [
+        "[Heuristic Check] Deterministic repository inspection used (LLM provider offline)."
+    ]
+    has_secrets = bool(github_data.get("has_committed_secrets"))
+
+    dict_repos = [r for r in repositories if isinstance(r, dict)]
+    readme_uninspected_repos: list[tuple[str, str]] = []
+    structure_uninspected_repos: list[tuple[str, str]] = []
+    primary_repo_name = str(dict_repos[0].get("name") or "repository") if dict_repos else "repository"
+    primary_structure = (
+        dict_repos[0].get("structure", {})
+        if dict_repos and isinstance(dict_repos[0].get("structure"), dict)
+        else {}
+    )
+
+    for repo in dict_repos:
+        repo_name = str(repo.get("name") or "repository")
+        structure = repo.get("structure", {}) if isinstance(repo.get("structure"), dict) else {}
+        top_files = _summarize_entries(structure.get("top_level_files"))
+        top_dirs = _summarize_entries(structure.get("top_level_directories"))
+
+        readme_err = _repo_inspection_error(repo, "README check failed")
+        if readme_err:
+            readme_uninspected_repos.append((repo_name, readme_err))
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence=f"{repo_name}/README.md could not be fetched ({readme_err}).",
+                why_it_matters=f"Documentation checks for {role_label} review could not verify {repo_name}/README.md.",
+                fix=f"Confirm {repo_name} is accessible via GitHub API and retry after transient errors clear.",
+                retest=retest_gh,
+            ))
+
+        struct_err = _repo_inspection_error(repo, "Structure check failed")
+        if struct_err:
+            structure_uninspected_repos.append((repo_name, struct_err))
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence=f"{repo_name}/ directory structure could not be fetched ({struct_err}).",
+                why_it_matters=f"File-level checks for {role_label} review could not run on {repo_name}.",
+                fix=f"Verify repository visibility and GitHub API quota, then re-run inspection for {repo_name}.",
+                retest=retest_gh,
+            ))
+
+        if repo.get("has_committed_secrets"):
+            has_secrets = True
+            secret_evidence = repo.get("detected_secrets")
+            secret_detail = (
+                "; ".join(str(s) for s in secret_evidence)
+                if isinstance(secret_evidence, list) and secret_evidence
+                else "Sensitive file or credential pattern matched"
+            )
+            secret_path = f"{repo_name}/README.md" if "README" in secret_detail else f"{repo_name}/"
+            fix_msg = f"CRITICAL: Committed secrets detected in repo '{repo_name}'. Rotate keys and purge from git history immediately."
+            fixes.append(fix_msg)
+            findings.append(ReviewFinding(
+                path=secret_path,
+                evidence=secret_detail,
+                why_it_matters=f"Exposed credentials are an immediate security risk and disqualification signal in {role_label} reviews.",
+                fix=f"Revoke/rotate the exposed credential, remove it from {secret_path}, add secrets to .gitignore, and scrub history if committed.",
+                retest=f"After rotating keys and pushing cleanup, run {retest_gh}",
+            ))
+
+        history_secrets = repo.get("history_secrets")
+        if isinstance(history_secrets, list) and history_secrets:
+            has_secrets = True
+            history_detail = "; ".join(str(s) for s in history_secrets[:3])
+            fix_msg = f"CRITICAL: Leaked credentials found in git commit history of '{repo_name}'. Scrub history immediately using git-filter-repo."
+            fixes.append(fix_msg)
+            findings.append(ReviewFinding(
+                path=f"{repo_name} (git history)",
+                evidence=history_detail,
+                why_it_matters=f"Secrets left in commit history stay retrievable by anyone cloning {repo_name}.",
+                fix=f"Rotate exposed tokens, scrub history with git-filter-repo on {repo_name}, and force-push cleaned branches.",
+                retest=retest_gh,
+            ))
+
+        if repo.get("has_readme") and not repo.get("has_setup_instructions"):
+            readme_fix = (
+                f"README in '{repo_name}' lacks clear usage or walkthrough instructions."
+                if non_code
+                else f"README in '{repo_name}' lacks explicit setup/installation instructions (e.g. 'pnpm install', 'docker compose up')."
+            )
+            fixes.append(readme_fix)
+            findings.append(ReviewFinding(
+                path=f"{repo_name}/README.md",
+                evidence=(
+                    f"Inspected README.md ({int(repo.get('readme_length', 0) or 0)} chars); "
+                    "no setup/getting-started heading or runnable command matched."
+                ),
+                why_it_matters=(
+                    f"{role_label} reviewers need clear context and navigation to evaluate deliverables inside {repo_name}."
+                    if non_code
+                    else f"{role_label} reviewers need reproducible local run steps to verify {repo_name}."
+                ),
+                fix=(
+                    f"Add a 'How to Review' or 'Getting Started' section to {repo_name}/README.md linking key deliverables."
+                    if non_code
+                    else f"Add a Setup/Installation section to {repo_name}/README.md with exact install, env, and run commands."
+                ),
+                retest=retest_gh,
+            ))
+
+        readability_comments = repo.get("code_readability_comments")
+        if not non_code and isinstance(readability_comments, list):
+            for comment in readability_comments:
+                if isinstance(comment, str) and "Clean" not in comment and "inferred" not in comment:
+                    fixes.append(f"Repository '{repo_name}': {comment}")
+                    analyzed_count = int(repo.get("source_files_analyzed", 0) or 0)
+                    findings.append(ReviewFinding(
+                        path=f"{repo_name}/src" if structure.get("has_source_directory") else f"{repo_name}/",
+                        evidence=f"{comment} (source_files_analyzed={analyzed_count}; top_level_files={top_files}).",
+                        why_it_matters=f"Readable, documented code helps {role_label} reviewers assess maintainability rapidly.",
+                        fix=f"Wrap lines >120 chars, add concise module/function docstrings, and keep core files modular inside {repo_name}.",
+                        retest=retest_gh,
+                    ))
+
+        days_since_push = repo.get("days_since_push")
+        if not has_recent and days_since_push is None:
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence=f"Commit timestamp (pushed_at) was missing for {repo_name}; activity recency could not be verified.",
+                why_it_matters=f"Activity recency helps {role_label} screeners confirm active ownership.",
+                fix=f"Verify {repo_name} has commit metadata on GitHub and retry inspection.",
+                retest=retest_gh,
+            ))
+
+        if not has_readme_any and not repo.get("has_readme") and not readme_err:
+            findings.append(ReviewFinding(
+                path=f"{repo_name}/README.md",
+                evidence=f"README.md missing at repository root of {repo_name} (top_level_files={top_files}).",
+                why_it_matters=f"Without a README, {role_label} reviewers cannot understand the problem, outcome, or contents of {repo_name}.",
+                fix=(
+                    f"Create {repo_name}/README.md summarizing the goal, target audience, process, deliverables, and measurable outcome."
+                    if non_code
+                    else f"Create {repo_name}/README.md (>150 chars) covering purpose, architecture, setup commands, and demo links."
+                ),
+                retest=retest_gh,
+            ))
+
+    if non_code:
+        if not has_diagram_any:
+            target_path = "uninspected" if len(readme_uninspected_repos) == len(dict_repos) and dict_repos else f"{primary_repo_name}/README.md"
+            evidence = (
+                f"README check failed for all inspected repos ({readme_uninspected_repos[0][1]})."
+                if target_path == "uninspected"
+                else f"No visual diagram, flowchart, or mermaid block matched in {primary_repo_name}/README.md."
+            )
+            fix_text = f"Add a visual process diagram, user-flow image, or Mermaid flowchart to {primary_repo_name}/README.md illustrating your workflow."
+            fixes.insert(0, fix_text)
+            findings.append(ReviewFinding(
+                path=target_path,
+                evidence=evidence,
+                why_it_matters=f"Visual diagrams communicate problem framing and outcomes clearly for {role_label} portfolios.",
+                fix=fix_text,
+                retest=retest_gh,
+            ))
+    else:
+        if not (has_tests_any and has_ci_any and has_diagram_any):
+            if not has_tests_any:
+                if structure_uninspected_repos and len(structure_uninspected_repos) == len(dict_repos):
+                    test_path = "uninspected"
+                    test_ev = f"Directory structure could not be read ({structure_uninspected_repos[0][1]})."
+                else:
+                    test_path = f"{primary_repo_name}/"
+                    test_ev = (
+                        f"No test directory (tests/, test/, spec/, __tests__) or *test* file found in {primary_repo_name}/ "
+                        f"(dirs={_summarize_entries(primary_structure.get('top_level_directories'))}; "
+                        f"files={_summarize_entries(primary_structure.get('top_level_files'))})."
+                    )
+                test_fix = f"[Score Capped at 50/100] Missing automated unit/integration tests in inspected repositories (e.g., {primary_repo_name}/). Add a tests/ directory with automated checks (e.g., pytest, vitest, or jest)."
+                fixes.insert(0, test_fix)
+                findings.append(ReviewFinding(
+                    path=test_path,
+                    evidence=test_ev,
+                    why_it_matters=f"For {role_label} roles, automated tests prove changes are verifiable and regressions are caught before shipping.",
+                    fix=f"Add automated unit or integration tests under {primary_repo_name}/tests/ covering core business logic and error cases.",
+                    retest=f"Run the test suite locally, push to GitHub, and re-run {retest_gh}",
+                ))
+            if not has_ci_any:
+                if structure_uninspected_repos and len(structure_uninspected_repos) == len(dict_repos):
+                    ci_path = "uninspected"
+                    ci_ev = f"Directory structure could not be read ({structure_uninspected_repos[0][1]})."
+                else:
+                    ci_path = f"{primary_repo_name}/.github/workflows"
+                    ci_ev = (
+                        f"No .github or .circleci directory found in {primary_repo_name}/ "
+                        f"(dirs={_summarize_entries(primary_structure.get('top_level_directories'))})."
+                    )
+                ci_fix = f"[Score Capped at 50/100] Missing CI/CD workflow in {primary_repo_name}/.github/workflows. Add a workflow running linting and tests on push."
+                fixes.insert(0, ci_fix)
+                findings.append(ReviewFinding(
+                    path=ci_path,
+                    evidence=ci_ev,
+                    why_it_matters=f"{role_label} teams expect automated CI checks so pull requests cannot merge broken builds.",
+                    fix=f"Add {primary_repo_name}/.github/workflows/ci.yml to run install, lint, typecheck, and tests on push and PR.",
+                    retest=f"Push the workflow, confirm a green Actions run on GitHub, and re-run {retest_gh}",
+                ))
+            if not has_diagram_any:
+                if readme_uninspected_repos and len(readme_uninspected_repos) == len(dict_repos):
+                    diag_path = "uninspected"
+                    diag_ev = f"README could not be fetched ({readme_uninspected_repos[0][1]})."
+                else:
+                    diag_path = f"{primary_repo_name}/README.md"
+                    diag_ev = f"No Mermaid block, PlantUML block, or architecture/diagram image matched in {primary_repo_name}/README.md."
+                diag_fix = f"[Score Capped at 50/100] {primary_repo_name}/README.md lacks an architecture diagram. Add a Mermaid or visual diagram showing system components and data flow."
+                fixes.insert(0, diag_fix)
+                findings.append(ReviewFinding(
+                    path=diag_path,
+                    evidence=diag_ev,
+                    why_it_matters=f"Architecture diagrams help {role_label} interviewers grasp component boundaries and trade-offs quickly.",
+                    fix=f"Add a Mermaid flowchart or diagram image inside {primary_repo_name}/README.md showing inputs, core services, and storage.",
+                    retest=retest_gh,
+                ))
+
+        if not has_manifest_any:
+            manifest_path = "uninspected" if (structure_uninspected_repos and len(structure_uninspected_repos) == len(dict_repos)) else f"{primary_repo_name}/"
+            manifest_ev = (
+                f"Directory structure could not be read ({structure_uninspected_repos[0][1]})."
+                if manifest_path == "uninspected"
+                else f"No dependency manifest (package.json, pyproject.toml, requirements.txt, go.mod, Cargo.toml, pom.xml) found in {primary_repo_name}/ (files={_summarize_entries(primary_structure.get('top_level_files'))})."
+            )
+            manifest_fix = f"Include a standard dependency manifest (package.json, requirements.txt, or pyproject.toml) in {primary_repo_name}/."
+            fixes.append(manifest_fix)
+            findings.append(ReviewFinding(
+                path=manifest_path,
+                evidence=manifest_ev,
+                why_it_matters=f"Without a manifest, {role_label} reviewers cannot install dependencies or reproduce builds.",
+                fix=manifest_fix,
+                retest=retest_gh,
+            ))
+
+    if not has_pinned:
+        pin_fix = f"Pin your top 2-3 flagship repositories on {profile_path}."
+        fixes.append("Pin your top 2-3 flagship repositories to your GitHub profile overview.")
+        findings.append(ReviewFinding(
+            path=profile_path,
+            evidence=f"0 pinned repositories detected among {len(dict_repos)} inspected repo(s) (requires pinned GraphQL item, 'pinned' topic, or >=3 stars).",
+            why_it_matters=f"Pinned repositories direct {role_label} screeners immediately to your strongest work instead of older forks or sandboxes.",
+            fix=pin_fix,
+            retest=retest_gh,
+        ))
+
+    if not has_recent:
+        days_values = [
+            int(r["days_since_push"])
+            for r in dict_repos
+            if isinstance(r.get("days_since_push"), int)
+        ]
+        recent_ev = (
+            f"Most recent push across inspected repositories was {min(days_values)} days ago (threshold: <=90 days)."
+            if days_values
+            else "No repository push within the last 90 days was confirmed."
+        )
+        fixes.append("No commits detected in the last 90 days. Maintain regular commit activity on your projects.")
+        findings.append(ReviewFinding(
+            path=primary_repo_name if days_values else "uninspected",
+            evidence=recent_ev,
+            why_it_matters=f"Recent updates demonstrate active iteration and ownership relevant to {role_label} hiring.",
+            fix=f"Ship meaningful updates (docs, fixes, improvements) to your flagship repository ({primary_repo_name}) and push commits.",
+            retest=retest_gh,
+        ))
+
+    if not has_readme_any and not any(f.path.endswith("/README.md") for f in findings):
+        fixes.append("Add detailed README files (>150 characters) explaining architecture, setup, and demo links.")
+        findings.append(ReviewFinding(
+            path=f"{primary_repo_name}/README.md",
+            evidence=f"No README exceeding 150 characters found across {len(dict_repos)} inspected repository(ies).",
+            why_it_matters=f"Detailed READMEs let {role_label} reviewers evaluate impact without cloning the entire repo.",
+            fix=f"Expand {primary_repo_name}/README.md above 150 characters with goals, workflow/architecture, and links.",
+            retest=retest_gh,
+        ))
+
+    return findings, fixes, has_secrets
+
+
+def evaluate_github(
+    github_data: Mapping[str, object],
+    target_role: Optional[str] = None,
+) -> GithubReview:
+    role_label = _normalize_target_role(target_role)
     raw_fetched_at = github_data.get("fetched_at")
     fetched_at = raw_fetched_at if isinstance(raw_fetched_at, str) and raw_fetched_at else None
     cache_hit = bool(github_data.get("cache_hit", False))
+    repositories_raw = github_data.get("repositories", [])
+    repositories = repositories_raw if isinstance(repositories_raw, list) else []
+    non_code = _is_non_code_portfolio(repositories, target_role=target_role)
+    username = str(github_data.get("username") or "profile").strip()
+    retest_gh = f"Push changes to GitHub and re-run GET /review/github/{username} (or click Re-Evaluate Profile)."
+
     prompt = ChatPromptTemplate.from_messages(
         [
             (
                 "system",
-                """You are a FAANG Principal Software Engineer conducting a ruthless GitHub audit.
-Evaluate the candidate's GitHub repositories strictly against top-tier industry standards:
-1. MANDATORY 50/100 SCORE CAP:
-   - Unit Tests: Repositories must contain automated unit/integration test suites. Set has_unit_tests.
-   - CI/CD Pipelines: Repositories must include GitHub Actions workflows (.github/workflows) running automated tests/linting. Set has_ci_cd.
-   - Architecture Diagrams: README files must include architecture/system diagrams (Mermaid, plantuml, or visual diagram images) explaining component dataflow. Set has_architecture_diagrams.
-   - CAP THE SCORE AT 50/100 if repositories lack Unit Tests, CI/CD pipelines, OR architecture diagrams in the README. A basic CRUD app with a default README is not enough.
-2. PINNED REPOSITORIES: Representative flagship projects must be pinned with descriptions and topics. Set has_pinned_repos.
-3. RECENT ACTIVITY: Active commit cadence within the last 90 days. Set has_recent_commit_activity.
-4. COMMITTED SECRETS: Leaked API keys, database credentials, or .env files must trigger immediate score deduction and critical security warning. Set has_committed_secrets.
-5. CODE QUALITY: Clean directory modularity (src/lib), dependency manifests, linters/formatters. Set code_quality_score (0-100).
-
+                """You are conducting a ruthless GitHub portfolio audit tailored to the candidate's target_role: {target_role}.
+For engineering roles:
+1. MANDATORY 50/100 SCORE CAP if repositories lack automated tests (has_unit_tests), CI/CD workflows under .github/workflows (has_ci_cd), OR README architecture diagrams (has_architecture_diagrams).
+2. Check pinned flagship repositories (has_pinned_repos), activity within 90 days (has_recent_commit_activity), committed secrets (has_committed_secrets), and code quality (code_quality_score 0-100).
+For non-engineering roles or non-code portfolios, do NOT give software-testing/CI boilerplate; focus on clarity, documentation, visual workflows, deliverables, and outcomes.
+Populate findings with structured objects containing path (exact inspected file/repo path, or 'uninspected' when not checked), evidence (concrete observation or reason uninspected), why_it_matters (tailored to target_role), fix (specific correction), and retest (how to verify).
 Return only the GithubReview schema.""",
             ),
             ("human", "{github_data}"),
@@ -582,18 +1135,59 @@ Return only the GithubReview schema.""",
         review = _invoke_structured(
             prompt,
             GithubReview,
-            {"github_data": str(dict(github_data))},
+            {"github_data": str(dict(github_data)), "target_role": role_label},
         )
-        if not (review.has_unit_tests and review.has_ci_cd and review.has_architecture_diagrams):
+        if not non_code and not (review.has_unit_tests and review.has_ci_cd and review.has_architecture_diagrams):
             review.score = min(review.score, 50)
             if not any("capped at 50" in f.lower() for f in review.specific_fixes):
-                review.specific_fixes.insert(0, "[Score Capped at 50/100] Repositories lack Unit Tests, CI/CD pipelines, or README Architecture Diagrams. Top-tier SDE standards require automated test suites, CI/CD, and architecture diagrams.")
+                review.specific_fixes.insert(
+                    0,
+                    "[Score Capped at 50/100] Repositories lack automated tests, CI/CD workflows (.github/workflows), or README architecture diagrams.",
+                )
+        if not review.findings:
+            fallback_findings, _, _ = _build_github_findings_and_fixes(
+                github_data,
+                repositories,
+                target_role=target_role,
+                has_tests_any=review.has_unit_tests,
+                has_ci_any=review.has_ci_cd,
+                has_diagram_any=review.has_architecture_diagrams,
+                has_manifest_any=True,
+                has_readme_any=True,
+                has_pinned=review.has_pinned_repos,
+                has_recent=review.has_recent_commit_activity,
+            )
+            review.findings = fallback_findings or [
+                _finding_for_legacy_fix(
+                    fix,
+                    default_path=f"github.com/{username}",
+                    target_role=role_label,
+                    retest=retest_gh,
+                )
+                for fix in review.specific_fixes
+                if not fix.startswith("[Heuristic Check]")
+            ]
         review.fetched_at = fetched_at
         review.cache_hit = cache_hit
         return review
     except ReviewBackendError:
-        repositories = github_data.get("repositories", [])
-        if not isinstance(repositories, list) or not repositories:
+        if not repositories:
+            reason = str(github_data.get("reason") or "").strip()
+            empty_path = "uninspected" if reason else f"github.com/{username}"
+            empty_evidence = (
+                f"GitHub repositories could not be inspected: {reason}"
+                if reason
+                else f"0 public repositories returned for github.com/{username}."
+            )
+            empty_fix = (
+                f"Resolve the inspection issue ({reason}) and retry."
+                if reason
+                else (
+                    f"Publish portfolio case studies or documentation repositories under github.com/{username} with clear READMEs and outcomes."
+                    if non_code
+                    else f"[Score Capped at 50/100] No public repositories found on github.com/{username}. Publish repositories with READMEs, automated tests, CI/CD workflows, and dependency manifests."
+                )
+            )
             return GithubReview(
                 score=0,
                 has_pinned_repos=False,
@@ -603,17 +1197,21 @@ Return only the GithubReview schema.""",
                 has_ci_cd=False,
                 has_architecture_diagrams=False,
                 code_quality_score=0,
-                specific_fixes=[
-                    "[Score Capped at 50/100] No public repositories found. Add publicly visible source code repositories with unit tests, CI/CD pipelines, architecture diagrams, and dependency manifests.",
+                specific_fixes=[empty_fix],
+                findings=[
+                    ReviewFinding(
+                        path=empty_path,
+                        evidence=empty_evidence,
+                        why_it_matters=f"{role_label} reviewers cannot verify real work samples without accessible public artifacts.",
+                        fix=empty_fix,
+                        retest=retest_gh,
+                    )
                 ],
                 fetched_at=fetched_at,
                 cache_hit=cache_hit,
             )
 
         repo_scores: list[float] = []
-        fixes: list[str] = [
-            "[Heuristic Check] Deterministic repository inspection used (LLM provider offline)."
-        ]
         has_tests_any = False
         has_ci_any = False
         has_diagram_any = False
@@ -621,14 +1219,13 @@ Return only the GithubReview schema.""",
         has_readme_any = False
         has_pinned = bool(github_data.get("has_pinned_repos"))
         has_recent = bool(github_data.get("has_recent_commit_activity"))
-        has_secrets = bool(github_data.get("has_committed_secrets"))
 
         for repo in repositories:
             if not isinstance(repo, dict):
                 continue
             r_score = 15.0
             structure = repo.get("structure", {}) if isinstance(repo.get("structure"), dict) else {}
-            if repo.get("has_readme") and int(repo.get("readme_length", 0)) > 150:
+            if repo.get("has_readme") and int(repo.get("readme_length", 0) or 0) > 150:
                 r_score += 20.0
                 has_readme_any = True
             if structure.get("has_source_directory") or structure.get("has_dependency_manifest"):
@@ -647,44 +1244,30 @@ Return only the GithubReview schema.""",
                 r_score += 5.0
             if repo.get("is_fork"):
                 r_score *= 0.5
-            if repo.get("has_committed_secrets"):
-                has_secrets = True
-                fixes.append(f"CRITICAL: Committed secrets detected in repo '{repo.get('name')}'. Rotate keys and purge from git history immediately.")
-            if repo.get("history_secrets"):
-                has_secrets = True
-                fixes.append(f"CRITICAL: Leaked credentials found in git commit history of '{repo.get('name')}'. Scrub history immediately using git-filter-repo.")
-            if repo.get("has_readme") and not repo.get("has_setup_instructions"):
-                fixes.append(f"README in '{repo.get('name')}' lacks explicit setup/installation instructions (e.g. 'pnpm install', 'docker compose up').")
-            if repo.get("code_readability_comments"):
-                for comment in repo.get("code_readability_comments", []):
-                    if "Clean" not in comment and "inferred" not in comment:
-                        fixes.append(f"Repository '{repo.get('name')}': {comment}")
             repo_scores.append(min(100.0, r_score))
+
+        findings, fixes, has_secrets = _build_github_findings_and_fixes(
+            github_data,
+            repositories,
+            target_role=target_role,
+            has_tests_any=has_tests_any,
+            has_ci_any=has_ci_any,
+            has_diagram_any=has_diagram_any,
+            has_manifest_any=has_manifest_any,
+            has_readme_any=has_readme_any,
+            has_pinned=has_pinned,
+            has_recent=has_recent,
+        )
 
         avg_score = round(sum(repo_scores) / len(repo_scores)) if repo_scores else 0
         if has_secrets:
             avg_score = max(0, avg_score - 40)
 
-        # Cap the score at 50/100 if repos lack Unit Tests, CI/CD pipelines, or architecture diagrams
-        if not (has_tests_any and has_ci_any and has_diagram_any):
+        # For engineering code portfolios, strictly cap at 50/100 when tests, CI/CD, or diagrams are missing.
+        if not non_code and not (has_tests_any and has_ci_any and has_diagram_any):
             avg_score = min(avg_score, 50)
-            if not has_tests_any:
-                fixes.insert(0, "[Score Capped at 50/100] Repositories lack automated Unit Tests. A basic CRUD app without tests will not pass top-tier SDE screening. Add unit/integration tests with Jest, Pytest, or Vitest.")
-            if not has_ci_any:
-                fixes.insert(0, "[Score Capped at 50/100] Missing CI/CD pipelines. Repositories must have GitHub Actions workflows (.github/workflows) running tests and linters automatically on push.")
-            if not has_diagram_any:
-                fixes.insert(0, "[Score Capped at 50/100] README lacks architecture diagrams. Include system architecture diagrams (Mermaid or visual flowcharts) illustrating system design and data flow.")
 
-        if not has_pinned:
-            fixes.append("Pin your top 2-3 flagship repositories to your GitHub profile overview.")
-        if not has_recent:
-            fixes.append("No commits detected in the last 90 days. Maintain regular commit activity on your projects.")
-        if not has_readme_any:
-            fixes.append("Add detailed README files (>150 characters) explaining architecture, setup, and demo links.")
-        if not has_manifest_any:
-            fixes.append("Include standard dependency manifests (package.json, requirements.txt, or pyproject.toml).")
-
-        quality_score = int(github_data.get("average_code_quality_score", 50))
+        quality_score = int(github_data.get("average_code_quality_score", 50) or 0)
 
         return GithubReview(
             score=avg_score,
@@ -696,16 +1279,23 @@ Return only the GithubReview schema.""",
             has_architecture_diagrams=has_diagram_any,
             code_quality_score=quality_score,
             specific_fixes=fixes,
+            findings=findings,
             fetched_at=fetched_at,
             cache_hit=cache_hit,
         )
 
 
-def evaluate_linkedin_text(text: str, resume_context: Optional[str] = None) -> LinkedInReviewResult:
+def evaluate_linkedin_text(
+    text: str,
+    resume_context: Optional[str] = None,
+    target_role: Optional[str] = None,
+) -> LinkedInReviewResult:
+    role_label = _normalize_target_role(target_role)
     normalized = text.lower()
     has_photo_hint = bool(re.search(r"\b(photo|picture|headshot|avatar|image|profile photo)\b", normalized))
     has_custom_url = bool(re.search(r"linkedin\.com/in/[a-zA-Z0-9_-]{3,}", normalized)) and not bool(re.search(r"-[0-9a-f]{8,}\b", normalized))
     has_engagement = bool(re.search(r"\b(recommendation|endorsed|post|article|activity|featured|network|mentoring|volunteer|community)\b", normalized))
+    retest_li = "Re-export your LinkedIn PDF and run POST /review/linkedin (or click Re-Evaluate Profile)."
 
     prompt = ChatPromptTemplate.from_messages(
         [
@@ -746,10 +1336,22 @@ Return only the LinkedInReviewResult schema.""",
             review.score = min(review.score, 70)
             if not any("capped at 70" in f.lower() for f in review.specific_fixes):
                 review.specific_fixes.insert(0, "[Score Capped at 70/100] Profile is a direct copy-paste of the resume without network engagement markers. Request peer recommendations and share technical posts to exceed 70.")
+        if not review.findings:
+            review.findings = [
+                _finding_for_legacy_fix(
+                    fix,
+                    default_path="linkedin:profile",
+                    target_role=role_label,
+                    retest=retest_li,
+                )
+                for fix in review.specific_fixes
+            ]
         return review
     except ReviewBackendError:
         fixes: list[str] = []
+        findings: list[ReviewFinding] = []
         if len(normalized.strip()) < 120:
+            sparse_fix = "Profile text is too sparse. Populate headline, detailed experience, and skills sections."
             return LinkedInReviewResult(
                 score=0,
                 has_complete_profile=False,
@@ -760,17 +1362,24 @@ Return only the LinkedInReviewResult schema.""",
                 is_copy_paste_of_resume=False,
                 aligned_with_resume=True,
                 suggested_rewrites=[
-                    "Ready-to-Paste Headline: Software Engineer | React, TypeScript & Node.js | Scalable Systems Builder",
-                    "Ready-to-Paste About Section: Motivated Software Engineer with hands-on experience developing full-stack web applications. Passionate about writing clean, maintainable code and building high-performance products.",
+                    f"Ready-to-Paste Headline: {role_label} | Core Domain Skills & Measurable Outcomes",
+                    f"Ready-to-Paste About Section: {role_label} candidate with hands-on project experience and measurable results.",
                 ],
-                specific_fixes=[
-                    "Profile text is too sparse. Populate headline, detailed experience, and skills sections."
+                specific_fixes=[sparse_fix],
+                findings=[
+                    ReviewFinding(
+                        path="uninspected",
+                        evidence=f"Extracted LinkedIn text was only {len(normalized.strip())} chars (<120 char minimum); sections could not be evaluated.",
+                        why_it_matters=f"Incomplete profile exports hide {role_label} skills and experience from recruiters.",
+                        fix=sparse_fix,
+                        retest=retest_li,
+                    )
                 ],
             )
 
         has_about = bool(re.search(r"about[:\s\n\r]+.{20,}", normalized, re.DOTALL))
         has_headline = "headline" in normalized or any(
-            term in normalized for term in ("engineer", "developer", "student", "intern", "specialist")
+            term in normalized for term in ("engineer", "developer", "student", "intern", "specialist", "manager", "designer", "analyst")
         )
         has_skills = "skills" in normalized and bool(re.search(r"skills[:\s\n\r]+.{10,}", normalized, re.DOTALL))
         has_complete = has_about and has_headline
@@ -791,13 +1400,37 @@ Return only the LinkedInReviewResult schema.""",
         # Cap at 70/100 if it's just a copy-paste of the resume without network engagement markers
         if is_copy_paste or not has_engagement:
             score = min(score, 70)
-            fixes.append("[Score Capped at 70/100] Profile is a copy-paste of the resume without network engagement markers. Add peer recommendations, featured projects, and industry posts to build social proof.")
+            cap_fix = "[Score Capped at 70/100] Profile is a copy-paste of the resume without network engagement markers. Add peer recommendations, featured projects, and industry posts to build social proof."
+            fixes.append(cap_fix)
+            findings.append(ReviewFinding(
+                path="linkedin:activity",
+                evidence=f"is_copy_paste_of_resume={is_copy_paste}, engagement_markers_found={has_engagement}.",
+                why_it_matters=f"{role_label} recruiters look for external validation (recommendations, featured work, posts) beyond duplicated resume bullets.",
+                fix="Add at least 1-2 featured work items, request a peer/mentor recommendation, and publish a short post summarizing a recent project outcome.",
+                retest=retest_li,
+            ))
 
         if not has_custom_url:
-            fixes.append("Configure a clean LinkedIn vanity URL (e.g., linkedin.com/in/yourname) in Public Profile Settings.")
+            url_fix = "Configure a clean LinkedIn vanity URL (e.g., linkedin.com/in/yourname) in Public Profile Settings."
+            fixes.append(url_fix)
+            findings.append(ReviewFinding(
+                path="linkedin:profile_url",
+                evidence="No clean linkedin.com/in/<slug> vanity URL (without trailing random hex suffix) found in extracted text.",
+                why_it_matters="Clean URLs improve readability and trust on resumes and email signatures.",
+                fix=url_fix,
+                retest=retest_li,
+            ))
 
         if not has_photo_hint:
-            fixes.append("Upload a professional high-resolution headshot. Profiles with photos receive significantly more recruiter reachouts.")
+            photo_fix = "Upload a professional high-resolution headshot. Profiles with photos receive significantly more recruiter reachouts."
+            fixes.append(photo_fix)
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence="No photo/headshot hint appeared in extracted text; PDF image streams were not visually inspected.",
+                why_it_matters=f"Recruiters searching for {role_label} candidates engage far more with profiles that include a clear photo.",
+                fix="Confirm a professional headshot is set on your public LinkedIn profile.",
+                retest=retest_li,
+            ))
 
         rewrites: list[str] = [
             "Ready-to-Paste Headline: Full-Stack Software Engineer | TypeScript, React, Next.js & Python | Building Cloud-Native Products",
@@ -816,6 +1449,7 @@ Return only the LinkedInReviewResult schema.""",
             aligned_with_resume=aligned,
             suggested_rewrites=rewrites,
             specific_fixes=fixes,
+            findings=findings,
         )
 
 
