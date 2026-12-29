@@ -62,3 +62,19 @@ export function getAuthErrorMessage(error: unknown, operation: AuthOperation): s
 
   return message || FALLBACK_MESSAGES[operation];
 }
+
+const REDIRECT_ERROR_MESSAGES: Record<string, string> = {
+  could_not_authenticate:
+    'Sign-in or email verification failed. Please try signing in again or request a new link.',
+  access_denied:
+    'Authentication was cancelled or denied. Please try signing in again.',
+};
+
+export function getAuthRedirectErrorMessage(errorCode: string | null | undefined): string | null {
+  const normalized = errorCode?.trim().toLowerCase();
+  if (!normalized) return null;
+  return (
+    REDIRECT_ERROR_MESSAGES[normalized]
+    ?? 'Authentication failed. Please try signing in again.'
+  );
+}

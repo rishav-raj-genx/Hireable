@@ -19,7 +19,11 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth-store';
 import { toast } from '@/lib/toast';
-import { getAuthenticatedDestination } from '@/lib/auth-routing';
+import {
+  getAuthenticatedDestination,
+  isAdminPathname,
+  safeInternalPath,
+} from '@/lib/auth-routing';
 import { SegmentedLoader } from '@/components/ui/SegmentedLoader';
 import { getAuthErrorMessage } from '@/lib/auth-errors';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase-client';
@@ -69,6 +73,7 @@ export function LoginForm({
   const [isAdminSubmitting, setIsAdminSubmitting] = useState(false);
 
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const [isRedirectingAdmin, setIsRedirectingAdmin] = useState(false);
   const submitLockRef = useRef(false);
 
   // Password recovery state
@@ -154,19 +159,26 @@ export function LoginForm({
       const state = useAuthStore.getState();
 
       if (state.user) {
+        const isAdmin = state.user.role === 'admin';
+        setIsRedirectingAdmin(isAdmin);
         setIsRedirecting(true);
         toast.success(
-          isStaff ? 'Welcome to Faculty & Admin Portal' : 'Welcome back to Hireable'
+          isAdmin ? 'Welcome to Faculty & Admin Portal' : 'Welcome back to Hireable'
         );
 
-        const destination = isStaff
-          ? redirectTo?.startsWith('/admin')
-            ? redirectTo
+        const safeRedirectTo = safeInternalPath(redirectTo);
+        const isSafeAdminRedirect =
+          safeRedirectTo !== null
+          && isAdminPathname(new URL(safeRedirectTo, 'https://prepcopilot.local').pathname);
+
+        const destination = isAdmin
+          ? isSafeAdminRedirect
+            ? safeRedirectTo
             : '/admin-interviews'
           : getAuthenticatedDestination({
               role: state.user.role,
               onboardingCompleted: Boolean(state.user.onboardingCompletedAt),
-              requestedPath: redirectTo,
+              requestedPath: safeRedirectTo,
             });
 
         router.replace(destination);
@@ -244,6 +256,7 @@ export function LoginForm({
       // Authenticate session for newly created admin account
       await signIn(trimmedEmail, password);
 
+      setIsRedirectingAdmin(true);
       setIsRedirecting(true);
       router.replace('/admin-interviews');
       router.refresh();
@@ -257,7 +270,7 @@ export function LoginForm({
   if (isRedirecting) {
     return (
       <SegmentedLoader
-        message={isStaff ? 'Loading administrative portal…' : 'Loading candidate workspace…'}
+        message={isRedirectingAdmin ? 'Loading administrative portal…' : 'Loading candidate workspace…'}
         subtitle="Verifying credentials…"
         fullScreen
       />
