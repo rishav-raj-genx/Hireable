@@ -1,12 +1,15 @@
+import html as html_lib
 import ipaddress
 import os
 import re
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import requests
 from playwright.sync_api import (
     Error as PlaywrightError,
 )
@@ -24,6 +27,158 @@ from src.db.supabase_client import db_client
 # Bounded global concurrency pool for Chromium browser instances
 MAX_CONCURRENT_BROWSERS = int(os.environ.get("MAX_CONCURRENT_BROWSERS", "3"))
 _BROWSER_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_BROWSERS)
+
+CHECK_STATUS_LIVE = "live"
+CHECK_STATUS_DEAD = "dead"
+CHECK_STATUS_CLOSED = "closed"
+CHECK_STATUS_BLOCKED = "blocked"
+CHECK_STATUS_RATE_LIMITED = "rate_limited"
+CHECK_STATUS_TIMEOUT = "timeout"
+CHECK_STATUS_ERROR = "error"
+
+CONFIRMED_OFFLINE_STATUSES = frozenset({CHECK_STATUS_DEAD, CHECK_STATUS_CLOSED})
+TRANSIENT_FAILURE_STATUSES = frozenset({
+    CHECK_STATUS_BLOCKED,
+    CHECK_STATUS_RATE_LIMITED,
+    CHECK_STATUS_TIMEOUT,
+    CHECK_STATUS_ERROR,
+})
+
+_CLOSED_ROLE_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bno longer accepting applications\b", re.IGNORECASE),
+    re.compile(
+        r"\bthis (?:job|position|role|posting|opening|listing) (?:is|has been) "
+        r"(?:no longer available|closed|filled|expired|removed|archived)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:job|position|role|posting|opening|listing) "
+        r"(?:has been filled|is closed|has expired|is no longer open|is no longer available|not found)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bapplications? (?:for this (?:role|position|job) )?(?:are|is) (?:now )?closed\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:page|job) you (?:are|'re) looking for "
+        r"(?:does not exist|could not be found|is no longer available|has been removed)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:sorry,\s*)?(?:this )?role (?:has already been filled|is filled)\b", re.IGNORECASE),
+    re.compile(r"\bjob posting has been removed\b", re.IGNORECASE),
+)
+
+_GENERIC_LISTING_SEGMENTS = frozenset({
+    "jobs",
+    "careers",
+    "openings",
+    "positions",
+    "opportunities",
+    "vacancies",
+    "join-us",
+    "work-with-us",
+    "404",
+    "not-found",
+    "expired",
+    "closed",
+})
+
+_JOB_ID_QUERY_KEYS = frozenset({"gh_jid", "job_id", "jobid", "jk", "req", "requisition", "id"})
+_SOFT_CLOSED_QUERY_TOKENS = ("error=true", "closed=true", "expired=true", "not_found", "job_closed")
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>", re.IGNORECASE | re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def detect_closed_role_banner(title: str, body_text: str) -> Optional[str]:
+    """Returns the matched closed-role phrase if title/body indicates a closed posting."""
+    corpus = f"{title or ''}\n{(body_text or '')[:8000]}"
+    if not corpus.strip():
+        return None
+    for pattern in _CLOSED_ROLE_PATTERNS:
+        match = pattern.search(corpus)
+        if match:
+            return match.group(0).strip()
+    return None
+
+
+def _normalize_url_parts(raw_url: str) -> Tuple[str, str, Dict[str, List[str]]]:
+    parsed = urllib.parse.urlparse((raw_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = re.sub(r"/+", "/", parsed.path or "/").rstrip("/") or "/"
+    query = urllib.parse.parse_qs(parsed.query.lower())
+    return host, path, query
+
+
+def is_soft_closed_redirect(original_url: str, final_url: str) -> Tuple[bool, Optional[str]]:
+    """Detects redirects from a specific job posting URL to a generic listing/root/error page."""
+    if not original_url or not final_url:
+        return False, None
+
+    orig_host, orig_path, orig_query = _normalize_url_parts(original_url)
+    final_host, final_path, final_query = _normalize_url_parts(final_url)
+
+    if orig_host == final_host and orig_path == final_path:
+        # Check whether query mutated into an explicit error/closed marker
+        final_query_str = urllib.parse.urlparse(final_url).query.lower()
+        orig_query_str = urllib.parse.urlparse(original_url).query.lower()
+        if final_query_str != orig_query_str:
+            for token in _SOFT_CLOSED_QUERY_TOKENS:
+                if token in final_query_str and token not in orig_query_str:
+                    return True, f"Redirected with closed/error query ({token})"
+        return False, None
+
+    final_query_str = urllib.parse.urlparse(final_url).query.lower()
+    for token in _SOFT_CLOSED_QUERY_TOKENS:
+        if token in final_query_str:
+            return True, f"Redirected to closed/error URL ({token})"
+
+    orig_segments = [seg for seg in orig_path.split("/") if seg]
+    final_segments = [seg for seg in final_path.split("/") if seg]
+    final_has_job_id = any(key in final_query for key in _JOB_ID_QUERY_KEYS)
+    orig_looks_specific = len(orig_segments) >= 2 or any(key in orig_query for key in _JOB_ID_QUERY_KEYS)
+
+    if orig_looks_specific and not final_has_job_id:
+        if final_path == "/":
+            return True, f"Redirected from job URL '{orig_path}' to site root"
+        last_segment = final_segments[-1].lower() if final_segments else ""
+        if last_segment in _GENERIC_LISTING_SEGMENTS and len(final_segments) <= len(orig_segments):
+            if final_path != orig_path and (
+                len(final_segments) < len(orig_segments)
+                or last_segment in {"404", "not-found", "expired", "closed"}
+            ):
+                return True, f"Redirected from job URL '{orig_path}' to generic page '{final_path}'"
+
+    return False, None
+
+
+def classify_http_status(status_code: Optional[int]) -> Tuple[str, Optional[str]]:
+    """Maps an HTTP status code to an explicit check_status and failure/closed reason."""
+    if status_code is None:
+        return CHECK_STATUS_ERROR, "No HTTP response received"
+    if 200 <= status_code < 300:
+        return CHECK_STATUS_LIVE, None
+    if status_code in (404, 410):
+        return CHECK_STATUS_DEAD, f"HTTP {status_code}"
+    if status_code == 429:
+        return CHECK_STATUS_RATE_LIMITED, "HTTP 429 rate limited"
+    if status_code in (408, 504):
+        return CHECK_STATUS_TIMEOUT, f"HTTP {status_code} timeout"
+    if 300 <= status_code < 400:
+        return CHECK_STATUS_ERROR, f"Unresolved redirect (HTTP {status_code})"
+    return CHECK_STATUS_ERROR, f"HTTP {status_code}"
+
+
+def _extract_title_and_text(raw_html: str) -> Tuple[str, str]:
+    title_match = _TITLE_RE.search(raw_html)
+    title = html_lib.unescape(title_match.group(1)).strip() if title_match else ""
+    cleaned = _SCRIPT_STYLE_RE.sub(" ", raw_html)
+    text = html_lib.unescape(_TAG_RE.sub(" ", cleaned))
+    text = re.sub(r"\s+", " ", text).strip()
+    return title, text
 
 
 class LiveLinkChecker:
@@ -116,7 +271,13 @@ class LiveLinkChecker:
                 "student_id": student_id,
                 "project_name": project_name,
                 "project_url": url,
+                "final_url": url,
+                "redirected": False,
                 "is_live": False,
+                "is_confirmed_offline": False,
+                "check_status": CHECK_STATUS_BLOCKED,
+                "closed_reason": None,
+                "failure_reason": ssrf_reason,
                 "status_code": 403,
                 "load_time_ms": 0,
                 "mobile_friendly": False,
@@ -126,7 +287,7 @@ class LiveLinkChecker:
                 "console_warnings": [],
                 "network_errors": [],
                 "page_errors": [f"Security Violation: {ssrf_reason}"],
-                "content_evaluation": {"is_blank_page": True},
+                "content_evaluation": {"is_blank_page": True, "check_status": CHECK_STATUS_BLOCKED},
                 "quality_score": 0.0,
                 "recommendations": [f"Deploy to a public internet URL. {ssrf_reason}"],
                 "passed": False,
@@ -140,6 +301,11 @@ class LiveLinkChecker:
 
         is_live = False
         status_code = None
+        final_url = url
+        redirected = False
+        check_status = CHECK_STATUS_ERROR
+        failure_reason: Optional[str] = None
+        closed_reason: Optional[str] = None
         screenshot_local_path: Optional[Path] = None
         mobile_friendly = False
         has_viewport_meta = False
@@ -169,14 +335,20 @@ class LiveLinkChecker:
                 "student_id": student_id,
                 "project_name": project_name,
                 "project_url": url,
+                "final_url": url,
+                "redirected": False,
                 "status_code": 429,
                 "is_live": False,
+                "is_confirmed_offline": False,
+                "check_status": CHECK_STATUS_RATE_LIMITED,
+                "closed_reason": None,
+                "failure_reason": "Browser capacity reached. Concurrency limit enforced.",
                 "load_time_ms": 0,
                 "mobile_friendly": False,
                 "screenshot_url": "",
                 "console_errors": [],
                 "network_errors": [{"url": url, "error": "Browser capacity reached. Concurrency limit enforced."}],
-                "content_evaluation": {"is_blank_page": True, "error": "CONCURRENCY_LIMIT"},
+                "content_evaluation": {"is_blank_page": True, "error": "CONCURRENCY_LIMIT", "check_status": CHECK_STATUS_RATE_LIMITED},
                 "quality_score": 0.0,
                 "recommendations": ["Server browser capacity busy. Please retry in a few moments."],
                 "passed": False,
@@ -290,9 +462,16 @@ class LiveLinkChecker:
 
                     if response:
                         status_code = response.status
-                        is_live = 200 <= status_code < 400
+                        final_url = page.url or url
+                        redirected = _normalize_url_parts(final_url)[:2] != _normalize_url_parts(url)[:2]
+                        check_status, failure_reason = classify_http_status(status_code)
+                        if check_status == CHECK_STATUS_DEAD:
+                            closed_reason = failure_reason
+                        is_live = check_status == CHECK_STATUS_LIVE
                     else:
                         is_live = False
+                        check_status = CHECK_STATUS_ERROR
+                        failure_reason = "Navigation returned no HTTP response"
 
                     page_title = page.title() or ""
 
@@ -300,6 +479,11 @@ class LiveLinkChecker:
                     body_text = page.evaluate("() => document.body ? document.body.innerText : ''")
                     body_text_length = len(body_text.strip()) if body_text else 0
                     is_blank_page = body_text_length < 25
+
+                    if check_status == CHECK_STATUS_LIVE:
+                        banner_match = detect_closed_role_banner(page_title, body_text or "")
+                        if banner_match:
+                            closed_reason = f"Closed-role notice detected: {banner_match}"
 
                     # Check mobile horizontal overflow & responsiveness
                     horizontal_overflow = page.evaluate("""
@@ -360,15 +544,23 @@ class LiveLinkChecker:
         except PlaywrightTimeoutError as te:
             is_live = False
             status_code = status_code or 504
-            page_errors.append(f"Playwright navigation timed out: {str(te)}")
+            check_status = CHECK_STATUS_TIMEOUT
+            failure_reason = f"Playwright navigation timed out: {str(te)}"
+            page_errors.append(failure_reason)
         except PlaywrightError as pe:
             is_live = False
-            page_errors.append(f"Playwright navigation failed: {str(pe)}")
+            check_status = CHECK_STATUS_ERROR
+            failure_reason = f"Playwright navigation failed: {str(pe)}"
+            page_errors.append(failure_reason)
         except Exception as e:
             is_live = False
-            page_errors.append(f"Unexpected error checking URL: {str(e)}")
+            check_status = CHECK_STATUS_ERROR
+            failure_reason = f"Unexpected error checking URL: {str(e)}"
+            page_errors.append(failure_reason)
         finally:
             _BROWSER_SEMAPHORE.release()
+
+        is_confirmed_offline = check_status in CONFIRMED_OFFLINE_STATUSES
 
         load_time_ms = int((time.time() - start_time) * 1000)
 
@@ -400,6 +592,8 @@ class LiveLinkChecker:
             load_time_ms=load_time_ms,
             horizontal_overflow=horizontal_overflow,
             has_complex_state=has_complex_state,
+            check_status=check_status,
+            failure_reason=failure_reason,
         )
 
         claims_matched = True
@@ -417,7 +611,13 @@ class LiveLinkChecker:
             "student_id": student_id,
             "project_name": project_name,
             "project_url": url,
+            "final_url": final_url,
+            "redirected": redirected,
             "is_live": is_live,
+            "is_confirmed_offline": is_confirmed_offline,
+            "check_status": check_status,
+            "closed_reason": closed_reason,
+            "failure_reason": failure_reason,
             "status_code": status_code,
             "load_time_ms": load_time_ms,
             "mobile_friendly": mobile_friendly,
@@ -439,6 +639,10 @@ class LiveLinkChecker:
                 "claimed_keywords_checked": claimed_keywords or [],
                 "matched_keywords": matched_keywords,
                 "claims_matched": claims_matched,
+                "check_status": check_status,
+                "closed_reason": closed_reason,
+                "redirected": redirected,
+                "final_url": final_url,
             },
             "quality_score": quality_score,
             "recommendations": recommendations,
@@ -450,6 +654,241 @@ class LiveLinkChecker:
             db_client.save_live_link_check(result_payload)
 
         return result_payload
+
+    def check_job_url(
+        self,
+        url: str,
+        timeout_s: float = 10.0,
+        max_redirects: int = 5,
+    ) -> Dict[str, Any]:
+        """Lightweight HTTP check for job postings with SSRF-safe redirects and closed-role detection."""
+        checked_at = datetime.now(timezone.utc).isoformat()
+        target_url = (url or "").strip()
+        if not target_url:
+            return {
+                "url": url,
+                "final_url": "",
+                "redirected": False,
+                "status_code": None,
+                "check_status": CHECK_STATUS_ERROR,
+                "is_live": False,
+                "is_confirmed_offline": False,
+                "closed_reason": None,
+                "failure_reason": "Missing job URL",
+                "checked_at": checked_at,
+            }
+
+        if not target_url.startswith(("http://", "https://")):
+            target_url = "https://" + target_url
+
+        is_safe, ssrf_reason = self.is_safe_public_url(target_url)
+        if not is_safe:
+            return {
+                "url": target_url,
+                "final_url": target_url,
+                "redirected": False,
+                "status_code": 403,
+                "check_status": CHECK_STATUS_BLOCKED,
+                "is_live": False,
+                "is_confirmed_offline": False,
+                "closed_reason": None,
+                "failure_reason": ssrf_reason,
+                "checked_at": checked_at,
+            }
+
+        current_url = target_url
+        redirected = False
+        session = requests.Session()
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; HireableJobVerifier/1.0)",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+        try:
+            for hop in range(max_redirects + 1):
+                response = session.get(
+                    current_url,
+                    headers=headers,
+                    timeout=timeout_s,
+                    allow_redirects=False,
+                    stream=True,
+                )
+                try:
+                    status_code = response.status_code
+                    if 300 <= status_code < 400:
+                        location = response.headers.get("Location", "").strip()
+                        if not location:
+                            return {
+                                "url": target_url,
+                                "final_url": current_url,
+                                "redirected": redirected,
+                                "status_code": status_code,
+                                "check_status": CHECK_STATUS_ERROR,
+                                "is_live": False,
+                                "is_confirmed_offline": False,
+                                "closed_reason": None,
+                                "failure_reason": f"Redirect (HTTP {status_code}) missing Location header",
+                                "checked_at": checked_at,
+                            }
+                        if hop >= max_redirects:
+                            return {
+                                "url": target_url,
+                                "final_url": current_url,
+                                "redirected": redirected,
+                                "status_code": status_code,
+                                "check_status": CHECK_STATUS_ERROR,
+                                "is_live": False,
+                                "is_confirmed_offline": False,
+                                "closed_reason": None,
+                                "failure_reason": f"Exceeded maximum redirect hops ({max_redirects})",
+                                "checked_at": checked_at,
+                            }
+                        next_url = urllib.parse.urljoin(current_url, location)
+                        hop_safe, hop_reason = self.is_safe_public_url(next_url)
+                        if not hop_safe:
+                            return {
+                                "url": target_url,
+                                "final_url": next_url,
+                                "redirected": True,
+                                "status_code": 403,
+                                "check_status": CHECK_STATUS_BLOCKED,
+                                "is_live": False,
+                                "is_confirmed_offline": False,
+                                "closed_reason": None,
+                                "failure_reason": f"Unsafe redirect blocked: {hop_reason}",
+                                "checked_at": checked_at,
+                            }
+                        redirected = True
+                        current_url = next_url
+                        continue
+
+                    soft_closed, soft_closed_reason = is_soft_closed_redirect(target_url, current_url)
+                    if soft_closed and 200 <= status_code < 300:
+                        return {
+                            "url": target_url,
+                            "final_url": current_url,
+                            "redirected": True,
+                            "status_code": status_code,
+                            "check_status": CHECK_STATUS_CLOSED,
+                            "is_live": False,
+                            "is_confirmed_offline": True,
+                            "closed_reason": soft_closed_reason,
+                            "failure_reason": None,
+                            "checked_at": checked_at,
+                        }
+
+                    check_status, failure_reason = classify_http_status(status_code)
+                    if check_status == CHECK_STATUS_DEAD:
+                        return {
+                            "url": target_url,
+                            "final_url": current_url,
+                            "redirected": redirected,
+                            "status_code": status_code,
+                            "check_status": CHECK_STATUS_DEAD,
+                            "is_live": False,
+                            "is_confirmed_offline": True,
+                            "closed_reason": failure_reason,
+                            "failure_reason": None,
+                            "checked_at": checked_at,
+                        }
+                    if check_status != CHECK_STATUS_LIVE:
+                        return {
+                            "url": target_url,
+                            "final_url": current_url,
+                            "redirected": redirected,
+                            "status_code": status_code,
+                            "check_status": check_status,
+                            "is_live": False,
+                            "is_confirmed_offline": False,
+                            "closed_reason": None,
+                            "failure_reason": failure_reason,
+                            "checked_at": checked_at,
+                        }
+
+                    content_type = (response.headers.get("Content-Type") or "").lower()
+                    banner_reason: Optional[str] = None
+                    if not content_type or "html" in content_type or "text" in content_type:
+                        chunks: List[bytes] = []
+                        total_bytes = 0
+                        for chunk in response.iter_content(chunk_size=8192):
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                            total_bytes += len(chunk)
+                            if total_bytes >= 65536:
+                                break
+                        raw_html = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+                        title, body_text = _extract_title_and_text(raw_html)
+                        banner_reason = detect_closed_role_banner(title, body_text)
+
+                    if banner_reason:
+                        return {
+                            "url": target_url,
+                            "final_url": current_url,
+                            "redirected": redirected,
+                            "status_code": status_code,
+                            "check_status": CHECK_STATUS_CLOSED,
+                            "is_live": False,
+                            "is_confirmed_offline": True,
+                            "closed_reason": f"Closed-role notice detected: {banner_reason}",
+                            "failure_reason": None,
+                            "checked_at": checked_at,
+                        }
+
+                    return {
+                        "url": target_url,
+                        "final_url": current_url,
+                        "redirected": redirected,
+                        "status_code": status_code,
+                        "check_status": CHECK_STATUS_LIVE,
+                        "is_live": True,
+                        "is_confirmed_offline": False,
+                        "closed_reason": None,
+                        "failure_reason": None,
+                        "checked_at": checked_at,
+                    }
+                finally:
+                    response.close()
+        except requests.Timeout as te:
+            return {
+                "url": target_url,
+                "final_url": current_url,
+                "redirected": redirected,
+                "status_code": 504,
+                "check_status": CHECK_STATUS_TIMEOUT,
+                "is_live": False,
+                "is_confirmed_offline": False,
+                "closed_reason": None,
+                "failure_reason": f"Request timed out: {te}",
+                "checked_at": checked_at,
+            }
+        except requests.RequestException as re_err:
+            return {
+                "url": target_url,
+                "final_url": current_url,
+                "redirected": redirected,
+                "status_code": None,
+                "check_status": CHECK_STATUS_ERROR,
+                "is_live": False,
+                "is_confirmed_offline": False,
+                "closed_reason": None,
+                "failure_reason": f"Network error: {re_err}",
+                "checked_at": checked_at,
+            }
+        finally:
+            session.close()
+
+        return {
+            "url": target_url,
+            "final_url": current_url,
+            "redirected": redirected,
+            "status_code": None,
+            "check_status": CHECK_STATUS_ERROR,
+            "is_live": False,
+            "is_confirmed_offline": False,
+            "closed_reason": None,
+            "failure_reason": "Verification loop exited unexpectedly",
+            "checked_at": checked_at,
+        }
 
     def _compute_quality_score(
         self,
@@ -523,12 +962,35 @@ class LiveLinkChecker:
         load_time_ms: int,
         horizontal_overflow: bool,
         has_complex_state: bool = True,
+        check_status: str = CHECK_STATUS_ERROR,
+        failure_reason: Optional[str] = None,
     ) -> List[str]:
         tips = []
         if not is_live:
-            tips.append(
-                f"Deploy the project on Vercel, Netlify, or Render. Link failed with HTTP {status_code or 'Timeout'}."
-            )
+            if check_status == CHECK_STATUS_TIMEOUT:
+                tips.append(
+                    f"Verification timed out ({failure_reason or f'HTTP {status_code or 504}'}). Retry later before assuming the link is offline."
+                )
+            elif check_status == CHECK_STATUS_RATE_LIMITED:
+                tips.append(
+                    f"Verification was rate limited ({failure_reason or 'HTTP 429'}). Retry shortly."
+                )
+            elif check_status == CHECK_STATUS_BLOCKED:
+                tips.append(
+                    f"Verification blocked for security ({failure_reason or 'non-public destination'})."
+                )
+            elif check_status == CHECK_STATUS_DEAD:
+                tips.append(
+                    f"Deploy the project on Vercel, Netlify, or Render. Link returned dead status HTTP {status_code}."
+                )
+            elif check_status == CHECK_STATUS_ERROR:
+                tips.append(
+                    f"Link check encountered an error ({failure_reason or f'HTTP {status_code or "network error"}'}). Verify the URL and retry."
+                )
+            else:
+                tips.append(
+                    f"Deploy the project on Vercel, Netlify, or Render. Link failed with HTTP {status_code or 'Timeout'}."
+                )
             return tips
 
         if is_blank:

@@ -58,3 +58,8 @@ jobs:
           # Also discover targeted junior / intern roles to ensure student opportunities are populated
           python run.py discover-jobs --skills "Python, FastAPI, Django, SQL" --role "Backend Engineer" --limit 20
           python run.py discover-jobs --skills "React, TypeScript, Next.js, CSS" --role "Frontend Engineer" --limit 20
+
+      - name: 🧹 Verify & Expire Discovered Job Links
+        working-directory: ./automation-and-job-discovery
+        run: |
+          python run.py verify-jobs --limit 100 --recheck-hours 6

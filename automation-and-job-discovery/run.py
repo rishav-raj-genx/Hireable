@@ -7,8 +7,10 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from src.db.supabase_client import db_client
 from src.job_discovery.aggregator import JobAggregator
 from src.link_checker.checker import LiveLinkChecker
+from src.link_checker.job_verifier import verify_discovered_jobs
 from src.readiness_score.calculator import PlacementReadinessCalculator
 from src.readiness_score.models import StudentProfileEvaluation
 
@@ -306,6 +308,44 @@ def cmd_demo(args):
     console.rule("[bold green]✅ All 3 Automation Modules Executed Successfully[/bold green]")
 
 
+def cmd_verify_jobs(args):
+    """Verifies published job URLs and closes expired, dead, or soft-closed postings."""
+    console.print(
+        Panel(
+            f"[bold cyan]Limit:[/bold cyan] {args.limit} | "
+            f"[bold cyan]Recheck window:[/bold cyan] {args.recheck_hours}h | "
+            f"[bold cyan]Dry run:[/bold cyan] {args.dry_run}",
+            title="Module: Job Expiry & Link Verification",
+        )
+    )
+    summary = verify_discovered_jobs(
+        db_client,
+        LiveLinkChecker(),
+        limit=args.limit,
+        recheck_after_hours=args.recheck_hours,
+        dry_run=args.dry_run,
+    )
+    failed = summary["failed_checks"]
+    table = Table(title="Job Verification Summary", show_header=True, header_style="bold magenta")
+    table.add_column("Outcome", style="dim")
+    table.add_column("Count", justify="right")
+    table.add_row("Total candidates", str(summary["total_candidates"]))
+    table.add_row("Checked live", str(summary["live"]))
+    table.add_row("Closed (expired)", str(summary["expired"]))
+    table.add_row("Closed (dead 404/410)", str(summary["dead"]))
+    table.add_row("Closed (soft-closed / banner)", str(summary["closed"]))
+    table.add_row("Skipped (recent)", str(summary["skipped_recent"]))
+    table.add_row("Skipped (MSOT official)", str(summary["skipped_msot"]))
+    table.add_row("Skipped (sample)", str(summary["skipped_sample"]))
+    table.add_row("Failed check (timeout)", str(failed["timeout"]))
+    table.add_row("Failed check (rate_limited)", str(failed["rate_limited"]))
+    table.add_row("Failed check (blocked)", str(failed["blocked"]))
+    table.add_row("Failed check (error)", str(failed["error"]))
+    console.print(table)
+    for err in summary["errors"][:20]:
+        console.print(f"[yellow] • {err}[/yellow]")
+
+
 def cmd_serve(args):
     """Starts the FastAPI development server."""
     import uvicorn
@@ -361,6 +401,19 @@ def main():
         "--output", default="data/seed_discovered_jobs.sql", help="Path to output SQL seed file"
     )
 
+    # Command: verify-jobs
+    p_verify = subparsers.add_parser(
+        "verify-jobs", help="Expire past-deadline jobs and verify live status of published job URLs"
+    )
+    p_verify.add_argument("--limit", type=int, default=100, help="Max published jobs to inspect")
+    p_verify.add_argument(
+        "--recheck-hours",
+        type=int,
+        default=6,
+        help="Skip non-expired jobs checked within the last N hours",
+    )
+    p_verify.add_argument("--dry-run", action="store_true", help="Report outcomes without updating DB")
+
     # Command: demo
     subparsers.add_parser("demo", help="Run end-to-end demonstration of all 3 tasks")
 
@@ -379,6 +432,8 @@ def main():
         cmd_discover_jobs(args)
     elif args.command == "seed-jobs":
         cmd_seed_jobs(args)
+    elif args.command == "verify-jobs":
+        cmd_verify_jobs(args)
     elif args.command == "calculate-score":
         cmd_calculate_score(args)
     elif args.command == "demo":

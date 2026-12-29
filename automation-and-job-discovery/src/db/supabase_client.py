@@ -659,6 +659,89 @@ class SupabaseHandler:
             result["errors"] = errors
         return result
 
+    def list_published_jobs(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Lists published discovered_jobs rows for expiry and link verification."""
+        if self.is_live and self.supabase:
+            res = (
+                self.supabase.table("discovered_jobs")
+                .select(
+                    "id,url,publication_status,is_msot_post,is_sample,"
+                    "last_checked_at,closed_at,expires_at,posted_at"
+                )
+                .eq("publication_status", "published")
+                .order("last_checked_at", desc=False, nullsfirst=True)
+                .limit(limit)
+                .execute()
+            )
+            return list(res.data or [])
+
+        if config.is_production():
+            raise RuntimeError(
+                "Supabase database not connected in production; local SQLite fallback is disabled."
+            )
+
+        conn = sqlite3.connect(self.local_db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT id, url, publication_status, is_msot_post, is_sample,
+                       last_checked_at, closed_at, expires_at, posted_at
+                FROM discovered_jobs
+                WHERE publication_status = 'published'
+                ORDER BY CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END,
+                         last_checked_at ASC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = cur.fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "url": r[1],
+                    "publication_status": r[2],
+                    "is_msot_post": bool(r[3]),
+                    "is_sample": bool(r[4]),
+                    "last_checked_at": r[5],
+                    "closed_at": r[6],
+                    "expires_at": r[7],
+                    "posted_at": r[8],
+                }
+                for r in rows
+            ]
+        finally:
+            conn.close()
+
+    def update_job_verification(self, job_id: str, updates: Dict[str, Any]) -> bool:
+        """Updates lifecycle fields on a single discovered_jobs row without deleting history."""
+        allowed = {"publication_status", "last_checked_at", "closed_at", "expires_at"}
+        payload = {k: v for k, v in updates.items() if k in allowed}
+        if not payload:
+            return False
+
+        if self.is_live and self.supabase:
+            supabase_payload = dict(payload)
+            supabase_payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+            self.supabase.table("discovered_jobs").update(supabase_payload).eq("id", job_id).execute()
+            return True
+
+        if config.is_production():
+            raise RuntimeError(
+                "Supabase database not connected in production; local SQLite fallback is disabled."
+            )
+
+        assignments = ", ".join(f"{col} = ?" for col in payload.keys())
+        values = list(payload.values()) + [job_id]
+        conn = sqlite3.connect(self.local_db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute(f"UPDATE discovered_jobs SET {assignments} WHERE id = ?", values)
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
     def save_readiness_score(self, score_data: Dict[str, Any]) -> Dict[str, Any]:
         """Pushes placement readiness score to Supabase or local SQLite."""
         student_id = score_data.get("student_id", "default_student")
