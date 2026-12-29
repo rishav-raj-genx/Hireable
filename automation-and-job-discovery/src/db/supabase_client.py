@@ -394,36 +394,62 @@ class SupabaseHandler:
 
         # Local fallback (development / testing only)
         conn = sqlite3.connect(self.local_db_path)
-        cur = conn.cursor()
-        for job in jobs:
-            try:
-                cur.execute(
-                    """
-                    INSERT OR REPLACE INTO discovered_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                    (
-                        job.get("id"),
-                        job.get("title"),
-                        job.get("company"),
-                        job.get("location"),
-                        job.get("url"),
-                        job.get("source"),
-                        json.dumps(job.get("matched_skills", [])),
-                        job.get("relevance_score", 0.0),
-                        job.get("match_reason", ""),
-                        int(job.get("is_remote", False)),
-                        job.get("job_type", "internship/entry-level"),
-                        job.get("posted_at", datetime.now(timezone.utc).isoformat()),
-                        datetime.now(timezone.utc).isoformat(),
-                    ),
+        errors: List[str] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        try:
+            cur = conn.cursor()
+            for job in jobs:
+                raw_sid = job.get("student_id")
+                sqlite_student_id = (
+                    str(raw_sid).strip()
+                    if raw_sid is not None and str(raw_sid).strip()
+                    else None
                 )
-                saved_count += 1
-            except Exception as e:
-                logger.warning(f"Could not save job {job.get('id')}: {e}")
-        conn.commit()
-        conn.close()
+                try:
+                    cur.execute(
+                        """
+                        INSERT OR REPLACE INTO discovered_jobs (
+                            id, student_id, title, company, location, url,
+                            source, matched_skills, relevance_score,
+                            match_reason, is_remote, job_type, posted_at,
+                            created_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            job.get("id"),
+                            sqlite_student_id,
+                            job.get("title"),
+                            job.get("company"),
+                            job.get("location"),
+                            job.get("url"),
+                            job.get("source"),
+                            json.dumps(job.get("matched_skills", [])),
+                            job.get("relevance_score", 0.0),
+                            job.get("match_reason", ""),
+                            int(job.get("is_remote", False)),
+                            job.get("job_type", "internship/entry-level"),
+                            job.get("posted_at", now_iso),
+                            job.get("created_at", now_iso),
+                        ),
+                    )
+                    saved_count += 1
+                except Exception as e:
+                    err_msg = f"Job {job.get('id')}: {e}"
+                    logger.error("Could not save discovered job to SQLite (%s)", err_msg)
+                    errors.append(err_msg)
+            conn.commit()
+        finally:
+            conn.close()
 
-        return {"success": True, "source": "local_sqlite", "count": saved_count}
+        result: Dict[str, Any] = {
+            "success": len(errors) == 0,
+            "source": "local_sqlite",
+            "count": saved_count,
+        }
+        if errors:
+            result["failed_count"] = len(errors)
+            result["errors"] = errors
+        return result
 
     def save_readiness_score(self, score_data: Dict[str, Any]) -> Dict[str, Any]:
         """Pushes placement readiness score to Supabase or local SQLite."""

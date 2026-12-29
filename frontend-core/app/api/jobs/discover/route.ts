@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerSessionClient } from '@/lib/supabase-session-server';
+import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 import { getOptionalAutomationBaseUrl, serviceRequest } from '@/lib/backend-services';
 import { discoverAndCacheJobs } from '@/lib/jsearch-service';
 
@@ -83,10 +84,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
     }
 
-    // Secondary path: Direct JSearch engine with automatic Supabase caching
+    // Secondary path: Direct JSearch engine with service-role Supabase caching (matches RLS)
     try {
+      const serviceClient = createSupabaseServiceClient();
       const freshJobs = await discoverAndCacheJobs({
-        supabase,
+        supabase: serviceClient,
         studentId: user.id,
         targetRole: effectiveTargetRole,
         skills: profileSkills,
@@ -105,13 +107,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       console.warn('Direct JSearch call failed:', directJSearchErr);
     }
 
-    // Tertiary path: Return existing published jobs from Supabase
-    const { data: cachedDbJobs } = await supabase
+    // Tertiary path: Return only this student's, global (student_id IS NULL), or official MSOT published jobs
+    const { data: cachedDbJobs, error: cacheError } = await supabase
       .from('discovered_jobs')
       .select('*')
       .eq('publication_status', 'published')
+      .or(`student_id.eq.${user.id},student_id.is.null,is_msot_post.eq.true`)
       .order('relevance_score', { ascending: false })
       .limit(20);
+
+    if (cacheError) {
+      return NextResponse.json(
+        { error: cacheError.message || 'Failed to read cached jobs.' },
+        { status: 502 },
+      );
+    }
 
     return NextResponse.json({
       count: cachedDbJobs?.length ?? 0,
