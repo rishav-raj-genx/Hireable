@@ -125,11 +125,20 @@ CREATE TABLE IF NOT EXISTS application_tracker (
     applied_at TIMESTAMPTZ,
     notes TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE(student_id, company, role)
+    updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_app_tracker_student ON application_tracker(student_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_tracker_student_job_unique
+    ON application_tracker(student_id, job_id)
+    WHERE job_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_tracker_student_manual_unique
+    ON application_tracker(
+        student_id,
+        lower(regexp_replace(btrim(company), '\s+', ' ', 'g')),
+        lower(regexp_replace(btrim(role), '\s+', ' ', 'g'))
+    )
+    WHERE job_id IS NULL;
 
 -- 5. Student Placement Readiness Scores Table (Module 4)
 CREATE TABLE IF NOT EXISTS readiness_scores (

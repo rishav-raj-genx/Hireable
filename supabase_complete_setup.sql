@@ -236,11 +236,20 @@ CREATE TABLE IF NOT EXISTS public.application_tracker (
   applied_at timestamptz,
   notes text,
   created_at timestamptz DEFAULT now(),
-  updated_at timestamptz DEFAULT now(),
-  UNIQUE(student_id, company, role)
+  updated_at timestamptz DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_app_tracker_student ON public.application_tracker(student_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_tracker_student_job_unique
+  ON public.application_tracker(student_id, job_id)
+  WHERE job_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_tracker_student_manual_unique
+  ON public.application_tracker(
+    student_id,
+    lower(regexp_replace(btrim(company), '\s+', ' ', 'g')),
+    lower(regexp_replace(btrim(role), '\s+', ' ', 'g'))
+  )
+  WHERE job_id IS NULL;
 
 -- ────────────────────────────────────────────────────────────────────
 -- ROW LEVEL SECURITY (RLS) & SERVICE ROLE POLICIES

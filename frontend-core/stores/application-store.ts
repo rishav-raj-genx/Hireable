@@ -5,7 +5,12 @@ import type { ApplicationStatus, JobApplication } from '@/types';
 import { loadFromStorage, saveToStorage } from '@/lib/storage';
 import { normalizeApplications } from '@/lib/data-adapters';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase-client';
-import { findMatchingApplication } from '@/lib/applications';
+import {
+  findMatchingApplication,
+  getApplicationIdentityKey,
+  mergeExistingApplicationUpdates,
+  normalizeJobId,
+} from '@/lib/applications';
 
 type NewApplication = Omit<JobApplication, 'id' | 'createdAt'>;
 
@@ -20,8 +25,88 @@ interface ApplicationState {
   moveApplication: (id: string, status: ApplicationStatus) => Promise<void>;
 }
 
-function persistLocal(applications: JobApplication[]): void {
-  saveToStorage('applications', applications);
+const inFlightAdds = new Map<string, Promise<void>>();
+const pendingInsertIds = new Map<string, string>();
+
+function loadLocalApplications(userId?: string): JobApplication[] {
+  if (!userId) return [];
+  const stored = loadFromStorage<unknown>('applications', []);
+  if (!Array.isArray(stored)) return [];
+  return stored.filter(
+    (item): item is JobApplication =>
+      typeof item === 'object' &&
+      item !== null &&
+      'id' in item &&
+      typeof item.id === 'string' &&
+      'userId' in item &&
+      item.userId === userId,
+  );
+}
+
+function persistLocalForUser(userId: string, userApplications: JobApplication[]): void {
+  const stored = loadFromStorage<unknown>('applications', []);
+  const safeStored = Array.isArray(stored) ? stored : [];
+  const otherUsersApplications = safeStored.filter(
+    (item): item is JobApplication =>
+      typeof item === 'object' &&
+      item !== null &&
+      'userId' in item &&
+      typeof item.userId === 'string' &&
+      item.userId !== userId,
+  );
+  saveToStorage('applications', [...userApplications, ...otherUsersApplications]);
+}
+
+function upsertApplicationInList(list: JobApplication[], next: JobApplication): JobApplication[] {
+  return [next, ...list.filter((item) => item.id !== next.id)];
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  if (code === '23505') return true;
+  const message = 'message' in error && typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  return message.includes('duplicate key') || message.includes('unique constraint');
+}
+
+function isPostgrestError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    error.code.length > 0
+  );
+}
+
+function toError(error: unknown, fallback: string): Error {
+  if (error instanceof Error) return error;
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string' && error.message.trim()) {
+    return new Error(error.message);
+  }
+  return new Error(fallback);
+}
+
+async function fetchExistingApplicationFromSupabase(
+  candidate: NewApplication,
+): Promise<JobApplication | undefined> {
+  const jobId = normalizeJobId(candidate.jobId);
+  const query = jobId
+    ? supabase
+      .from('application_tracker')
+      .select('*')
+      .eq('student_id', candidate.userId)
+      .eq('job_id', jobId)
+      .limit(1)
+    : supabase
+      .from('application_tracker')
+      .select('*')
+      .eq('student_id', candidate.userId)
+      .is('job_id', null);
+
+  const { data, error } = await query;
+  if (error) throw toError(error, 'Unable to reconcile existing application.');
+  return findMatchingApplication(normalizeApplications(data as unknown), candidate);
 }
 
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -71,9 +156,7 @@ export const useApplicationStore = create<ApplicationState>((set, get) => ({
 
   hydrate: async (userId) => {
     if (!isSupabaseConfigured || !userId) {
-      const applications = loadFromStorage<JobApplication[]>('applications', [])
-        .filter((application) => !userId || application.userId === userId);
-      set({ applications, isHydrated: true, error: null });
+      set({ applications: loadLocalApplications(userId), isHydrated: true, error: null });
       return;
     }
 
@@ -90,8 +173,7 @@ export const useApplicationStore = create<ApplicationState>((set, get) => ({
         ? error.message
         : 'Unable to load applications from Supabase.';
       set({
-        applications: loadFromStorage<JobApplication[]>('applications', [])
-          .filter((application) => application.userId === userId),
+        applications: loadLocalApplications(userId),
         isHydrated: true,
         error: message,
       });
@@ -99,87 +181,182 @@ export const useApplicationStore = create<ApplicationState>((set, get) => ({
   },
 
   addApplication: async (application) => {
-    const existing = findMatchingApplication(get().applications, application);
-    if (existing) {
-      await get().updateApplication(existing.id, application);
-      return;
-    }
-    const createdAt = new Date().toISOString();
-    const newApplication: JobApplication = {
+    const userId = application.userId.trim();
+    const company = application.company.trim();
+    const jobTitle = application.jobTitle.trim();
+    if (!userId) throw new Error('A signed-in user is required to save an application.');
+    if (!company || !jobTitle) throw new Error('Company name and job title are required.');
+
+    const normalizedApp: NewApplication = {
       ...application,
-      id: crypto.randomUUID(),
-      createdAt,
+      userId,
+      company,
+      jobTitle,
+      jobId: normalizeJobId(application.jobId),
+      jobPostingUrl: application.jobPostingUrl?.trim() || undefined,
+      notes: application.notes?.trim() || undefined,
+      followUpDate: application.followUpDate?.trim() || undefined,
     };
 
-    if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('application_tracker')
-        .insert({
-          id: newApplication.id,
-          student_id: newApplication.userId,
-          job_id: newApplication.jobId || null,
-          company: newApplication.company,
-          role: newApplication.jobTitle,
-          url: newApplication.jobPostingUrl || null,
-          status: newApplication.status,
-          applied_at: statusAppliedAt(newApplication.status, newApplication.applicationDate),
-          follow_up_date: formatFollowUpDate(newApplication.followUpDate),
-          notes: newApplication.notes || null,
-          created_at: createdAt,
-          updated_at: createdAt,
-        })
-        .select('*')
-        .single();
-      if (error) throw error;
-      const [savedApplication] = normalizeApplications([data] as unknown);
-      if (!savedApplication) throw new Error('Supabase returned an invalid application.');
-      set({ applications: [savedApplication, ...get().applications], error: null });
+    const identityKey = getApplicationIdentityKey(normalizedApp);
+    const existingInFlight = inFlightAdds.get(identityKey);
+    if (existingInFlight) {
+      await existingInFlight;
       return;
     }
 
-    const applications = [newApplication, ...get().applications];
-    persistLocal(applications);
-    set({ applications, error: null });
+    const work = (async (): Promise<void> => {
+      const existing = findMatchingApplication(get().applications, normalizedApp);
+      if (existing) {
+        const updates = mergeExistingApplicationUpdates(existing, normalizedApp);
+        if (Object.keys(updates).length === 0) return;
+        await get().updateApplication(existing.id, updates);
+        return;
+      }
+
+      const appliedAt = statusAppliedAt(normalizedApp.status, normalizedApp.applicationDate);
+      const followUpDate = formatFollowUpDate(normalizedApp.followUpDate);
+      const createdAt = new Date().toISOString();
+
+      if (isSupabaseConfigured) {
+        const insertId = pendingInsertIds.get(identityKey) ?? crypto.randomUUID();
+        pendingInsertIds.set(identityKey, insertId);
+
+        const { data, error } = await supabase
+          .from('application_tracker')
+          .insert({
+            id: insertId,
+            student_id: normalizedApp.userId,
+            job_id: normalizedApp.jobId ?? null,
+            company: normalizedApp.company,
+            role: normalizedApp.jobTitle,
+            url: normalizedApp.jobPostingUrl ?? null,
+            status: normalizedApp.status,
+            applied_at: appliedAt,
+            follow_up_date: followUpDate,
+            notes: normalizedApp.notes ?? null,
+            created_at: createdAt,
+            updated_at: createdAt,
+          })
+          .select('*')
+          .single();
+
+        if (error) {
+          if (isUniqueViolation(error)) {
+            const reconciled = await fetchExistingApplicationFromSupabase(normalizedApp);
+            if (!reconciled) {
+              throw toError(error, 'Duplicate application could not be reconciled.');
+            }
+            const reconciledUpdates = mergeExistingApplicationUpdates(reconciled, normalizedApp);
+            set({
+              applications: upsertApplicationInList(get().applications, reconciled),
+              error: null,
+            });
+            pendingInsertIds.delete(identityKey);
+            if (Object.keys(reconciledUpdates).length > 0) {
+              await get().updateApplication(reconciled.id, reconciledUpdates);
+            }
+            return;
+          }
+          if (isPostgrestError(error)) {
+            pendingInsertIds.delete(identityKey);
+          }
+          throw toError(error, 'Unable to save application.');
+        }
+
+        const [savedApplication] = normalizeApplications([data] as unknown);
+        if (!savedApplication) {
+          pendingInsertIds.delete(identityKey);
+          throw new Error('Supabase returned an invalid application.');
+        }
+        pendingInsertIds.delete(identityKey);
+        set({
+          applications: upsertApplicationInList(get().applications, savedApplication),
+          error: null,
+        });
+        return;
+      }
+
+      const newApplication: JobApplication = {
+        ...normalizedApp,
+        id: crypto.randomUUID(),
+        createdAt,
+      };
+      const applications = upsertApplicationInList(get().applications, newApplication);
+      persistLocalForUser(
+        newApplication.userId,
+        applications.filter((item) => item.userId === newApplication.userId),
+      );
+      set({ applications, error: null });
+    })();
+
+    inFlightAdds.set(identityKey, work);
+    try {
+      await work;
+    } finally {
+      inFlightAdds.delete(identityKey);
+    }
   },
 
   updateApplication: async (id, updates) => {
     const existing = get().applications.find((application) => application.id === id);
     if (!existing) throw new Error('Application not found.');
-    const next = { ...existing, ...updates };
+    const next: JobApplication = {
+      ...existing,
+      ...updates,
+      jobId: normalizeJobId('jobId' in updates ? updates.jobId : existing.jobId),
+    };
+    const appliedAt = statusAppliedAt(next.status, next.applicationDate);
+    const followUpDate = formatFollowUpDate(next.followUpDate);
 
     if (isSupabaseConfigured) {
       const { error } = await supabase
         .from('application_tracker')
         .update({
-          job_id: next.jobId || null,
+          job_id: next.jobId ?? null,
           company: next.company,
           role: next.jobTitle,
-          url: next.jobPostingUrl || null,
+          url: next.jobPostingUrl?.trim() || null,
           status: next.status,
-          applied_at: statusAppliedAt(next.status, next.applicationDate),
-          follow_up_date: formatFollowUpDate(next.followUpDate),
-          notes: next.notes || null,
+          applied_at: appliedAt,
+          follow_up_date: followUpDate,
+          notes: next.notes?.trim() || null,
           updated_at: new Date().toISOString(),
         })
         .eq('id', id);
-      if (error) throw error;
+      if (error) throw toError(error, 'Unable to update application.');
     }
 
     const applications = get().applications.map((application) =>
       application.id === id ? next : application
     );
-    if (!isSupabaseConfigured) persistLocal(applications);
+    if (!isSupabaseConfigured) {
+      persistLocalForUser(
+        existing.userId,
+        applications.filter((application) => application.userId === existing.userId),
+      );
+    }
     set({ applications, error: null });
   },
 
   deleteApplication: async (id) => {
+    const existing = get().applications.find((application) => application.id === id);
+    if (!isSupabaseConfigured && !existing) {
+      throw new Error('Application not found.');
+    }
+
     if (isSupabaseConfigured) {
       const { error } = await supabase.from('application_tracker').delete().eq('id', id);
-      if (error) throw error;
+      if (error) throw toError(error, 'Unable to delete application.');
     }
 
     const applications = get().applications.filter((application) => application.id !== id);
-    if (!isSupabaseConfigured) persistLocal(applications);
+    if (!isSupabaseConfigured && existing) {
+      persistLocalForUser(
+        existing.userId,
+        applications.filter((application) => application.userId === existing.userId),
+      );
+    }
     set({ applications, error: null });
   },
 

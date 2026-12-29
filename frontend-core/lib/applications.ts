@@ -1,15 +1,101 @@
-import type { JobApplication } from '@/types';
+import type { ApplicationStatus, JobApplication } from '@/types';
 
-interface ApplicationIdentity {
+export interface ApplicationIdentity {
   userId: string;
   jobId?: string;
   company: string;
   jobTitle: string;
 }
 
-export function findMatchingApplication(applications: JobApplication[], candidate: ApplicationIdentity): JobApplication | undefined {
-  return applications.find((application) =>
-    (candidate.jobId && application.jobId === candidate.jobId)
-    || (application.userId === candidate.userId && application.company === candidate.company && application.jobTitle === candidate.jobTitle)
+const APPLICATION_STATUS_RANK: Record<ApplicationStatus, number> = {
+  saved: 0,
+  applied: 1,
+  shortlisted: 2,
+  interview: 3,
+  interviewing: 3,
+  offer: 4,
+  rejected: 5,
+};
+
+export function normalizeApplicationField(value: string | undefined): string {
+  return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function normalizeJobId(jobId: string | undefined): string | undefined {
+  const trimmed = jobId?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+export function getApplicationIdentityKey(candidate: ApplicationIdentity): string {
+  const userId = candidate.userId.trim();
+  const jobId = normalizeJobId(candidate.jobId);
+  if (jobId) {
+    return `user:${userId}:job:${jobId}`;
+  }
+  return `user:${userId}:manual:${normalizeApplicationField(candidate.company)}::${normalizeApplicationField(candidate.jobTitle)}`;
+}
+
+export function findMatchingApplication(
+  applications: JobApplication[],
+  candidate: ApplicationIdentity,
+): JobApplication | undefined {
+  const candidateUserId = candidate.userId.trim();
+  if (!candidateUserId) return undefined;
+
+  const candidateJobId = normalizeJobId(candidate.jobId);
+  if (candidateJobId) {
+    return applications.find(
+      (application) =>
+        application.userId === candidateUserId &&
+        normalizeJobId(application.jobId) === candidateJobId,
+    );
+  }
+
+  const candidateCompany = normalizeApplicationField(candidate.company);
+  const candidateTitle = normalizeApplicationField(candidate.jobTitle);
+  return applications.find(
+    (application) =>
+      application.userId === candidateUserId &&
+      !normalizeJobId(application.jobId) &&
+      normalizeApplicationField(application.company) === candidateCompany &&
+      normalizeApplicationField(application.jobTitle) === candidateTitle,
   );
+}
+
+export function mergeExistingApplicationUpdates(
+  existing: JobApplication,
+  incoming: Omit<JobApplication, 'id' | 'createdAt'>,
+): Partial<JobApplication> {
+  const updates: Partial<JobApplication> = {};
+
+  if (APPLICATION_STATUS_RANK[incoming.status] > APPLICATION_STATUS_RANK[existing.status]) {
+    updates.status = incoming.status;
+    if (existing.status === 'saved' && incoming.status !== 'saved' && incoming.applicationDate.trim()) {
+      updates.applicationDate = incoming.applicationDate.trim();
+    }
+  } else if (!existing.applicationDate.trim() && incoming.applicationDate.trim()) {
+    updates.applicationDate = incoming.applicationDate.trim();
+  }
+
+  const incomingJobId = normalizeJobId(incoming.jobId);
+  if (!normalizeJobId(existing.jobId) && incomingJobId) {
+    updates.jobId = incomingJobId;
+  }
+
+  const incomingUrl = incoming.jobPostingUrl?.trim();
+  if (!existing.jobPostingUrl?.trim() && incomingUrl) {
+    updates.jobPostingUrl = incomingUrl;
+  }
+
+  const incomingNotes = incoming.notes?.trim();
+  if (!existing.notes?.trim() && incomingNotes) {
+    updates.notes = incomingNotes;
+  }
+
+  const incomingFollowUp = incoming.followUpDate?.trim();
+  if (!existing.followUpDate?.trim() && incomingFollowUp) {
+    updates.followUpDate = incomingFollowUp;
+  }
+
+  return updates;
 }
