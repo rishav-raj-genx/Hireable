@@ -273,18 +273,9 @@ export function useInterviewRecorder({
           });
         if (uploadError) throw new Error(`Recording upload failed: ${uploadError.message}`);
 
-        const { data: signedData, error: signedError } = await client.storage
-          .from(INTERVIEW_RECORDING_BUCKET)
-          .createSignedUrl(objectPath, 60 * 60 * 24 * 7);
-        const signedUrl = signedData?.signedUrl;
-        if (signedError || !signedUrl) {
-          await client.storage.from(INTERVIEW_RECORDING_BUCKET).remove([objectPath]);
-          throw new Error(signedError?.message || 'Supabase did not return a signed recording URL.');
-        }
-
         const { data: updatedSession, error: updateError } = await client
           .from('interview_sessions')
-          .update({ audio_url: signedUrl })
+          .update({ audio_url: objectPath })
           .eq('id', interviewId)
           .eq('user_id', userId)
           .select('id')
@@ -295,16 +286,16 @@ export function useInterviewRecorder({
           throw new Error(updateError?.message ?? 'The interview session was not found.');
         }
 
-        uploadedUrlRef.current = signedUrl;
+        uploadedUrlRef.current = objectPath;
         chunksRef.current = [];
         recordingBlobRef.current = null;
         if (mountedRef.current) {
-          setAudioUrl(signedUrl);
+          setAudioUrl(objectPath);
           setChunks([]);
           setStatus('uploaded');
         }
-        callbacksRef.current.onUploadComplete?.(signedUrl);
-        return signedUrl;
+        callbacksRef.current.onUploadComplete?.(objectPath);
+        return objectPath;
       } catch (caught) {
         reportError(caught);
         throw caught;

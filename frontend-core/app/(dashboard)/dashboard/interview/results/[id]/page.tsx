@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -66,6 +66,8 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
   const [liveKitResults, setLiveKitResults] = useState<LiveKitResultsPayload | null>(null);
   const [liveKitLoading, setLiveKitLoading] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioStatus, setAudioStatus] = useState<'available' | 'expired' | 'missing' | 'error'>('missing');
+  const [isRefreshingAudio, setIsRefreshingAudio] = useState(false);
   const [codeHistory, setCodeHistory] = useState<string | null>(null);
   const [sessionTargetRole, setSessionTargetRole] = useState<string>('');
   const [sessionJobId, setSessionJobId] = useState<string>('');
@@ -73,6 +75,39 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
 
   const isLiveKitId = id.startsWith('intv_') || id.startsWith('coding_');
   const session = getSession(id);
+
+  const refreshAudioUrl = useCallback(async (): Promise<void> => {
+    if (!isLiveKitId) return;
+    setIsRefreshingAudio(true);
+    try {
+      const response = await fetch(`/api/interview/recording?interviewId=${encodeURIComponent(id)}`, {
+        cache: 'no-store',
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (response.ok && typeof record.audioUrl === 'string' && record.audioUrl.trim()) {
+        setAudioUrl(record.audioUrl.trim());
+        setAudioStatus('available');
+        return;
+      }
+      setAudioUrl(null);
+      if (record.audioStatus === 'expired') {
+        setAudioStatus('expired');
+      } else if (record.audioStatus === 'missing') {
+        setAudioStatus('missing');
+      } else {
+        setAudioStatus(response.status === 404 ? 'expired' : 'error');
+      }
+    } catch {
+      setAudioUrl(null);
+      setAudioStatus('error');
+    } finally {
+      setIsRefreshingAudio(false);
+    }
+  }, [id, isLiveKitId]);
 
   // Load LiveKit results from the store, session/local storage, database, or instant synthesis
   useEffect(() => {
@@ -138,7 +173,10 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
             setSessionConfig(data.config as Record<string, unknown>);
           }
           if (data.audio_url) {
-            setAudioUrl(data.audio_url);
+            void refreshAudioUrl();
+          } else {
+            setAudioUrl(null);
+            setAudioStatus('missing');
           }
           if (typeof data.code_history === 'string' && data.code_history.trim()) {
             setCodeHistory(data.code_history);
@@ -191,7 +229,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
     return () => {
       if (intervalId) clearInterval(intervalId);
     };
-  }, [isLiveKitId, id, liveKitStore, user]);
+  }, [isLiveKitId, id, liveKitStore, user, refreshAudioUrl]);
 
   // Demo mode results
   useEffect(() => {
@@ -229,6 +267,9 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
         results={liveKitResults}
         loading={liveKitLoading}
         audioUrl={audioUrl}
+        audioStatus={audioStatus}
+        isRefreshingAudio={isRefreshingAudio}
+        onRefreshAudio={refreshAudioUrl}
         codeHistory={codeHistory}
         targetRole={sessionTargetRole || matchedCurrent?.targetRole || ''}
         jobId={sessionJobId || matchedCurrent?.jobId || ''}
@@ -523,6 +564,9 @@ function LiveKitResultsView({
   results,
   loading,
   audioUrl,
+  audioStatus,
+  isRefreshingAudio,
+  onRefreshAudio,
   codeHistory,
   targetRole,
   jobId,
@@ -532,6 +576,9 @@ function LiveKitResultsView({
   results: LiveKitResultsPayload | null;
   loading: boolean;
   audioUrl?: string | null;
+  audioStatus?: 'available' | 'expired' | 'missing' | 'error';
+  isRefreshingAudio?: boolean;
+  onRefreshAudio?: () => void | Promise<void>;
   codeHistory?: string | null;
   targetRole?: string;
   jobId?: string;
@@ -963,6 +1010,9 @@ function LiveKitResultsView({
       {/* Replayable Timestamped Transcript & Audio Player for Auditing */}
       <InterviewAuditPlayer
         audioUrl={audioUrl}
+        audioStatus={audioStatus}
+        isRefreshingAudio={isRefreshingAudio}
+        onRefreshAudio={onRefreshAudio}
         transcript={results.transcript || []}
       />
 

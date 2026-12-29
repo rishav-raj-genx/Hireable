@@ -90,9 +90,46 @@ export function AdminInterviewsWorkspace({
   const [selected, setSelected] = useState<FacultyVivaRecord | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [audioPlaybackFailed, setAudioPlaybackFailed] = useState(false);
+  const [isRefreshingAudio, setIsRefreshingAudio] = useState(false);
   const [overrideScore, setOverrideScore] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  const refreshSelectedAudio = useCallback(async (): Promise<void> => {
+    if (!selected || isRefreshingAudio) return;
+    setIsRefreshingAudio(true);
+    try {
+      const response = await fetch(
+        `/api/interview/recording?interviewId=${encodeURIComponent(selected.id)}`,
+        { cache: 'no-store' },
+      );
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (response.ok && typeof record.audioUrl === 'string' && record.audioUrl.trim()) {
+        const freshUrl = record.audioUrl.trim();
+        setAudioPlaybackFailed(false);
+        setSelected((prev) =>
+          prev && prev.id === selected.id
+            ? { ...prev, audioUrl: freshUrl, audioStatus: 'available' }
+            : prev,
+        );
+      } else {
+        setAudioPlaybackFailed(true);
+        setSelected((prev) =>
+          prev && prev.id === selected.id
+            ? { ...prev, audioUrl: null, audioStatus: 'expired' }
+            : prev,
+        );
+      }
+    } catch {
+      setAudioPlaybackFailed(true);
+    } finally {
+      setIsRefreshingAudio(false);
+    }
+  }, [selected, isRefreshingAudio]);
 
   const effectiveTotal = loadError ? null : (totalCount ?? interviews.length);
   const totalPages = effectiveTotal === null ? 1 : Math.max(1, Math.ceil(effectiveTotal / Math.max(1, pageSize)));
@@ -424,10 +461,22 @@ export function AdminInterviewsWorkspace({
                           Your browser does not support audio playback.
                         </audio>
                       ) : selected.audioStatus === 'expired' || audioPlaybackFailed ? (
-                        <p role="alert" className="flex items-center gap-2 px-1 py-1 text-xs text-amber-300">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
-                          Audio recording expired or could not be loaded. Transcript evidence remains available below.
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1">
+                          <p role="alert" className="flex items-center gap-2 text-xs text-amber-300">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                            Audio recording expired or could not be loaded. Transcript evidence remains available below.
+                          </p>
+                          {(selected.audioPath || audioPlaybackFailed) && (
+                            <button
+                              type="button"
+                              onClick={() => void refreshSelectedAudio()}
+                              disabled={isRefreshingAudio}
+                              className="h-7 rounded-md border border-amber-800/60 bg-stone-950 px-2.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-950/50 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {isRefreshingAudio ? 'Refreshing...' : 'Refresh link'}
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         <p className="flex items-center gap-2 px-1 py-1 text-xs text-stone-400">
                           <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
