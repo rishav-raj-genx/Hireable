@@ -370,9 +370,13 @@ function ConfigureInterviewContent() {
     setExtractionError(null);
     setIsExtracting(true);
     try {
-      const result = await parseConversationalIntent(cleaned, {
-        targetRole: targetRole.trim() || undefined,
-      });
+      const result = await parseConversationalIntent(
+        cleaned,
+        {
+          targetRole: targetRole.trim() || undefined,
+        },
+        { mode: intakeMode === 'jd' ? 'jd' : 'profile' },
+      );
       const resolvedFacts = result.jdFacts ?? extractJdFacts(cleaned);
       applyExtractedFacts(resolvedFacts, intakeMode === 'jd' ? cleaned : undefined);
       toast.success('Extracted available facts. Unknown fields are marked clearly.');

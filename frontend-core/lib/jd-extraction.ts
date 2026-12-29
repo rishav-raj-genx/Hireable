@@ -59,7 +59,7 @@ const ROLE_NOUN_RE =
   /\b(intern|internship|analyst|engineer|developer|programmer|manager|specialist|associate|coordinator|executive|lead|architect|designer|researcher|scientist|consultant|officer|assistant|accountant|auditor|recruiter|administrator|representative|writer|editor|counsel|paralegal|sdet|sre)\b/i;
 
 const INVALID_ROLE_CAPTURE_RE =
-  /\b(looking|seeking|interested|applying|wanting|aiming|i\s+am|i'm|my\s+name|call\s+me|for\s+a|this\s+is)\b/i;
+  /\b(looking|seeking|interested|applying|wanting|aiming|i\s+am|i'm|my\s+name|call\s+me|for\s+a|this\s+is|ignore\s+(?:all\s+|previous\s+)?instructions?|override|set\s+(?:the\s+)?target\s+role)\b/i;
 
 const COMMON_ROLE_NAMES: readonly string[] = [
   ...STANDARD_ROLES,
@@ -101,7 +101,7 @@ function cleanRoleCandidate(raw: string): string {
   let cleaned = raw
     .trim()
     .replace(/^[\s:,-]+/, '')
-    .replace(/^(?:a|an|the|for\s+a|for\s+an|for|as\s+a|as\s+an|to\s+be\s+a|to\s+be\s+an)\s+/i, '')
+    .replace(/^(?:a|an|the|for\s+a|for\s+an|for|as\s+a|as\s+an|to\s+be\s+a|to\s+be\s+an|to)\s+/i, '')
     .replace(/\s+(?:roles?|positions?|jobs?|openings?|opportunities|profile)\.?$/i, '')
     .replace(/[.!?,;:]+$/, '')
     .trim();
