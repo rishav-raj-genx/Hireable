@@ -197,6 +197,17 @@ CREATE TABLE IF NOT EXISTS public.discovered_jobs (
   is_remote boolean DEFAULT false,
   job_type text DEFAULT 'internship/entry-level',
   employment_type text DEFAULT 'full_time',
+  compensation_type text NOT NULL DEFAULT 'undisclosed' CHECK (compensation_type IN ('monthly_stipend', 'annual_salary', 'unpaid', 'undisclosed')),
+  compensation_currency text,
+  compensation_min numeric(12, 2),
+  compensation_max numeric(12, 2),
+  application_deadline timestamptz,
+  experience_level text,
+  field text,
+  work_mode text CHECK (work_mode IS NULL OR work_mode IN ('remote', 'hybrid', 'onsite')),
+  remote_eligibility text,
+  source_publisher text,
+  source_attribution_url text,
   publication_status text DEFAULT 'unpublished' CHECK (publication_status IN ('published', 'unpublished', 'closed', 'retired')),
   boolean_matched boolean DEFAULT false,
   is_msot_post boolean DEFAULT false,
@@ -218,6 +229,17 @@ ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS match_reason TEXT;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS is_remote BOOLEAN DEFAULT false;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS job_type TEXT DEFAULT 'internship/entry-level';
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS employment_type TEXT DEFAULT 'full_time';
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS compensation_type TEXT NOT NULL DEFAULT 'undisclosed';
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS compensation_currency TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS compensation_min NUMERIC(12, 2);
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS compensation_max NUMERIC(12, 2);
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS application_deadline TIMESTAMPTZ;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS experience_level TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS field TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS work_mode TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS remote_eligibility TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS source_publisher TEXT;
+ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS source_attribution_url TEXT;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS publication_status TEXT DEFAULT 'unpublished';
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS boolean_matched BOOLEAN DEFAULT false;
 ALTER TABLE public.discovered_jobs ADD COLUMN IF NOT EXISTS is_msot_post BOOLEAN DEFAULT false;

@@ -205,7 +205,7 @@ wait_for_health "automation" "http://127.0.0.1:$AUTOMATION_PORT/" "$LOG_DIR/auto
 wait_for_health "frontend" "http://127.0.0.1:$FRONTEND_PORT/" "$LOG_DIR/frontend.log"
 wait_for_health \
   "frontend integration route" \
-  "http://127.0.0.1:$FRONTEND_PORT/api/health" \
+  "http://127.0.0.1:$FRONTEND_PORT/api/health?mode=readiness" \
   "$LOG_DIR/frontend.log"
 
 touch "$READY_FILE"

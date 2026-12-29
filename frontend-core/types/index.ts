@@ -1,5 +1,36 @@
 export type UserRole = 'student' | 'admin';
 
+export type ProjectSource = 'manual' | 'github';
+
+export interface ProjectGitHubMetadata {
+  owner: string;
+  name: string;
+  fullName: string;
+  htmlUrl: string;
+  description?: string | null;
+  defaultBranch?: string | null;
+  languages: string[];
+  topics: string[];
+  stars: number;
+  forks?: number;
+  isFork?: boolean;
+  homepage?: string | null;
+  pushedAt?: string | null;
+  daysSincePush?: number | null;
+  hasRecentActivity?: boolean;
+  hasReadme?: boolean;
+  readmePreview?: string | null;
+  fetchedAt: string;
+  cacheHit?: boolean;
+  unavailableChecks?: string[];
+}
+
+export interface ProjectUserEdits {
+  title?: boolean;
+  description?: boolean;
+  liveUrl?: boolean;
+}
+
 export interface CandidateProject {
   id?: string;
   name?: string;
@@ -9,6 +40,9 @@ export interface CandidateProject {
   githubUrl?: string;
   liveUrl?: string;
   description: string;
+  source?: ProjectSource;
+  githubMetadata?: ProjectGitHubMetadata;
+  userEditedFields?: ProjectUserEdits;
 }
 
 export type ProjectItem = CandidateProject;
@@ -161,6 +195,8 @@ export interface JobApplication {
 }
 
 export type JobStatus = 'published' | 'unpublished' | 'closed' | 'retired';
+export type CompensationType = 'monthly_stipend' | 'annual_salary' | 'unpaid' | 'undisclosed';
+export type WorkMode = 'remote' | 'hybrid' | 'onsite';
 
 export interface DiscoveredJob {
   id: string;
@@ -177,6 +213,17 @@ export interface DiscoveredJob {
   is_remote: boolean;
   job_type: string;
   employment_type: 'full_time' | 'part_time' | 'contract' | 'internship';
+  compensation_type?: CompensationType;
+  compensation_currency?: string | null;
+  compensation_min?: number | null;
+  compensation_max?: number | null;
+  application_deadline?: string | null;
+  experience_level?: string | null;
+  field?: string | null;
+  work_mode?: WorkMode | null;
+  remote_eligibility?: string | null;
+  source_publisher?: string | null;
+  source_attribution_url?: string | null;
   publication_status: JobStatus;
   is_msot_post: boolean;
   posted_at: string | null;
@@ -209,6 +256,17 @@ export interface JobPosting {
   isSample?: boolean;
   closedAt?: string;
   expiresAt?: string;
+  compensationType?: CompensationType;
+  compensationCurrency?: string | null;
+  compensationMin?: number | null;
+  compensationMax?: number | null;
+  applicationDeadline?: string | null;
+  experienceLevel?: string | null;
+  field?: string | null;
+  workMode?: WorkMode | null;
+  remoteEligibility?: string | null;
+  sourcePublisher?: string | null;
+  sourceAttributionUrl?: string | null;
 }
 
 export type ChatMessageRole = 'user' | 'assistant';
@@ -259,6 +317,14 @@ export interface ReadinessScore {
   updatedAt?: string;
 }
 
+export interface ReviewFinding {
+  path: string;
+  evidence: string;
+  why_it_matters: string;
+  fix: string;
+  retest: string;
+}
+
 export interface ResumeReviewResult {
   score: number;
   page_count: number;
@@ -268,11 +334,13 @@ export interface ResumeReviewResult {
   has_spelling_or_grammar_issues: boolean;
   spelling_grammar_issues: string[];
   specific_fixes: string[];
+  findings?: ReviewFinding[];
 }
 
 export interface GithubReviewResult {
   score: number;
   specific_fixes: string[];
+  findings?: ReviewFinding[];
 }
 
 export interface LinkedInReviewResult {
@@ -280,6 +348,7 @@ export interface LinkedInReviewResult {
   has_complete_profile: boolean;
   skills_relevant: boolean;
   suggested_rewrites: string[];
+  findings?: ReviewFinding[];
 }
 
 export interface CandidateProfileReview {

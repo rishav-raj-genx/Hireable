@@ -22,6 +22,8 @@ import {
   FileText,
   ShieldAlert,
   CheckCircle2,
+  RefreshCw,
+  Star,
 } from 'lucide-react';
 import { toast } from '@/lib/toast';
 import { clearClientBrowserCaches } from '@/lib/client-cleanup';
@@ -39,7 +41,16 @@ import {
   normalizeCodingProfileUrl,
   sanitizeUsername,
 } from '@/lib/onboarding';
-import type { ProjectItem } from '@/types';
+import type { ProjectGitHubMetadata, ProjectItem, ProjectUserEdits } from '@/types';
+import {
+  formatFetchedAtLabel,
+  formatGitHubActivityLabel,
+  mergeGitHubRefreshIntoProject,
+  normalizeGitHubMetadata,
+  parseGitHubRepoUrl,
+  readSafeHttpUrl,
+  type EditableProjectField,
+} from '@/lib/github-repo';
 
 type DocumentKind = 'resume' | 'linkedin';
 
@@ -146,6 +157,13 @@ export default function ProfilePage() {
   const [isSavingField, setIsSavingField] = useState(false);
   const [editingProjectIndex, setEditingProjectIndex] = useState<number | null>(null);
   const [verifyingProjectIndex, setVerifyingProjectIndex] = useState<number | null>(null);
+  const [refreshingProjectIndex, setRefreshingProjectIndex] = useState<number | null>(null);
+  const [isFetchingRepoPreview, setIsFetchingRepoPreview] = useState(false);
+  const [repoPreviewError, setRepoPreviewError] = useState<string | null>(null);
+  const [repoPreviewNotice, setRepoPreviewNotice] = useState<string | null>(null);
+  const [projectGithubMeta, setProjectGithubMeta] = useState<ProjectGitHubMetadata | null>(null);
+  const [projectUserEdits, setProjectUserEdits] = useState<ProjectUserEdits>({});
+  const repoFetchRequestIdRef = useRef(0);
   const [projectForm, setProjectForm] = useState<{
     title: string;
     repoUrl: string;
@@ -408,23 +426,205 @@ export default function ProfilePage() {
   };
 
   // Project Add / Edit / Delete Handlers
+  const formatPreservedFieldsLabel = (fields: EditableProjectField[]): string =>
+    fields
+      .map((f) => (f === 'liveUrl' ? 'demo URL' : f))
+      .join(', ');
+
   const openAddProjectModal = () => {
+    repoFetchRequestIdRef.current += 1;
     setEditingProjectIndex(null);
     setProjectForm({ title: '', repoUrl: '', liveUrl: '', description: '' });
+    setProjectGithubMeta(null);
+    setProjectUserEdits({});
+    setRepoPreviewError(null);
+    setRepoPreviewNotice(null);
+    setIsFetchingRepoPreview(false);
     setIsProjectModalOpen(true);
   };
 
   const openEditProjectModal = (index: number) => {
     const p = projects[index];
     if (!p) return;
+    repoFetchRequestIdRef.current += 1;
     setEditingProjectIndex(index);
     setProjectForm({
       title: p.title || p.name || '',
-      repoUrl: p.repoUrl || p.githubUrl || '',
+      repoUrl: p.repoUrl || p.githubUrl || p.repositoryUrl || '',
       liveUrl: p.liveUrl || '',
       description: p.description || '',
     });
+    setProjectGithubMeta(p.githubMetadata ?? null);
+    setProjectUserEdits(p.userEditedFields ?? {});
+    setRepoPreviewError(null);
+    setRepoPreviewNotice(null);
+    setIsFetchingRepoPreview(false);
     setIsProjectModalOpen(true);
+  };
+
+  const fetchRepoPreview = async (rawUrl: string, forceRefresh = false) => {
+    const parsed = parseGitHubRepoUrl(rawUrl);
+    if (!parsed) {
+      setRepoPreviewError('Enter a valid public GitHub repository URL (https://github.com/owner/repo).');
+      setRepoPreviewNotice(null);
+      return;
+    }
+
+    const requestId = ++repoFetchRequestIdRef.current;
+    setIsFetchingRepoPreview(true);
+    setRepoPreviewError(null);
+    setRepoPreviewNotice(null);
+
+    try {
+      const res = await fetch('/api/projects/github-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: parsed.canonicalUrl, forceRefresh }),
+      });
+      const payload = (await res.json().catch(() => null)) as unknown;
+
+      if (requestId !== repoFetchRequestIdRef.current) return;
+
+      if (!res.ok) {
+        const errorText =
+          typeof payload === 'object' &&
+          payload !== null &&
+          'error' in payload &&
+          typeof (payload as Record<string, unknown>).error === 'string'
+            ? String((payload as Record<string, unknown>).error)
+            : `Failed to fetch repository metadata (${res.status}).`;
+        setRepoPreviewError(errorText);
+        return;
+      }
+
+      const freshMeta = normalizeGitHubMetadata(payload);
+      if (!freshMeta) {
+        setRepoPreviewError('GitHub metadata response was incomplete. You can still enter project details manually.');
+        return;
+      }
+
+      const currentProject: ProjectItem = {
+        id: editingProjectIndex !== null ? projects[editingProjectIndex]?.id : undefined,
+        name: projectForm.title,
+        title: projectForm.title,
+        repoUrl: projectForm.repoUrl,
+        liveUrl: projectForm.liveUrl || undefined,
+        description: projectForm.description,
+        source: projectGithubMeta ? 'github' : undefined,
+        githubMetadata: projectGithubMeta ?? undefined,
+        userEditedFields: projectUserEdits,
+      };
+
+      const { project: merged, preservedFields } = mergeGitHubRefreshIntoProject(
+        currentProject,
+        freshMeta,
+        {
+          editedFields: projectUserEdits,
+          replaceRepoIfDifferent: true,
+        },
+      );
+
+      setProjectForm({
+        title: merged.title || '',
+        repoUrl: merged.repoUrl || parsed.canonicalUrl,
+        liveUrl: merged.liveUrl || '',
+        description: merged.description || '',
+      });
+      setProjectGithubMeta(freshMeta);
+      setProjectUserEdits(merged.userEditedFields ?? {});
+
+      const noticeParts: string[] = [];
+      if (preservedFields.length > 0) {
+        noticeParts.push(`Kept your edits for: ${formatPreservedFieldsLabel(preservedFields)}.`);
+      }
+      if (freshMeta.unavailableChecks && freshMeta.unavailableChecks.length > 0) {
+        noticeParts.push(`Unavailable fields: ${freshMeta.unavailableChecks.join(', ')}.`);
+      }
+      setRepoPreviewNotice(noticeParts.length > 0 ? noticeParts.join(' ') : null);
+    } catch (err: unknown) {
+      if (requestId !== repoFetchRequestIdRef.current) return;
+      setRepoPreviewError(
+        err instanceof Error ? err.message : 'Unable to fetch GitHub repository metadata right now.',
+      );
+    } finally {
+      if (requestId === repoFetchRequestIdRef.current) {
+        setIsFetchingRepoPreview(false);
+      }
+    }
+  };
+
+  const refreshProjectCard = async (project: ProjectItem, index: number) => {
+    if (!user || refreshingProjectIndex !== null) return;
+    const rawRepoUrl = project.repoUrl || project.githubUrl || project.repositoryUrl || '';
+    const parsed = parseGitHubRepoUrl(rawRepoUrl);
+    if (!parsed) {
+      toast.error('This project does not have a valid public GitHub repository URL.');
+      return;
+    }
+
+    setRefreshingProjectIndex(index);
+    const toastId = toast.loading(`Refreshing "${project.title || project.name || parsed.fullName}" from GitHub...`);
+
+    try {
+      const res = await fetch('/api/projects/github-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: parsed.canonicalUrl, forceRefresh: true }),
+      });
+      const payload = (await res.json().catch(() => null)) as unknown;
+
+      if (!res.ok) {
+        const errorText =
+          typeof payload === 'object' &&
+          payload !== null &&
+          'error' in payload &&
+          typeof (payload as Record<string, unknown>).error === 'string'
+            ? String((payload as Record<string, unknown>).error)
+            : `Failed to refresh repository metadata (${res.status}).`;
+        toast.error(errorText, { id: toastId });
+        return;
+      }
+
+      const freshMeta = normalizeGitHubMetadata(payload);
+      if (!freshMeta) {
+        toast.error('GitHub metadata response was incomplete. Existing project data was left unchanged.', { id: toastId });
+        return;
+      }
+
+      const { project: merged, preservedFields } = mergeGitHubRefreshIntoProject(project, freshMeta);
+      const updatedList = [...projects];
+      updatedList[index] = merged;
+
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          projects: updatedList,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', user.id);
+
+      if (error) throw error;
+
+      setProjects(updatedList);
+      await hydrate(user.id);
+
+      const notes: string[] = [];
+      if (preservedFields.length > 0) {
+        notes.push(`Kept your edits for ${formatPreservedFieldsLabel(preservedFields)}`);
+      }
+      if (freshMeta.unavailableChecks && freshMeta.unavailableChecks.length > 0) {
+        notes.push(`Unavailable: ${freshMeta.unavailableChecks.join(', ')}`);
+      }
+      if (notes.length > 0) {
+        toast.success(`GitHub metadata refreshed. ${notes.join('. ')}.`, { id: toastId });
+      } else {
+        toast.success('GitHub metadata refreshed.', { id: toastId });
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to refresh GitHub metadata.', { id: toastId });
+    } finally {
+      setRefreshingProjectIndex(null);
+    }
   };
 
   const verifyLiveLink = async (project: ProjectItem, index?: number) => {
@@ -480,18 +680,34 @@ export default function ProfilePage() {
     setIsSavingProject(true);
 
     const title = projectForm.title.trim() || 'Untitled Project';
-    const repoUrl = projectForm.repoUrl.trim() || undefined;
+    const rawRepoUrl = projectForm.repoUrl.trim() || undefined;
+    const parsedRepo = parseGitHubRepoUrl(rawRepoUrl);
+    const matchesPreviewMeta = Boolean(
+      projectGithubMeta &&
+        parsedRepo &&
+        projectGithubMeta.fullName.toLowerCase() === parsedRepo.fullName.toLowerCase(),
+    );
+    const canonicalRepoUrl = matchesPreviewMeta && projectGithubMeta
+      ? projectGithubMeta.htmlUrl
+      : (parsedRepo?.canonicalUrl ?? rawRepoUrl);
+    const hasUserEdits = Boolean(
+      projectUserEdits.title || projectUserEdits.description || projectUserEdits.liveUrl,
+    );
+    const existingItem = editingProjectIndex !== null ? projects[editingProjectIndex] : undefined;
     const item: ProjectItem = {
-      id: editingProjectIndex !== null && projects[editingProjectIndex]?.id
-        ? projects[editingProjectIndex].id
+      id: existingItem?.id
+        ? existingItem.id
         : `proj-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       name: title,
       title,
-      repoUrl,
-      repositoryUrl: repoUrl,
-      githubUrl: repoUrl,
+      repoUrl: canonicalRepoUrl,
+      repositoryUrl: canonicalRepoUrl,
+      githubUrl: canonicalRepoUrl,
       liveUrl: projectForm.liveUrl.trim() || undefined,
       description: projectForm.description.trim(),
+      source: matchesPreviewMeta || parsedRepo ? 'github' : 'manual',
+      ...(matchesPreviewMeta && projectGithubMeta ? { githubMetadata: projectGithubMeta } : {}),
+      ...(hasUserEdits ? { userEditedFields: projectUserEdits } : {}),
     };
 
     let updatedList: ProjectItem[];
@@ -1408,78 +1624,159 @@ export default function ProfilePage() {
           <div className="mt-4 space-y-3">
             {projects.length === 0 ? (
               <div className="rounded-xl border border-dashed border-stone-800 p-6 text-center text-xs text-stone-400">
-                No parsed projects in database. Click &ldquo;Add Project&rdquo; to add your technical repos.
+                No projects added yet. Click &ldquo;Add Project&rdquo; to import a public GitHub repo or add a manual/non-code project.
               </div>
             ) : (
-              projects.map((item, idx) => (
-                <div
-                  key={idx}
-                  className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border border-stone-800 bg-stone-900/70 p-4"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-xs text-stone-100">{item.title || item.name}</span>
-                      {item.repoUrl && (
-                        <a
-                          href={item.repoUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded bg-stone-800 px-2 py-0.5 text-[10px] text-stone-300 hover:text-stone-100"
-                        >
-                          <GitBranch className="h-3 w-3" /> Repo
-                        </a>
-                      )}
-                      {item.liveUrl && (
-                        <a
-                          href={item.liveUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded bg-stone-800 px-2 py-0.5 text-[10px] text-stone-300 hover:text-stone-100"
-                        >
-                          <ExternalLink className="h-3 w-3" /> Live
-                        </a>
+              projects.map((item, idx) => {
+                const rawRepoUrl = item.repoUrl || item.githubUrl || item.repositoryUrl || '';
+                const safeRepoUrl = readSafeHttpUrl(rawRepoUrl);
+                const safeLiveUrl = readSafeHttpUrl(item.liveUrl);
+                const parsedGitHub = parseGitHubRepoUrl(rawRepoUrl);
+                const meta = item.githubMetadata;
+                const isGitHubSource = Boolean(meta || item.source === 'github' || parsedGitHub);
+                return (
+                  <div
+                    key={item.id || idx}
+                    className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border border-stone-800 bg-stone-900/70 p-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-xs text-stone-100">{item.title || item.name}</span>
+                        <span className={
+                          isGitHubSource
+                            ? 'rounded border border-orange-500/20 bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-400'
+                            : 'rounded border border-stone-700 bg-stone-800 px-1.5 py-0.5 text-[10px] font-medium text-stone-300'
+                        }>
+                          {isGitHubSource ? 'GitHub' : 'Manual'}
+                        </span>
+                        {safeRepoUrl && (
+                          <a
+                            href={safeRepoUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded bg-stone-800 px-2 py-0.5 text-[10px] text-stone-300 hover:text-stone-100"
+                          >
+                            <GitBranch className="h-3 w-3" /> Repo
+                          </a>
+                        )}
+                        {safeLiveUrl && (
+                          <a
+                            href={safeLiveUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded bg-stone-800 px-2 py-0.5 text-[10px] text-stone-300 hover:text-stone-100"
+                          >
+                            <ExternalLink className="h-3 w-3" /> Live
+                          </a>
+                        )}
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-xs text-stone-400">
+                        {item.description && item.description.length > 240
+                          ? `${item.description.slice(0, 240).trimEnd()}…`
+                          : item.description}
+                      </p>
+                      {meta && (
+                        <div className="mt-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-stone-400">
+                            <span className="font-mono text-stone-300">{meta.fullName}</span>
+                            {meta.defaultBranch && (
+                              <span className="inline-flex items-center gap-1">
+                                <GitBranch className="h-3 w-3" /> {meta.defaultBranch}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-1">
+                              <Star className="h-3 w-3" /> {meta.stars}
+                            </span>
+                            <span>{formatGitHubActivityLabel(meta)}</span>
+                            <span>
+                              Fetched {formatFetchedAtLabel(meta.fetchedAt)}
+                              {meta.cacheHit ? ' (cached)' : ''}
+                            </span>
+                          </div>
+                          {(meta.languages.length > 0 || meta.topics.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {meta.languages.slice(0, 4).map((lang) => (
+                                <span
+                                  key={`lang-${lang}`}
+                                  className="rounded border border-stone-700 bg-stone-800 px-1.5 py-0.5 text-[10px] text-stone-200"
+                                >
+                                  {lang}
+                                </span>
+                              ))}
+                              {meta.topics.slice(0, 4).map((topic) => (
+                                <span
+                                  key={`topic-${topic}`}
+                                  className="rounded border border-stone-800 bg-stone-950 px-1.5 py-0.5 text-[10px] text-stone-400"
+                                >
+                                  #{topic}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {meta.unavailableChecks && meta.unavailableChecks.length > 0 && (
+                            <p className="text-[11px] text-amber-400">
+                              Some GitHub fields were unavailable: {meta.unavailableChecks.join(', ')}
+                            </p>
+                          )}
+                          {meta.readmePreview && (
+                            <p className="line-clamp-2 rounded-lg border border-stone-800 bg-stone-950/70 px-2.5 py-1.5 text-[11px] text-stone-400">
+                              {meta.readmePreview}
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-stone-400">
-                      {item.description && item.description.length > 240
-                        ? `${item.description.slice(0, 240).trimEnd()}…`
-                        : item.description}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                    {item.liveUrl && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                      {parsedGitHub && (
+                        <button
+                          type="button"
+                          disabled={refreshingProjectIndex === idx}
+                          onClick={() => void refreshProjectCard(item, idx)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-800 px-2.5 py-1 text-xs text-stone-200 hover:bg-stone-700 transition-colors disabled:opacity-50"
+                          title="Refresh GitHub metadata without overwriting your edits"
+                        >
+                          {refreshingProjectIndex === idx ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3" />
+                          )}
+                          Refresh
+                        </button>
+                      )}
+                      {safeLiveUrl && (
+                        <button
+                          type="button"
+                          disabled={verifyingProjectIndex === idx}
+                          onClick={() => void verifyLiveLink(item, idx)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-orange-500/30 bg-orange-500/10 px-2.5 py-1 text-xs text-orange-400 hover:bg-orange-500/20 transition-colors disabled:opacity-50"
+                          title="Run live-link claims verification"
+                        >
+                          {verifyingProjectIndex === idx ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3 w-3" />
+                          )}
+                          Verify Link
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={verifyingProjectIndex === idx}
-                        onClick={() => void verifyLiveLink(item, idx)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-orange-500/30 bg-orange-500/10 px-2.5 py-1 text-xs text-orange-400 hover:bg-orange-500/20 transition-colors disabled:opacity-50"
-                        title="Run live-link claims verification"
+                        onClick={() => openEditProjectModal(idx)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-800 px-2.5 py-1 text-xs text-stone-300 hover:bg-stone-700"
                       >
-                        {verifyingProjectIndex === idx ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="h-3 w-3" />
-                        )}
-                        Verify Link
+                        <Edit3 className="h-3 w-3" /> Edit
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openEditProjectModal(idx)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-800 px-2.5 py-1 text-xs text-stone-300 hover:bg-stone-700"
-                    >
-                      <Edit3 className="h-3 w-3" /> Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteProject(idx)}
-                      className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/20 transition-all px-3 py-1.5 rounded-md flex items-center gap-2 text-xs font-medium"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Delete
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProject(idx)}
+                        className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/20 transition-all px-3 py-1.5 rounded-md flex items-center gap-2 text-xs font-medium"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -1597,13 +1894,19 @@ export default function ProfilePage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-md rounded-2xl border border-stone-800 bg-stone-900 p-6 shadow-md shadow-black/40">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-stone-800 bg-stone-900 p-6 shadow-md shadow-black/40">
             <div className="flex items-center justify-between border-b border-stone-800 pb-3">
-              <h3 className="font-display text-base font-bold text-stone-100">
-                {editingProjectIndex !== null ? 'Edit Project' : 'Add Project Details'}
-              </h3>
+              <div>
+                <h3 className="font-display text-base font-bold text-stone-100">
+                  {editingProjectIndex !== null ? 'Edit Project' : 'Add Project Details'}
+                </h3>
+                <p className="mt-0.5 text-[11px] text-stone-400">
+                  Paste a public GitHub repo URL for an editable preview, or enter any manual/non-code project.
+                </p>
+              </div>
               <button
                 type="button"
+                aria-label="Close project modal"
                 onClick={() => setIsProjectModalOpen(false)}
                 className="rounded p-1 text-stone-400 hover:text-stone-200"
               >
@@ -1613,6 +1916,147 @@ export default function ProfilePage() {
 
             <div className="mt-4 space-y-3.5">
               <div>
+                <label htmlFor="project-repo-url" className="mb-1 block text-xs font-medium text-stone-300">
+                  Repository URL <span className="font-normal text-stone-400">(optional · paste GitHub URL to autofill)</span>
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="project-repo-url"
+                    name="projectRepoUrl"
+                    type="url"
+                    value={projectForm.repoUrl}
+                    onChange={(e) => {
+                      const nextUrl = e.target.value;
+                      setProjectForm((prev) => ({ ...prev, repoUrl: nextUrl }));
+                      setRepoPreviewError(null);
+                      const parsedNext = parseGitHubRepoUrl(nextUrl);
+                      if (
+                        projectGithubMeta &&
+                        (!parsedNext ||
+                          parsedNext.fullName.toLowerCase() !== projectGithubMeta.fullName.toLowerCase())
+                      ) {
+                        setProjectGithubMeta(null);
+                        setRepoPreviewNotice(null);
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const pastedText = e.clipboardData.getData('text').trim();
+                      if (parseGitHubRepoUrl(pastedText)) {
+                        e.preventDefault();
+                        setProjectForm((prev) => ({ ...prev, repoUrl: pastedText }));
+                        void fetchRepoPreview(pastedText, false);
+                      }
+                    }}
+                    placeholder="https://github.com/owner/repo"
+                    className="min-w-0 flex-1 rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isFetchingRepoPreview || !projectForm.repoUrl.trim()}
+                    onClick={() => void fetchRepoPreview(projectForm.repoUrl, Boolean(projectGithubMeta))}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs font-medium text-stone-200 transition-colors hover:bg-stone-700 disabled:opacity-50"
+                  >
+                    {isFetchingRepoPreview ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    <span>{projectGithubMeta ? 'Refresh' : 'Fetch Preview'}</span>
+                  </button>
+                </div>
+                {repoPreviewError && (
+                  <p role="alert" className="mt-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+                    {repoPreviewError}
+                  </p>
+                )}
+                {repoPreviewNotice && (
+                  <p className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+                    {repoPreviewNotice}
+                  </p>
+                )}
+              </div>
+
+              {projectGithubMeta && (
+                <div
+                  data-testid="github-repo-preview"
+                  className="space-y-2 rounded-xl border border-stone-800 bg-stone-950/80 p-3 text-[11px] text-stone-300"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <a
+                      href={readSafeHttpUrl(projectGithubMeta.htmlUrl) || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono font-semibold text-orange-400 hover:text-orange-300"
+                    >
+                      <span>{projectGithubMeta.fullName}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <span className="text-stone-400">
+                      Fetched {formatFetchedAtLabel(projectGithubMeta.fetchedAt)}
+                      {projectGithubMeta.cacheHit ? ' · cached' : ''}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-stone-400">
+                    <div>
+                      <span className="text-stone-300">Owner:</span> {projectGithubMeta.owner}
+                    </div>
+                    <div>
+                      <span className="text-stone-300">Branch:</span> {projectGithubMeta.defaultBranch || 'Unavailable'}
+                    </div>
+                    <div>
+                      <span className="text-stone-300">Stars:</span> {projectGithubMeta.stars}
+                    </div>
+                    <div>
+                      <span className="text-stone-300">Activity:</span> {formatGitHubActivityLabel(projectGithubMeta)}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-stone-300">Languages:</span>{' '}
+                    {projectGithubMeta.unavailableChecks?.includes('languages')
+                      ? 'Unavailable'
+                      : projectGithubMeta.languages.length > 0
+                        ? projectGithubMeta.languages.join(', ')
+                        : 'None detected'}
+                  </div>
+                  <div>
+                    <span className="text-stone-300">Topics:</span>{' '}
+                    {projectGithubMeta.unavailableChecks?.includes('topics')
+                      ? 'Unavailable'
+                      : projectGithubMeta.topics.length > 0
+                        ? projectGithubMeta.topics.join(', ')
+                        : 'None'}
+                  </div>
+                  <div>
+                    <span className="text-stone-300">Demo URL:</span>{' '}
+                    {projectGithubMeta.homepage ? (
+                      <a
+                        href={readSafeHttpUrl(projectGithubMeta.homepage) || '#'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-orange-400 hover:text-orange-300"
+                      >
+                        {projectGithubMeta.homepage}
+                      </a>
+                    ) : (
+                      'None listed'
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-stone-300">README preview:</span>{' '}
+                    {projectGithubMeta.unavailableChecks?.includes('readme')
+                      ? 'Unavailable'
+                      : projectGithubMeta.readmePreview ? (
+                        <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap rounded border border-stone-800 bg-stone-900 p-2 font-mono text-[10px] text-stone-300">
+                          {projectGithubMeta.readmePreview}
+                        </p>
+                      ) : (
+                        'No README found'
+                      )}
+                  </div>
+                </div>
+              )}
+
+              <div>
                 <label htmlFor="project-title" className="mb-1 block text-xs font-medium text-stone-300">
                   Project Title <span className="text-red-400">*</span>
                 </label>
@@ -1621,52 +2065,49 @@ export default function ProfilePage() {
                   name="projectTitle"
                   type="text"
                   value={projectForm.title}
-                  onChange={(e) => setProjectForm((prev) => ({ ...prev, title: e.target.value }))}
-                  placeholder="e.g. Distributed Task Queue"
-                  className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 focus:border-orange-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="project-repo-url" className="mb-1 block text-xs font-medium text-stone-300">
-                  Repository URL
-                </label>
-                <input
-                  id="project-repo-url"
-                  name="projectRepoUrl"
-                  type="url"
-                  value={projectForm.repoUrl}
-                  onChange={(e) => setProjectForm((prev) => ({ ...prev, repoUrl: e.target.value }))}
-                  placeholder="https://github.com/username/project"
-                  className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 focus:border-orange-500 focus:outline-none"
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setProjectForm((prev) => ({ ...prev, title: value }));
+                    setProjectUserEdits((prev) => ({ ...prev, title: true }));
+                  }}
+                  placeholder="e.g. Distributed Task Queue or User Research Study"
+                  className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none"
                 />
               </div>
 
               <div>
                 <label htmlFor="project-live-url" className="mb-1 block text-xs font-medium text-stone-300">
-                  Live Demo Link
+                  Live Demo Link <span className="font-normal text-stone-400">(optional)</span>
                 </label>
                 <input
                   id="project-live-url"
                   name="projectLiveUrl"
                   type="url"
                   value={projectForm.liveUrl}
-                  onChange={(e) => setProjectForm((prev) => ({ ...prev, liveUrl: e.target.value }))}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setProjectForm((prev) => ({ ...prev, liveUrl: value }));
+                    setProjectUserEdits((prev) => ({ ...prev, liveUrl: true }));
+                  }}
                   placeholder="https://my-app.vercel.app"
-                  className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 focus:border-orange-500 focus:outline-none"
+                  className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none"
                 />
               </div>
 
               <div>
                 <label htmlFor="project-description" className="mb-1 block text-xs font-medium text-stone-300">
-                  Project Description <span className="text-red-400">*</span>
+                  Project Description
                 </label>
                 <textarea
                   id="project-description"
                   name="projectDescription"
                   value={projectForm.description}
-                  onChange={(e) => setProjectForm((prev) => ({ ...prev, description: e.target.value }))}
-                  placeholder="Key features, architecture, tools used, and measurable impact..."
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setProjectForm((prev) => ({ ...prev, description: value }));
+                    setProjectUserEdits((prev) => ({ ...prev, description: true }));
+                  }}
+                  placeholder="Key features, methodology, tools used, and measurable impact..."
                   rows={3}
                   className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
                 />

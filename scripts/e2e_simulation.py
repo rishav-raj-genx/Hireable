@@ -117,7 +117,9 @@ async def simulate() -> dict[str, Any]:
     resume_bytes = resume_path.read_bytes()
 
     async with httpx.AsyncClient(timeout=30) as client:
-        platform_health = await request_json(client, "GET", f"{FRONTEND_URL}/api/health")
+        platform_health = await request_json(
+            client, "GET", f"{FRONTEND_URL}/api/health?mode=readiness"
+        )
         if platform_health.get("status") != "ok":
             raise RuntimeError(f"Frontend integration health is degraded: {platform_health}")
 

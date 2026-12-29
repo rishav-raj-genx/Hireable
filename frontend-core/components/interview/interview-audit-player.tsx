@@ -15,6 +15,8 @@ import {
   User,
   Radio,
   FileText,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,6 +27,9 @@ import { toast } from 'sonner';
 
 interface InterviewAuditPlayerProps {
   audioUrl?: string | null;
+  audioStatus?: 'available' | 'expired' | 'missing' | 'error';
+  isRefreshingAudio?: boolean;
+  onRefreshAudio?: () => void | Promise<void>;
   transcript: LiveKitTranscriptEntry[];
 }
 
@@ -47,9 +52,16 @@ function formatTimestampBadge(timestamp: number, baseTimestamp?: number): string
   return formatTime(timestamp % 3600);
 }
 
-export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPlayerProps) {
+export function InterviewAuditPlayer({
+  audioUrl,
+  audioStatus = 'missing',
+  isRefreshingAudio = false,
+  onRefreshAudio,
+  transcript,
+}: InterviewAuditPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
@@ -57,6 +69,16 @@ export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPla
   const [volume, setVolume] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [hasCopied, setHasCopied] = useState(false);
+
+  useEffect(() => {
+    setPlaybackFailed(false);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+  }, [audioUrl]);
+
+  const hasPlayableAudio = Boolean(audioUrl && !playbackFailed);
+  const showRefreshBanner = !hasPlayableAudio && (playbackFailed || audioStatus === 'expired' || audioStatus === 'error');
 
   const baseTimestamp = useMemo(() => {
     if (!transcript.length) return 0;
@@ -150,11 +172,11 @@ export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPla
 
       <CardContent className="p-5 md:p-6 space-y-6">
         {/* Audio Player Controls */}
-        {audioUrl ? (
+        {hasPlayableAudio ? (
           <div className="rounded-xl border border-stone-800 bg-stone-900/80 p-4 space-y-3">
             <audio
               ref={audioRef}
-              src={audioUrl}
+              src={audioUrl ?? undefined}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onTimeUpdate={() => {
@@ -162,6 +184,10 @@ export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPla
               }}
               onLoadedMetadata={() => {
                 if (audioRef.current) setDuration(audioRef.current.duration);
+              }}
+              onError={() => {
+                setIsPlaying(false);
+                setPlaybackFailed(true);
               }}
               onEnded={() => setIsPlaying(false)}
             />
@@ -268,6 +294,33 @@ export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPla
               </div>
             </div>
           </div>
+        ) : showRefreshBanner ? (
+          <div
+            role="alert"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-900/50 bg-amber-950/30 p-3.5 text-xs text-amber-200"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+              <span>
+                {audioStatus === 'error'
+                  ? 'Unable to load temporary audio playback link. Your transcript remains available below.'
+                  : 'Audio playback link expired or could not be loaded. Refresh to generate a new 15-minute link.'}
+              </span>
+            </div>
+            {onRefreshAudio && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void onRefreshAudio()}
+                disabled={isRefreshingAudio}
+                className="shrink-0 border-amber-800/70 bg-stone-950/60 text-xs text-amber-200 hover:bg-amber-950/60 h-8 gap-1.5"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingAudio ? 'animate-spin' : ''}`} />
+                {isRefreshingAudio ? 'Refreshing...' : 'Refresh audio link'}
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="flex items-center gap-2.5 rounded-xl border border-stone-800 bg-stone-900/40 p-3.5 text-xs text-stone-400">
             <Radio className="h-4 w-4 text-stone-400 shrink-0" />
@@ -341,7 +394,7 @@ export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPla
                         </Badge>
                       </div>
 
-                      {audioUrl && (
+                      {hasPlayableAudio && (
                         <button
                           type="button"
                           onClick={() => seek(timeSeconds)}
@@ -352,7 +405,7 @@ export function InterviewAuditPlayer({ audioUrl, transcript }: InterviewAuditPla
                           [{timeDisplay}]
                         </button>
                       )}
-                      {!audioUrl && (
+                      {!hasPlayableAudio && (
                         <span className="font-mono text-[10px] text-stone-400">
                           [{timeDisplay}]
                         </span>

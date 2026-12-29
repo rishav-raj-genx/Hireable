@@ -25,6 +25,21 @@ class BooleanSearchParser:
                 normalized.append(t.strip())
         return [t for t in normalized if t]
 
+    @staticmethod
+    def term_matches(term: str, text: str) -> bool:
+        """
+        Matches a literal keyword or special-character skill (e.g. C++, C#, .NET,
+        Node.js) against `text` using alphanumeric/symbol-aware boundaries.
+        """
+        term_clean = term.lower().strip()
+        if not term_clean:
+            return False
+        normalized_text = " " + text.lower() + " "
+        left_guard = r"(?<![a-z0-9])" if term_clean[0] in "+#." else r"(?<![a-z0-9+#])"
+        right_guard = r"(?![a-z0-9+#])(?!\.[a-z0-9])"
+        pattern = left_guard + re.escape(term_clean) + right_guard
+        return bool(re.search(pattern, normalized_text))
+
     @classmethod
     def matches(cls, query: str, text: str) -> bool:
         """
@@ -38,13 +53,8 @@ class BooleanSearchParser:
         if not tokens:
             return True
 
-        normalized_text = " " + text.lower() + " "
-
         def match_term(term: str) -> bool:
-            term_clean = term.lower().strip()
-            # Boundary search for clean keyword matching
-            pattern = r"(?:\b|_)" + re.escape(term_clean) + r"(?:\b|_)"
-            return bool(re.search(pattern, normalized_text))
+            return cls.term_matches(term, text)
 
         # Recursive-descent boolean evaluator
         def parse_expression(index: int):
@@ -154,19 +164,38 @@ class BooleanSearchParser:
 
         role_keywords = ["intern", "internship", "graduate", "junior", "associate"]
         if target_role:
+            role_stop_words = {
+                "in", "of", "to", "at", "or", "and", "for", "the", "with",
+                "intern", "internship", "junior", "jr", "senior", "sr",
+                "level", "entry", "mid", "trainee", "associate", "assistant",
+            }
             role_terms = [target_role]
             words = target_role.split()
             if len(words) > 1:
                 role_terms.append(" ".join(words[:2]))
                 for w in words:
-                    if len(w) > 3 and w.lower() not in ("intern", "junior", "level"):
-                        role_terms.append(w)
-            role_terms.extend(["Intern", "Internship", "Associate", "Junior", "Engineer", "Developer"])
+                    w_clean = re.sub(r"[^a-zA-Z0-9+#.]", "", w)
+                    if len(w_clean) >= 2 and w_clean.lower() not in role_stop_words:
+                        role_terms.append(w_clean)
+            role_lower = target_role.lower()
+            is_entry_role = bool(
+                re.search(r"\b(intern|internship|trainee|co[\s-]?op|junior|fresher|graduate|entry)\b", role_lower)
+            )
+            is_eng_role = bool(
+                re.search(
+                    r"\b(software|engineer|engineering|developer|frontend|front[\s-]?end|backend|back[\s-]?end|full[\s-]?stack|fullstack|devops|sre|sde|swe|cloud|mobile|android|ios|qa|platform)\b",
+                    role_lower,
+                )
+            )
+            if is_entry_role:
+                role_terms.extend(["Intern", "Internship", "Trainee", "Associate", "Junior"])
+            if is_eng_role:
+                role_terms.extend(["Engineer", "Developer"])
             seen_terms = set()
             clean_terms = []
             for r in role_terms:
                 r_clean = r.strip()
-                if r_clean.lower() not in seen_terms:
+                if r_clean and r_clean.lower() not in seen_terms:
                     seen_terms.add(r_clean.lower())
                     clean_terms.append(r_clean)
             role_clause = " OR ".join([f'"{r}"' for r in clean_terms[:6]])

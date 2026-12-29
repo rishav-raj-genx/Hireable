@@ -31,6 +31,13 @@ interface TextInterviewChatProps {
   topics?: string[];
   difficulty?: 'easy' | 'medium' | 'hard' | 'adaptive';
   experienceLevel?: string;
+  jobId?: string;
+  targetCompany?: string;
+  companyType?: string;
+  customInstructions?: string;
+  jobDescription?: string;
+  jobLocation?: string;
+  candidateName?: string;
   userId?: string;
   onFinish: (result: LiveKitResultsPayload, transcripts: LiveKitTranscriptEntry[]) => Promise<void>;
   onAbandon?: () => void;
@@ -108,6 +115,13 @@ export function TextInterviewChat({
   topics,
   difficulty = 'medium',
   experienceLevel = 'entry_level',
+  jobId,
+  targetCompany,
+  companyType,
+  customInstructions,
+  jobDescription,
+  jobLocation,
+  candidateName,
   userId,
   onFinish,
   onAbandon,
@@ -207,11 +221,31 @@ export function TextInterviewChat({
             difficulty,
             focus_topics: topics || [],
             experience_level: experienceLevel,
+            job_id: jobId || '',
+            target_company: targetCompany || '',
+            company_type: companyType || '',
+            custom_instructions: customInstructions || '',
+            job_description: jobDescription || '',
           };
           const resumePayload = {
-            name: 'Candidate',
+            name: candidateName?.trim() || 'Candidate',
             target_role: targetRole,
             text: topics?.length ? `Key topics: ${topics.join(', ')}` : targetRole,
+            jobId: jobId || undefined,
+            targetCompany: targetCompany || undefined,
+            companyType: companyType || undefined,
+            customInstructions: customInstructions || undefined,
+            jobDescription: jobDescription || undefined,
+            job:
+              jobId || targetCompany || jobDescription || jobLocation
+                ? {
+                    id: jobId || undefined,
+                    title: targetRole,
+                    company: targetCompany || undefined,
+                    location: jobLocation || undefined,
+                    description: jobDescription || undefined,
+                  }
+                : undefined,
           };
 
           if (shouldResume) {
@@ -365,7 +399,7 @@ export function TextInterviewChat({
       if (finishFallbackRef.current) clearTimeout(finishFallbackRef.current);
       if (autoReconnectTimerRef.current) clearTimeout(autoReconnectTimerRef.current);
     };
-  }, [difficulty, durationMinutes, experienceLevel, interviewId, onFinish, reconnectAttempt, startedAt, targetRole, topics, userId]);
+  }, [candidateName, companyType, customInstructions, difficulty, durationMinutes, experienceLevel, interviewId, jobDescription, jobId, jobLocation, onFinish, reconnectAttempt, startedAt, targetCompany, targetRole, topics, userId]);
 
   const handleSendAnswer = () => {
     const text = inputAnswer.trim();

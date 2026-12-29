@@ -91,6 +91,17 @@ CREATE TABLE IF NOT EXISTS discovered_jobs (
     is_remote BOOLEAN DEFAULT false,
     job_type TEXT DEFAULT 'internship/entry-level',
     employment_type TEXT DEFAULT 'full_time',
+    compensation_type TEXT NOT NULL DEFAULT 'undisclosed' CHECK (compensation_type IN ('monthly_stipend', 'annual_salary', 'unpaid', 'undisclosed')),
+    compensation_currency TEXT,
+    compensation_min NUMERIC(12, 2),
+    compensation_max NUMERIC(12, 2),
+    application_deadline TIMESTAMPTZ,
+    experience_level TEXT,
+    field TEXT,
+    work_mode TEXT CHECK (work_mode IS NULL OR work_mode IN ('remote', 'hybrid', 'onsite')),
+    remote_eligibility TEXT,
+    source_publisher TEXT,
+    source_attribution_url TEXT,
     publication_status TEXT DEFAULT 'unpublished' CHECK (publication_status IN ('published', 'unpublished', 'closed', 'retired')),
     boolean_matched BOOLEAN DEFAULT false,
     is_msot_post BOOLEAN DEFAULT false,       -- true = admin-posted job, false = JSearch discovered
@@ -108,6 +119,17 @@ ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS student_id TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS description TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS required_skills JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS employment_type TEXT DEFAULT 'full_time';
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS compensation_type TEXT NOT NULL DEFAULT 'undisclosed';
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS compensation_currency TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS compensation_min NUMERIC(12, 2);
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS compensation_max NUMERIC(12, 2);
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS application_deadline TIMESTAMPTZ;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS experience_level TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS field TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS work_mode TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS remote_eligibility TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS source_publisher TEXT;
+ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS source_attribution_url TEXT;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS publication_status TEXT DEFAULT 'unpublished';
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS boolean_matched BOOLEAN DEFAULT false;
 ALTER TABLE discovered_jobs ADD COLUMN IF NOT EXISTS is_msot_post BOOLEAN DEFAULT false;
@@ -126,6 +148,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_relevance ON discovered_jobs(relevance_score
 CREATE INDEX IF NOT EXISTS idx_jobs_company ON discovered_jobs(company);
 CREATE INDEX IF NOT EXISTS idx_discovered_jobs_freshness ON discovered_jobs(publication_status, is_sample, last_checked_at DESC);
 CREATE INDEX IF NOT EXISTS idx_discovered_jobs_expires_at ON discovered_jobs(expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_application_deadline ON discovered_jobs(application_deadline) WHERE application_deadline IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_work_mode ON discovered_jobs(work_mode) WHERE work_mode IS NOT NULL;
 
 -- 4. Application Tracker Table (Module 5 - Kanban Pipeline)
 CREATE TABLE IF NOT EXISTS application_tracker (

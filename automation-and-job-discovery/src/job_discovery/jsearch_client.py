@@ -5,7 +5,9 @@ Free tier: 200 requests/month. Each request returns up to 10 jobs.
 """
 import hashlib
 import logging
+import re
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
@@ -18,6 +20,7 @@ logger = logging.getLogger("jsearch_client")
 
 JSEARCH_BASE_URL = "https://jsearch.p.rapidapi.com/search-v2"
 JSEARCH_HOST = "jsearch.p.rapidapi.com"
+FORBIDDEN_JOB_HOSTS = frozenset({"linkedin.com", "www.linkedin.com"})
 
 JSearchOutcomeStatus = Literal[
     "ok",
@@ -164,12 +167,14 @@ class JSearchClient:
             checked_at = datetime.now(timezone.utc).isoformat()
             raw_data = data.get("data")
             raw_jobs = raw_data.get("jobs", []) if isinstance(raw_data, dict) else []
-            normalized = [
-                self._normalize_job(job, checked_at=checked_at)
-                for job in (raw_jobs or [])
-                if job
-            ]
-            if not normalized:
+            normalized_jobs: List[Dict[str, Any]] = []
+            for job in (raw_jobs or []):
+                if not job:
+                    continue
+                normalized = self._normalize_job(job, checked_at=checked_at)
+                if normalized is not None:
+                    normalized_jobs.append(normalized)
+            if not normalized_jobs:
                 return JSearchFetchResult(
                     status="empty",
                     jobs=[],
@@ -178,7 +183,7 @@ class JSearchClient:
                 )
             return JSearchFetchResult(
                 status="ok",
-                jobs=normalized,
+                jobs=normalized_jobs,
                 http_status=200,
                 checked_at=checked_at,
             )
@@ -294,11 +299,194 @@ class JSearchClient:
         )
 
     @staticmethod
+    def _parse_employment_type(raw: Dict[str, Any], title: str) -> str:
+        emp_types_raw: list = raw.get("job_employment_types", []) or []
+        if emp_types_raw:
+            first = str(emp_types_raw[0] or "").strip().upper()
+            if first == "INTERN":
+                return "internship"
+            if first in ("PARTTIME", "PART_TIME"):
+                return "part_time"
+            if first in ("CONTRACTOR", "CONTRACT"):
+                return "contract"
+            if first in ("FULLTIME", "FULL_TIME"):
+                return "full_time"
+        if re.search(r"\b(contract|contractor|freelance)\b", title, re.IGNORECASE):
+            return "contract"
+        if re.search(r"\bpart[\s-]?time\b", title, re.IGNORECASE):
+            return "part_time"
+        if re.search(r"\b(intern|internship|co-op|trainee)\b", title, re.IGNORECASE):
+            return "internship"
+        return "full_time"
+
+    @staticmethod
+    def _parse_compensation(raw: Dict[str, Any], text: str) -> Dict[str, Any]:
+        period = str(raw.get("job_salary_period") or "").strip().upper()
+        raw_min = raw.get("job_min_salary")
+        raw_max = raw.get("job_max_salary")
+        currency = str(raw.get("job_salary_currency") or "").strip().upper() or None
+
+        min_val = float(raw_min) if isinstance(raw_min, (int, float)) and raw_min >= 0 else None
+        max_val = float(raw_max) if isinstance(raw_max, (int, float)) and raw_max >= 0 else None
+
+        comp_type = "undisclosed"
+        if period in ("MONTH", "MONTHLY"):
+            comp_type = "monthly_stipend"
+        elif period in ("YEAR", "YEARLY", "ANNUAL"):
+            comp_type = "annual_salary"
+        elif period == "UNPAID" or re.search(r"\bunpaid\b", text, re.IGNORECASE):
+            comp_type = "unpaid"
+        elif re.search(r"\b(?:per\s+month|/\s*mo(?:nth)?|monthly\s+stipend|stipend)\b", text, re.IGNORECASE):
+            comp_type = "monthly_stipend"
+        elif re.search(r"\b(?:per\s+annum|per\s+year|/\s*yr|/\s*year|lpa|p\.a\.|annual\s+salary)\b", text, re.IGNORECASE):
+            comp_type = "annual_salary"
+
+        if comp_type in ("unpaid", "undisclosed"):
+            return {
+                "compensation_type": comp_type,
+                "compensation_currency": None,
+                "compensation_min": None,
+                "compensation_max": None,
+            }
+        return {
+            "compensation_type": comp_type,
+            "compensation_currency": currency,
+            "compensation_min": min_val,
+            "compensation_max": max_val,
+        }
+
+    @staticmethod
+    def _parse_experience_level(raw: Dict[str, Any], title: str) -> Optional[str]:
+        if re.search(r"\b(intern|internship|co-op|trainee)\b", title, re.IGNORECASE):
+            return "internship"
+        if re.search(r"\b(staff|principal|lead|manager|director)\b", title, re.IGNORECASE):
+            return "lead"
+        if re.search(r"\b(senior|sr\.?)\b", title, re.IGNORECASE):
+            return "senior"
+        if re.search(r"\b(junior|jr\.?|entry[\s-]?level|graduate|fresher)\b", title, re.IGNORECASE):
+            return "entry_level"
+        req_exp = raw.get("job_required_experience")
+        if isinstance(req_exp, dict):
+            if req_exp.get("no_experience_required") is True:
+                return "entry_level"
+            months = req_exp.get("required_experience_in_months")
+            if isinstance(months, (int, float)) and months >= 0:
+                if months <= 12:
+                    return "entry_level"
+                if months <= 48:
+                    return "mid_level"
+                return "senior"
+        return None
+
+    @staticmethod
+    def _parse_field(title: str) -> Optional[str]:
+        if re.search(r"\b(technical\s+writer|documentation|tech\s+docs)\b", title, re.IGNORECASE):
+            return "documentation"
+        if re.search(r"\b(biology|biotech|wet\s+lab|laboratory|bioinformatics)\b", title, re.IGNORECASE):
+            return "biology"
+        if re.search(r"\b(data\s+(?:scientist|analyst|engineer)|analytics|machine\s+learning|\bml\b)\b", title, re.IGNORECASE):
+            return "data"
+        if re.search(r"\b(designer|ux|ui/ux|graphic|product\s+design)\b", title, re.IGNORECASE):
+            return "design"
+        if re.search(r"\b(product\s+manager|product\s+analyst|pm)\b", title, re.IGNORECASE):
+            return "product"
+        if re.search(r"\b(marketing|seo|content\s+strategist)\b", title, re.IGNORECASE):
+            return "marketing"
+        if re.search(r"\b(sales|account\s+executive|business\s+development)\b", title, re.IGNORECASE):
+            return "sales"
+        if re.search(r"\b(finance|accountant|audit)\b", title, re.IGNORECASE):
+            return "finance"
+        if re.search(r"\b(operations|supply\s+chain|logistics)\b", title, re.IGNORECASE):
+            return "operations"
+        if re.search(r"\b(hr|human\s+resources|recruiter|talent)\b", title, re.IGNORECASE):
+            return "hr"
+        if re.search(r"\b(software|engineer|developer|frontend|backend|fullstack|devops|sre|qa|sde|cloud)\b", title, re.IGNORECASE):
+            return "engineering"
+        return None
+
+    @staticmethod
+    def _parse_work_mode_and_eligibility(
+        raw: Dict[str, Any],
+        is_remote: bool,
+        location: str,
+        title: str,
+        description: str,
+    ) -> tuple[Optional[str], Optional[str]]:
+        if re.search(r"\bhybrid\b", f"{location} {title}", re.IGNORECASE):
+            work_mode: Optional[str] = "hybrid"
+        elif is_remote:
+            work_mode = "remote"
+        elif re.search(r"\b(?:on[\s-]?site|in[\s-]?office)\b", f"{location} {title}", re.IGNORECASE):
+            work_mode = "onsite"
+        else:
+            work_mode = None
+
+        if work_mode not in ("remote", "hybrid"):
+            return work_mode, None
+
+        combined = f"{location}\n{description}"
+        if re.search(r"\b(?:us|u\.s\.|united\s+states)\s+only\b|\bmust\s+(?:reside|be\s+located|live)\s+in\s+(?:the\s+)?(?:us|u\.s\.|united\s+states)\b", combined, re.IGNORECASE):
+            return work_mode, "US-only"
+        if re.search(r"\bindia\s+only\b|\bmust\s+(?:reside|be\s+located|live)\s+in\s+india\b", combined, re.IGNORECASE):
+            return work_mode, "India-only"
+        if re.search(r"\b(?:eu|europe)\s+only\b", combined, re.IGNORECASE):
+            return work_mode, "EU-only"
+        if re.search(r"\b(?:uk|united\s+kingdom)\s+only\b", combined, re.IGNORECASE):
+            return work_mode, "UK-only"
+        if re.search(r"\b(?:global|worldwide|anywhere|work\s+from\s+anywhere)\b", combined, re.IGNORECASE):
+            return work_mode, "Global"
+
+        country = str(raw.get("job_country") or "").strip()
+        if country:
+            upper = country.upper()
+            if upper in ("US", "USA"):
+                return work_mode, "US"
+            if upper in ("IN", "INDIA"):
+                return work_mode, "India"
+            return work_mode, country
+        return work_mode, None
+
+    @staticmethod
+    def _is_valid_permitted_url(raw_url: str) -> bool:
+        cleaned = raw_url.strip()
+        if not cleaned:
+            return False
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        hostname = parsed.hostname.lower()
+        return hostname not in FORBIDDEN_JOB_HOSTS and not hostname.endswith(".linkedin.com")
+
+    @staticmethod
     def _normalize_job(
         raw: Dict[str, Any],
         checked_at: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         """Convert a raw JSearch job object to our internal schema."""
+        raw_apply_link = str(raw.get("job_apply_link") or "").strip()
+        raw_google_link = str(raw.get("job_google_link") or "").strip()
+
+        if raw_apply_link:
+            if not JSearchClient._is_valid_permitted_url(raw_apply_link):
+                logger.warning("Rejected disallowed or invalid JSearch apply URL host")
+                return None
+            apply_link = raw_apply_link
+        elif raw_google_link:
+            if not JSearchClient._is_valid_permitted_url(raw_google_link):
+                logger.warning("Rejected disallowed or invalid JSearch google URL host")
+                return None
+            apply_link = raw_google_link
+        else:
+            logger.warning("Skipped JSearch job missing apply and attribution links")
+            return None
+
+        source_publisher = str(raw.get("job_publisher") or "").strip() or None
+        source_attribution_url = (
+            raw_google_link
+            if raw_google_link and JSearchClient._is_valid_permitted_url(raw_google_link)
+            else None
+        )
+
         job_id = raw.get("job_id", "")
         uid = (
             hashlib.md5(job_id.encode("utf-8")).hexdigest()[:16]
@@ -309,7 +497,6 @@ class JSearchClient:
         title = raw.get("job_title", "") or ""
         company = raw.get("employer_name", "") or "Unknown"
         description = raw.get("job_description", "") or ""
-        apply_link = raw.get("job_apply_link", "") or ""
 
         # Build a clean location string
         city = raw.get("job_city", "") or ""
@@ -322,17 +509,19 @@ class JSearchClient:
         if is_remote and "remote" not in location.lower():
             location = "Remote" + (f" ({location})" if location_parts else "")
 
-        # Employment type
-        emp_types_raw: list = raw.get("job_employment_types", []) or []
-        emp_type = "full_time"
-        if emp_types_raw:
-            first = (emp_types_raw[0] or "").upper()
-            if first == "INTERN":
-                emp_type = "internship"
-            elif first == "PARTTIME":
-                emp_type = "part_time"
-            elif first == "CONTRACTOR":
-                emp_type = "contract"
+        emp_type = JSearchClient._parse_employment_type(raw, title)
+        compensation = JSearchClient._parse_compensation(raw, f"{title}\n{description}")
+        work_mode, remote_eligibility = JSearchClient._parse_work_mode_and_eligibility(
+            raw, is_remote, location, title, description
+        )
+        experience_level = JSearchClient._parse_experience_level(raw, title)
+        field = JSearchClient._parse_field(title)
+        deadline_raw = raw.get("job_offer_expiration_datetime_utc")
+        application_deadline = (
+            deadline_raw.strip()
+            if isinstance(deadline_raw, str) and deadline_raw.strip()
+            else None
+        )
 
         # Extract required skills from job highlights
         required_skills: List[str] = []
@@ -352,6 +541,8 @@ class JSearchClient:
             "location": location,
             "url": apply_link,
             "source": "jsearch_api",
+            "source_publisher": source_publisher,
+            "source_attribution_url": source_attribution_url,
             "description": description[:2000],
             "required_skills": required_skills,
             "is_remote": is_remote,
@@ -361,7 +552,13 @@ class JSearchClient:
             "closed_at": None,
             "expires_at": expires_at,
             "employment_type": emp_type,
-            "job_type": "internship/entry-level" if emp_type == "internship" else "full_time",
+            "job_type": "internship/entry-level" if emp_type == "internship" else emp_type,
+            **compensation,
+            "application_deadline": application_deadline,
+            "experience_level": experience_level,
+            "field": field,
+            "work_mode": work_mode,
+            "remote_eligibility": remote_eligibility,
             "publication_status": "published",
             "is_msot_post": False,
         }

@@ -46,16 +46,17 @@ describe('3-Interview Limit and Paywall Modal Enforcement', () => {
   });
 
   describe('2. Backend Route Enforcement (api/interview/start/route.ts)', () => {
-    it('queries interview_sessions table to count created/completed interviews for current user', () => {
+    it('queries interview_sessions table with completed logical interview predicate', () => {
       expect(routeSource).toContain(".from('interview_sessions')");
-      expect(routeSource).toContain("count: 'exact'");
-      expect(routeSource).toContain("head: true");
+      expect(routeSource).toContain('COUNTABLE_INTERVIEW_SELECT');
+      expect(routeSource).toContain(".eq('status', 'completed')");
+      expect(routeSource).toContain('countCompletedLogicalInterviews');
     });
 
     it('returns HTTP 403 status and error code LIMIT_EXCEEDED when session count >= 3', () => {
-      expect(routeSource).toContain("totalSessions >= 3");
-      expect(routeSource).toContain("status: 403");
-      expect(routeSource).toContain("LIMIT_EXCEEDED");
+      expect(routeSource).toContain('totalSessions >= FREE_INTERVIEW_LIMIT');
+      expect(routeSource).toContain('status: 403');
+      expect(routeSource).toContain('LIMIT_EXCEEDED');
     });
   });
 
@@ -72,9 +73,12 @@ describe('3-Interview Limit and Paywall Modal Enforcement', () => {
       expect(studioPageSource).toContain('showPaywallModal');
     });
 
-    it('hydrates profile store with interview_sessions count to compute effective credits', () => {
+    it('hydrates profile store with completed logical interview_sessions count to compute effective credits', () => {
       expect(profileStoreSource).toContain(".from('interview_sessions')");
-      expect(profileStoreSource).toContain("Math.max(0, Math.min(rawCredits, 3 - sessionCount))");
+      expect(profileStoreSource).toContain('COUNTABLE_INTERVIEW_SELECT');
+      expect(profileStoreSource).toContain(".eq('status', 'completed')");
+      expect(profileStoreSource).toContain('countCompletedLogicalInterviews');
+      expect(profileStoreSource).toContain('computeEffectiveFreeCredits');
     });
   });
 

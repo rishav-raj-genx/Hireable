@@ -225,27 +225,115 @@ export function computeAverageCodingScore(
   return Math.round(total / scores.length);
 }
 
+export function buildInterviewResultStorageKey(userId: string, interviewId: string): string {
+  const safeUser = userId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeInterview = interviewId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `interview_result_${safeUser}_${safeInterview}`;
+}
+
+export interface ScopedRound2Keys {
+  completed: string;
+  evaluations: string;
+  averageScore: string;
+}
+
+export function buildRound2StorageKeys(userId: string): ScopedRound2Keys {
+  const safeUser = userId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return {
+    completed: `interview_round2_${safeUser}_completed`,
+    evaluations: `interview_round2_${safeUser}_evaluations`,
+    averageScore: `interview_round2_${safeUser}_average_score`,
+  };
+}
+
 export function persistRound2Summary(
   evaluations: Record<string, unknown>,
-  averageScore: number | null
+  averageScore: number | null,
+  userId?: string | null
 ): void {
+  const cleanUserId = userId?.trim();
+  if (!cleanUserId) return;
+
   const local = getLocalStorage();
   const session = getSessionStorage();
   if (!local && !session) return;
 
+  const keys = buildRound2StorageKeys(cleanUserId);
+
   if (local) {
-    local.setItem(ROUND2_COMPLETED_KEY, 'true');
-    local.setItem(ROUND2_EVALUATIONS_KEY, JSON.stringify(evaluations));
-    if (averageScore === null || !Number.isFinite(averageScore)) {
-      local.removeItem(ROUND2_AVERAGE_SCORE_KEY);
-    } else {
-      local.setItem(ROUND2_AVERAGE_SCORE_KEY, String(Math.round(averageScore)));
+    try {
+      local.setItem(keys.completed, 'true');
+      local.setItem(keys.evaluations, JSON.stringify(evaluations));
+      if (averageScore === null || !Number.isFinite(averageScore)) {
+        local.removeItem(keys.averageScore);
+      } else {
+        local.setItem(keys.averageScore, String(Math.round(averageScore)));
+      }
+    } catch {
+      // Ignore storage access errors
     }
   }
 
   if (session) {
-    session.setItem(ROUND2_COMPLETED_KEY, 'true');
+    try {
+      session.setItem(keys.completed, 'true');
+    } catch {
+      // Ignore storage access errors
+    }
   }
+}
+
+export function readRound2Summary(userId?: string | null): {
+  completed: boolean;
+  evaluations: Record<string, { overall_score?: number; title?: string }> | null;
+  averageScore: number | null;
+} {
+  const cleanUserId = userId?.trim();
+  if (!cleanUserId) {
+    return { completed: false, evaluations: null, averageScore: null };
+  }
+
+  const keys = buildRound2StorageKeys(cleanUserId);
+  const local = getLocalStorage();
+  const session = getSessionStorage();
+
+  let completed = false;
+  let evaluations: Record<string, { overall_score?: number; title?: string }> | null = null;
+  let averageScore: number | null = null;
+
+  try {
+    completed =
+      local?.getItem(keys.completed) === 'true' ||
+      session?.getItem(keys.completed) === 'true';
+  } catch {
+    completed = false;
+  }
+
+  try {
+    const rawEvaluations = local?.getItem(keys.evaluations);
+    if (rawEvaluations) {
+      const parsed: unknown = JSON.parse(rawEvaluations);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        evaluations = parsed as Record<string, { overall_score?: number; title?: string }>;
+      }
+    }
+  } catch {
+    evaluations = null;
+  }
+
+  try {
+    const rawScore = local?.getItem(keys.averageScore);
+    if (rawScore !== null && rawScore !== undefined && rawScore.trim() !== '') {
+      const parsedScore = Number.parseInt(rawScore, 10);
+      if (Number.isFinite(parsedScore)) {
+        averageScore = parsedScore;
+      }
+    }
+  } catch {
+    averageScore = null;
+  }
+
+  return { completed, evaluations, averageScore };
 }
 
 export function extractApiErrorMessage(payload: unknown, status: number): string {

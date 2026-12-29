@@ -14,6 +14,8 @@ vi.mock('next/navigation', () => ({
     push: vi.fn(),
     replace: vi.fn(),
   }),
+  usePathname: () => '/dashboard/jobs',
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock('@/components/jobs/TrackedApplyLink', () => ({
@@ -68,7 +70,7 @@ describe('JobsFeedClient honest error, empty, and metadata rendering', () => {
   it('shows an explicit error and retry state when initialError is set instead of claiming feeds are updating', async () => {
     render(
       React.createElement(JobsFeedClient, {
-        profile: { targetRole: 'Frontend Engineer', skills: ['React'] },
+        profile: { targetRole: 'Software Engineer Intern', skills: ['TypeScript'] },
         initialJobs: [],
         initialError: 'Upstream job provider timed out (504).',
       }),
@@ -88,7 +90,10 @@ describe('JobsFeedClient honest error, empty, and metadata rendering', () => {
     fireEvent.click(screen.getByRole('button', { name: /retry/i }));
 
     await waitFor(() => {
-      expect(hoisted.fetchMock).toHaveBeenCalledWith('/api/jobs/discover', { method: 'POST' });
+      expect(hoisted.fetchMock).toHaveBeenCalledWith(
+        '/api/jobs/discover',
+        expect.objectContaining({ method: 'POST' }),
+      );
       expect(screen.getByText('Software Engineer Intern')).toBeInTheDocument();
     });
   });

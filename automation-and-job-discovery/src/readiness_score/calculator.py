@@ -1,3 +1,4 @@
+from decimal import Decimal, ROUND_HALF_UP
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,7 +20,7 @@ class ReadinessPersistenceError(RuntimeError):
     """Raised when a caller requires a live Supabase write but it did not occur."""
 
 
-# Official canonical weights (Problem 2, Page 12)
+# Official canonical weights (Problem 2, Page 12 — v2.1.0)
 WEIGHTS = {
     "resume": 0.25,
     "projects": 0.25,
@@ -29,6 +30,22 @@ WEIGHTS = {
     "linkedin": 0.05,
     "co_curricular": 0.05,
 }
+_DECIMAL_WEIGHTS = {key: Decimal(str(val)) for key, val in WEIGHTS.items()}
+
+
+def _round_half_up(value: Decimal, places: int = 0) -> float:
+    quant = Decimal("1") if places <= 0 else Decimal(10) ** -places
+    return float(value.quantize(quant, rounding=ROUND_HALF_UP))
+
+
+def _to_decimal_score(value: float) -> Decimal:
+    try:
+        dec = Decimal(str(value))
+    except Exception:
+        return Decimal("0")
+    if not dec.is_finite():
+        return Decimal("0")
+    return max(Decimal("0"), min(Decimal("100"), dec))
 
 
 class PlacementReadinessCalculator:
@@ -145,53 +162,35 @@ class PlacementReadinessCalculator:
             co_curr_raw = 0.0
             missing_components.append("co_curricular")
 
-        # Breakdown calculation
-        weighted_breakdown = {
-            "resume": {
-                "weight": WEIGHTS["resume"],
-                "raw_score": resume_raw,
-                "weighted_points": round(resume_raw * WEIGHTS["resume"], 2),
-                "present": "resume" not in missing_components,
-            },
-            "projects": {
-                "weight": WEIGHTS["projects"],
-                "raw_score": projects_raw,
-                "weighted_points": round(projects_raw * WEIGHTS["projects"], 2),
-                "present": "projects" not in missing_components,
-            },
-            "mock_interview": {
-                "weight": WEIGHTS["mock_interview"],
-                "raw_score": interview_raw,
-                "weighted_points": round(interview_raw * WEIGHTS["mock_interview"], 2),
-                "present": "mock_interview" not in missing_components,
-            },
-            "github": {
-                "weight": WEIGHTS["github"],
-                "raw_score": github_raw,
-                "weighted_points": round(github_raw * WEIGHTS["github"], 2),
-                "present": "github" not in missing_components,
-            },
-            "coding_practice": {
-                "weight": WEIGHTS["coding_practice"],
-                "raw_score": coding_raw,
-                "weighted_points": round(coding_raw * WEIGHTS["coding_practice"], 2),
-                "present": "coding_practice" not in missing_components,
-            },
-            "linkedin": {
-                "weight": WEIGHTS["linkedin"],
-                "raw_score": linkedin_raw,
-                "weighted_points": round(linkedin_raw * WEIGHTS["linkedin"], 2),
-                "present": "linkedin" not in missing_components,
-            },
-            "co_curricular": {
-                "weight": WEIGHTS["co_curricular"],
-                "raw_score": co_curr_raw,
-                "weighted_points": round(co_curr_raw * WEIGHTS["co_curricular"], 2),
-                "present": "co_curricular" not in missing_components,
-            },
+        # Breakdown calculation (exact Decimal ROUND_HALF_UP matching frontend v2.1.0)
+        raw_decimals = {
+            "resume": _to_decimal_score(resume_raw),
+            "projects": _to_decimal_score(projects_raw),
+            "mock_interview": _to_decimal_score(interview_raw),
+            "github": _to_decimal_score(github_raw),
+            "coding_practice": _to_decimal_score(coding_raw),
+            "linkedin": _to_decimal_score(linkedin_raw),
+            "co_curricular": _to_decimal_score(co_curr_raw),
         }
 
-        total_score = round(sum(item["weighted_points"] for item in weighted_breakdown.values()), 2)
+        weighted_breakdown = {
+            category: {
+                "weight": WEIGHTS[category],
+                "raw_score": float(raw_decimals[category]),
+                "weighted_points": _round_half_up(
+                    raw_decimals[category] * _DECIMAL_WEIGHTS[category], 2
+                ),
+                "max_points": int(_DECIMAL_WEIGHTS[category] * Decimal("100")),
+                "present": category not in missing_components,
+            }
+            for category in WEIGHTS
+        }
+
+        exact_total = sum(
+            (raw_decimals[category] * _DECIMAL_WEIGHTS[category] for category in WEIGHTS),
+            Decimal("0"),
+        )
+        total_score = _round_half_up(exact_total, 0)
         is_interview_provisional = False
         if profile.interview_session_result is not None:
             if getattr(profile.interview_session_result, "is_provisional", False) or getattr(profile.interview_session_result, "is_fallback", False):

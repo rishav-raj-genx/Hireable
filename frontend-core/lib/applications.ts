@@ -99,3 +99,38 @@ export function mergeExistingApplicationUpdates(
 
   return updates;
 }
+
+export interface ApplyVisitResult {
+  status: 'visited' | 'already_tracked' | 'popup_blocked' | 'error';
+  message: string;
+  existingStatus?: ApplicationStatus;
+}
+
+export function isConfirmedStage(status: ApplicationStatus): boolean {
+  return status !== 'saved';
+}
+
+export function formatApplicationStageLabel(status: ApplicationStatus): string {
+  if (status === 'interview' || status === 'interviewing') return 'Interview';
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+export function openExternalPosting(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const popup = window.open(parsed.toString(), '_blank');
+  if (!popup) return false;
+  try {
+    popup.opener = null;
+  } catch {
+    // Cross-origin windows may restrict modifying opener.
+  }
+  return true;
+}

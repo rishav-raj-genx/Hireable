@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import type { UserProfile, UserRole } from '@/types';
 import { getAuthErrorMessage } from '@/lib/auth-errors';
-import { clearClientBrowserCaches } from '@/lib/client-cleanup';
+import { clearUserBrowserState } from '@/lib/client-cleanup';
 import {
   normalizeUserProfile,
   PROFILE_SELECT_COLUMNS,
@@ -142,6 +142,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
 
+      const previousUserId = get().user?.id;
+      if (previousUserId && previousUserId !== data.user.id) {
+        await clearUserBrowserState(previousUserId);
+      }
+
       let profile = await resolveOrCreateProfile(data.user);
 
       if (!profile.onboardingCompletedAt) {
@@ -227,11 +232,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const activeUserId = get().user?.id;
     try {
       const { error } = await supabase.auth.signOut();
-      clearClientBrowserCaches(activeUserId);
+      await clearUserBrowserState(activeUserId);
       set({ user: null, isPreview: true, isGuest: true, error: error ? getAuthErrorMessage(error, 'sign_out') : null });
     } catch (error: unknown) {
       const message = getAuthErrorMessage(error, 'sign_out');
-      clearClientBrowserCaches(activeUserId);
+      await clearUserBrowserState(activeUserId);
       set({ user: null, isPreview: true, isGuest: true, error: message });
     }
   },
@@ -248,6 +253,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
       try {
+        const previousUserId = get().user?.id;
+        if (previousUserId && previousUserId !== session.user.id) {
+          await clearUserBrowserState(previousUserId);
+        }
         const profile = await resolveOrCreateProfile(session.user);
         set({ user: profile, isPreview: false, isGuest: false, isHydrated: true });
       } catch (error: unknown) {
@@ -264,6 +273,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT' || !session) {
+        const previousUserId = get().user?.id;
+        void clearUserBrowserState(previousUserId);
         set({ user: null, isPreview: true, isGuest: true });
         return;
       }
@@ -278,6 +289,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           if (currentUser && currentUser.id === session.user.id) {
             set({ isPreview: false, isGuest: false });
             return;
+          }
+          if (currentUser && currentUser.id !== session.user.id) {
+            await clearUserBrowserState(currentUser.id);
           }
           try {
             const profile = await resolveOrCreateProfile(session.user);

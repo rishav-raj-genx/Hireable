@@ -346,6 +346,8 @@ To boot all four microservices for interactive local development and keep them r
 | **Mock Interview Engine**| `http://127.0.0.1:8002` | `http://127.0.0.1:8002/health` | WebSocket & LiveKit Viva Service |
 | **Automation & Jobs** | `http://127.0.0.1:8003` | `http://127.0.0.1:8003/` | Job Aggregation & Readiness Calculator |
 
+The frontend's `/api/health` only says that the app itself is running. `/api/health?mode=readiness` also checks the three backends and returns 503 until all of them are healthy. The automation service's `/ready` returns 503 when its storage is not usable.
+
 ---
 
 ## Environment Configuration & Dual-Mode Operation
