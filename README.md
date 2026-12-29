@@ -464,10 +464,9 @@ The platform utilizes a relational schema secured with PostgreSQL Row-Level Secu
 ```mermaid
 erDiagram
     PROFILES ||--o{ INTERVIEW_SESSIONS : conducts
-    PROFILES ||--o{ APPLICATIONS : tracks
-    PROFILES ||--o{ READINESS_EVALUATIONS : receives
-    MSOT_JOBS ||--o{ APPLICATIONS : receives
-    DISCOVERED_JOBS ||--o{ APPLICATIONS : matches
+    PROFILES ||--o{ APPLICATION_TRACKER : tracks
+    PROFILES ||--o{ READINESS_SCORES : receives
+    DISCOVERED_JOBS ||--o{ APPLICATION_TRACKER : matches
 
     PROFILES {
         uuid id PK
@@ -487,46 +486,36 @@ erDiagram
         timestamp created_at
     }
 
-    READINESS_EVALUATIONS {
+    READINESS_SCORES {
         uuid id PK
-        uuid student_id FK
-        float composite_readiness_score
-        string readiness_level "Not ready | Almost ready | Placement ready"
+        text student_id FK
+        numeric total_score
+        text readiness_level "Not ready | Almost ready | Placement ready"
         jsonb breakdown
-        jsonb action_items
-        timestamp created_at
+        jsonb top_actions
+        timestamp updated_at
     }
 
     DISCOVERED_JOBS {
-        uuid id PK
-        string title
-        string company
-        string location
-        string url
-        string source "greenhouse_ats | lever_ats | jobicy_rss"
-        float match_score
+        text id PK
+        text title
+        text company
+        text location
+        text url
+        text source "greenhouse_ats | lever_ats | jobicy_rss | msot"
+        numeric relevance_score
+        boolean is_msot_post
         timestamp created_at
     }
 
-    APPLICATIONS {
+    APPLICATION_TRACKER {
         uuid id PK
-        uuid student_id FK
-        uuid job_id
-        string company
-        string role
-        string status "Saved | Applied | Shortlisted | Interview | Offer | Rejected"
+        text student_id FK
+        text job_id FK
+        text company
+        text role
+        text status "Saved | Applied | Shortlisted | Interview | Offer | Rejected"
         timestamp applied_at
-    }
-
-    MSOT_JOBS {
-        uuid id PK
-        uuid posted_by FK
-        string title
-        string company
-        text description
-        string apply_url
-        boolean is_active
-        timestamp created_at
     }
 ```
 
