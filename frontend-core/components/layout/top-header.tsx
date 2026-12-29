@@ -4,7 +4,6 @@ import { usePathname } from 'next/navigation';
 import { NotificationBell } from '@/components/ui/NotificationBell';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth-store';
-import { useInterviewStore } from '@/stores/interview-store';
 import { useProfileStore } from '@/stores/profile-store';
 
 const PAGE_TITLES: Record<string, string> = {
@@ -28,16 +27,22 @@ export function TopHeader() {
   const pathname = usePathname();
   const user = useAuthStore((state) => state.user);
   const readiness = useProfileStore((state) => state.readiness);
-  const remainingInterviews = useInterviewStore((state) => state.getRemainingCount());
   const profile = useProfileStore((state) => state.profile);
+  const isProfileLoading = useProfileStore((state) => state.isLoading);
   const isPremium = profile?.isPremium === true;
-  const credits = typeof profile?.interviewCredits === 'number'
-    ? profile.interviewCredits
-    : remainingInterviews;
+  const credits =
+    typeof profile?.interviewCredits === 'number' && Number.isFinite(profile.interviewCredits)
+      ? profile.interviewCredits
+      : null;
   const score = readiness?.totalScore;
   const pageTitle = getPageTitle(pathname);
 
-  const formattedCredits = credits === 1 ? '1 interview left' : `${credits} interviews left`;
+  const formattedCredits =
+    credits === null
+      ? isProfileLoading
+        ? 'Checking credits...'
+        : 'Credits unavailable'
+      : credits === 1 ? '1 interview left' : `${credits} interviews left`;
 
   return (
     <header className="sticky top-0 z-20 hidden h-14 items-center justify-between border-b border-stone-800 bg-stone-950/95 px-6 backdrop-blur-sm lg:flex">
@@ -56,8 +61,10 @@ export function TopHeader() {
             data-testid="interview-credits-counter"
             className={cn(
               'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-              credits <= 0
+              credits !== null && credits <= 0
                 ? 'border-[#D93829]/50 bg-[#D93829]/15 text-[#FF6B4A] font-semibold shadow-[0_0_12px_rgba(217,56,41,0.25)]'
+                : credits === null
+                ? 'border-stone-700 bg-stone-800 text-stone-400'
                 : 'border-stone-700 bg-stone-800 text-stone-300'
             )}
           >

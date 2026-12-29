@@ -222,7 +222,9 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
       if (vivaCompleted) {
         markRound1Completed(user?.id);
         if (user?.id) {
-          void useProfileStore.getState().analyze(user.id);
+          const profileStore = useProfileStore.getState();
+          void profileStore.hydrate(user.id);
+          void profileStore.analyze(user.id);
         }
         toast.success(
           sessionMeta?.roundFormat === 'viva_then_coding' || sessionMeta?.includeCoding === true

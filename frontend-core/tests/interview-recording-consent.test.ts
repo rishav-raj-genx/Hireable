@@ -114,7 +114,10 @@ vi.mock('@/stores/auth-store', () => ({
 
 vi.mock('@/stores/profile-store', () => ({
   useProfileStore: {
-    getState: () => ({ analyze: vi.fn(async () => undefined) }),
+    getState: () => ({
+      hydrate: vi.fn(async () => undefined),
+      analyze: vi.fn(async () => undefined),
+    }),
   },
 }));
 

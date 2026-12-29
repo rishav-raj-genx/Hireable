@@ -14,13 +14,13 @@ export const PROFILE_SELECT_COLUMNS = [
   'id', 'email', 'display_name', 'role', 'created_at', 'target_role', 'target_locations',
   'skills', 'github_username', 'github_handle', 'leetcode_url', 'coding_profile_url',
   'resume_pdf_path', 'resume_text', 'linkedin_pdf_path', 'linkedin_url',
-  'linkedin_text', 'projects', 'onboarding_completed_at', 'updated_at',
+  'linkedin_text', 'projects', 'interview_credits', 'is_premium', 'onboarding_completed_at', 'updated_at',
 ].join(',');
 
 export const PROFILE_SAFE_FALLBACK_COLUMNS = [
   'id', 'email', 'display_name', 'role', 'created_at', 'target_role', 'target_locations',
   'skills', 'github_username', 'resume_pdf_path', 'linkedin_pdf_path', 'projects',
-  'onboarding_completed_at', 'updated_at',
+  'interview_credits', 'is_premium', 'onboarding_completed_at', 'updated_at',
 ].join(',');
 
 export function isRecord(value: unknown): value is UnknownRecord {
@@ -115,7 +115,10 @@ export function normalizeUserProfile(value: unknown): UserProfile | null {
     leetcodeUrl: readString(value.leetcode_url) || readString(value.coding_profile_url) || undefined,
     codingProfileUrl: readString(value.coding_profile_url) || readString(value.leetcode_url) || undefined,
     projects,
-    interviewCredits: typeof value.interview_credits === 'number' ? value.interview_credits : 3,
+    interviewCredits:
+      typeof value.interview_credits === 'number' && Number.isFinite(value.interview_credits)
+        ? value.interview_credits
+        : undefined,
     isPremium: value.is_premium === true,
     onboardingCompletedAt: readString(value.onboarding_completed_at) || undefined,
     updatedAt: readString(value.updated_at) || undefined,

@@ -21,7 +21,7 @@ export interface InterviewPlanPreviewProps {
   customInstructions: string;
   isCodingOnly: boolean;
   isPremium: boolean;
-  interviewCredits: number;
+  interviewCredits: number | null;
   isSubmitting: boolean;
   jdFacts: JdExtractionResult | null;
   questions: PreviewQuestionItem[];
@@ -100,6 +100,8 @@ export function InterviewPlanPreview({
               ? 'Confirm your coding IDE parameters before launching. No viva credit is consumed.'
               : isPremium
               ? 'No session has been created yet. Confirming starts your interview (Premium: unlimited credits).'
+              : interviewCredits === null
+              ? 'No session has been created yet. Confirming uses 1 interview credit (balance unavailable; verified on start).'
               : `No session has been created yet. Confirming uses 1 interview credit (${interviewCredits} remaining).`}
           </p>
         </div>

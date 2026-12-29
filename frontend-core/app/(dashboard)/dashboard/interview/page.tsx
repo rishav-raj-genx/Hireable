@@ -101,8 +101,11 @@ function ConfigureInterviewContent() {
   const { startInterview, setCreating, setCreateError, isCreating, createError } = useLiveKitInterviewStore();
 
   const isPremium = profile?.isPremium === true;
-  const interviewCredits = typeof profile?.interviewCredits === 'number' ? profile.interviewCredits : 3;
-  const isLocked = !isPremium && interviewCredits <= 0;
+  const interviewCredits =
+    typeof profile?.interviewCredits === 'number' && Number.isFinite(profile.interviewCredits)
+      ? profile.interviewCredits
+      : null;
+  const isLocked = !isPremium && interviewCredits !== null && interviewCredits <= 0;
 
   const initialRoundFormat: RoundFormat =
     queryNoCoding === '1' || queryNoCoding === 'true'
@@ -475,7 +478,7 @@ function ConfigureInterviewContent() {
   };
 
   const handleStartClick = () => {
-    if (isLocked || interviewCredits <= 0) {
+    if (isLocked) {
       setShowPaywallModal(true);
       return;
     }
@@ -508,7 +511,7 @@ function ConfigureInterviewContent() {
   };
 
   const begin = async () => {
-    if (isLocked || interviewCredits <= 0) {
+    if (isLocked) {
       setShowPaywallModal(true);
       return;
     }
@@ -926,7 +929,7 @@ function ConfigureInterviewContent() {
               router.push('/signup?redirect=/dashboard/interview');
               return;
             }
-            if (isLocked || interviewCredits <= 0) {
+            if (isLocked) {
               setShowPaywallModal(true);
               return;
             }

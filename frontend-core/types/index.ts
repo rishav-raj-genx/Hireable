@@ -415,6 +415,7 @@ export interface LiveKitSessionResponse {
   roomName: string;
   token: string;
   interviewId: string;
+  remainingCredits?: number;
 }
 
 export type RoundFormat = 'auto' | 'viva_only' | 'coding_only' | 'viva_then_coding';

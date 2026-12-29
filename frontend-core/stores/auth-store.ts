@@ -114,7 +114,7 @@ async function resolveOrCreateProfile(authUser: {
       targetLocations: [],
       skills: [],
       projects: [],
-      interviewCredits: 3,
+      interviewCredits: undefined,
       isPremium: false,
       onboardingCompletedAt: new Date().toISOString(),
     }

@@ -20,7 +20,6 @@ import type { ReadinessScore } from '@/types';
 import { normalizeReadinessScore } from '@/lib/data-adapters';
 import {
   COUNTABLE_INTERVIEW_SELECT,
-  FREE_INTERVIEW_LIMIT,
   computeEffectiveFreeCredits,
   countCompletedLogicalInterviews,
 } from '@/lib/interview-credits';
@@ -101,13 +100,18 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       if (profileResponse.error) throw profileResponse.error;
       if (reviewResponse.error && reviewResponse.error.code !== 'PGRST116') throw reviewResponse.error;
       if (readinessResponse.error && readinessResponse.error.code !== 'PGRST116') throw readinessResponse.error;
+      if (sessionCountResponse?.error) throw sessionCountResponse.error;
+      if (!Array.isArray(sessionCountResponse?.data)) {
+        throw new Error('Unable to load completed interview count.');
+      }
       const profile = normalizeUserProfile(profileResponse.data as unknown);
       if (!profile) throw new Error('The candidate profile response was invalid.');
-      const sessionRows = Array.isArray(sessionCountResponse?.data) ? sessionCountResponse.data : [];
-      const sessionCount = countCompletedLogicalInterviews(sessionRows);
-      const rawCredits = typeof profile.interviewCredits === 'number' ? profile.interviewCredits : FREE_INTERVIEW_LIMIT;
-      const effectiveCredits = computeEffectiveFreeCredits(rawCredits, sessionCount);
-      profile.interviewCredits = effectiveCredits;
+      const sessionCount = countCompletedLogicalInterviews(sessionCountResponse.data);
+      if (typeof profile.interviewCredits === 'number' && Number.isFinite(profile.interviewCredits)) {
+        profile.interviewCredits = computeEffectiveFreeCredits(profile.interviewCredits, sessionCount);
+      } else {
+        profile.interviewCredits = undefined;
+      }
       profile.interviewCount = sessionCount;
       set({
         profile,
@@ -116,9 +120,15 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         isLoading: false,
       });
     } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : isRecord(error) && typeof error.message === 'string' && error.message.trim()
+          ? error.message.trim()
+          : 'Unable to load the candidate profile.';
       set({
         isLoading: false,
-        error: error instanceof Error ? error.message : 'Unable to load the candidate profile.',
+        error: message,
       });
     }
   },

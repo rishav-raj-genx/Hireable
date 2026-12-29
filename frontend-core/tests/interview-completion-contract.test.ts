@@ -15,6 +15,7 @@ const mockReplace = vi.fn();
 const mockSearchParamsGet = vi.fn<(key: string) => string | null>(() => null);
 const mockSetResults = vi.fn();
 const mockAnalyze = vi.fn();
+const mockHydrate = vi.fn().mockResolvedValue(undefined);
 const mockMarkRound1Completed = vi.fn();
 const mockToastError = vi.fn();
 const mockToastSuccess = vi.fn();
@@ -112,6 +113,7 @@ vi.mock('@/stores/auth-store', () => ({
 vi.mock('@/stores/profile-store', () => ({
   useProfileStore: {
     getState: () => ({
+      hydrate: mockHydrate,
       analyze: mockAnalyze,
     }),
   },
@@ -400,6 +402,7 @@ describe('InterviewSessionPage failed completion persistence', () => {
     expect(localStorage.getItem('interview_result_user-1_intv_123')).not.toBeNull();
     expect(mockSetResults).toHaveBeenCalledTimes(1);
     expect(mockMarkRound1Completed).toHaveBeenCalledWith('user-1');
+    expect(mockHydrate).toHaveBeenCalledWith('user-1');
     expect(mockAnalyze).toHaveBeenCalledWith('user-1');
   });
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeUserProfile } from '@/lib/profile-adapters';
 
 describe('freemium monetization & interview credits', () => {
-  it('defaults to 3 interview credits and isPremium=false when columns are missing or null', () => {
+  it('leaves interviewCredits undefined and isPremium=false when columns are missing or null', () => {
     const profile = normalizeUserProfile({
       id: 'test-user-1',
       email: 'student@example.com',
@@ -11,7 +11,7 @@ describe('freemium monetization & interview credits', () => {
       created_at: new Date().toISOString(),
     });
 
-    expect(profile?.interviewCredits).toBe(3);
+    expect(profile?.interviewCredits).toBeUndefined();
     expect(profile?.isPremium).toBe(false);
   });
 

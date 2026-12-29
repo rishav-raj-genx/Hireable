@@ -30,7 +30,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const isHydrated = useAuthStore((state) => state.isHydrated);
   const hydrateAuth = useAuthStore((state) => state.hydrate);
   const profile = useProfileStore((state) => state.profile);
+  const isProfileLoading = useProfileStore((state) => state.isLoading);
   const hydrateProfile = useProfileStore((state) => state.hydrate);
+  const mobileCredits =
+    typeof profile?.interviewCredits === 'number' && Number.isFinite(profile.interviewCredits)
+      ? profile.interviewCredits
+      : null;
+  const mobileCreditsLabel =
+    mobileCredits === null
+      ? isProfileLoading
+        ? 'Checking credits...'
+        : 'Credits unavailable'
+      : `${mobileCredits} left`;
   const analyzeProfile = useProfileStore((state) => state.analyze);
   const hydrateApplications = useApplicationStore((state) => state.hydrate);
   const hydrateJobs = useJobStore((state) => state.hydrate);
@@ -134,12 +145,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   data-testid="mobile-interview-credits-counter"
                   className={cn(
                     'rounded-md border px-2 py-0.5 text-[11px] font-medium',
-                    (profile?.interviewCredits ?? 3) <= 0
+                    mobileCredits !== null && mobileCredits <= 0
                       ? 'border-[#D93829]/50 bg-[#D93829]/15 text-[#FF6B4A] font-semibold'
+                      : mobileCredits === null
+                      ? 'border-stone-700 bg-stone-800 text-stone-400'
                       : 'border-stone-700 bg-stone-800 text-stone-300'
                   )}
                 >
-                  {user ? `${profile?.interviewCredits ?? 3} left` : '3 free'}
+                  {user ? mobileCreditsLabel : '3 free'}
                 </span>
               )}
             </div>

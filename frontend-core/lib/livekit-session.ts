@@ -100,12 +100,17 @@ export function parseLiveKitSessionResponse(
   }
 
   const publicServerUrl = resolveLiveKitConnectionUrl(responseServerUrl, configuredServerUrl);
+  const remainingCredits =
+    typeof payload.remainingCredits === 'number' && Number.isFinite(payload.remainingCredits)
+      ? payload.remainingCredits
+      : undefined;
 
   return {
     token,
     roomName,
     interviewId,
     serverUrl: publicServerUrl,
+    ...(remainingCredits !== undefined ? { remainingCredits } : {}),
   };
 }
 
