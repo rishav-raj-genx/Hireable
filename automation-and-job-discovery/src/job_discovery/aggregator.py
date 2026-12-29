@@ -400,17 +400,42 @@ class JobAggregator:
 
     @staticmethod
     def _resolve_employment_type(job: Dict[str, Any], is_intern: bool) -> str:
-        raw_emp = str(job.get("employment_type") or "").strip().lower().replace("-", "_")
-        if raw_emp in ("internship", "part_time", "contract", "full_time"):
-            return raw_emp
-        if raw_emp == "contractor":
-            return "contract"
+        for field_name in ("employment_type", "job_type"):
+            raw_emp = str(job.get(field_name) or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if raw_emp in ("internship", "part_time", "contract", "full_time"):
+                return raw_emp
+            if raw_emp in ("contractor", "freelance", "fixed_term", "contract_to_hire"):
+                return "contract"
+            if raw_emp in ("intern", "co_op", "coop"):
+                return "internship"
         title = str(job.get("title") or "")
-        if re.search(r"\b(contract|contractor|freelance)\b", title, re.IGNORECASE):
+        if re.search(r"\b(contract|contractor|freelance|fixed[\s-]?term)\b", title, re.IGNORECASE):
             return "contract"
         if re.search(r"\bpart[\s-]?time\b", title, re.IGNORECASE):
             return "part_time"
         return "internship" if is_intern else "full_time"
+
+    @staticmethod
+    def _job_searchable_text(job: Dict[str, Any]) -> str:
+        required_skills = " ".join(
+            str(s).strip() for s in (job.get("required_skills") or []) if s and str(s).strip()
+        )
+        return " ".join(
+            part
+            for part in (
+                str(job.get("title") or ""),
+                str(job.get("company") or ""),
+                str(job.get("location") or ""),
+                str(job.get("description") or ""),
+                required_skills,
+                str(job.get("field") or ""),
+                str(job.get("experience_level") or ""),
+                str(job.get("employment_type") or ""),
+                str(job.get("work_mode") or ""),
+                str(job.get("remote_eligibility") or ""),
+            )
+            if part
+        )
 
     @staticmethod
     def _structured_job_fields(job: Dict[str, Any], emp_type: str) -> Dict[str, Any]:
@@ -442,15 +467,12 @@ class JobAggregator:
             if not self._is_permitted_job(job):
                 continue
 
-            searchable_text = (
-                f"{job['title']} {job['company']} "
-                f"{job.get('location', '')} {job.get('description', '')}"
-            )
-            matched_skills_found = []
-            for skill in student_skills:
-                pattern = r"(?:\b|_)" + re.escape(skill.lower()) + r"(?:\b|_)"
-                if re.search(pattern, searchable_text.lower()):
-                    matched_skills_found.append(skill)
+            searchable_text = self._job_searchable_text(job)
+            matched_skills_found = [
+                skill
+                for skill in student_skills
+                if BooleanSearchParser.term_matches(skill, searchable_text)
+            ]
 
             relevance, match_reason = self._compute_relevance(
                 job=job,
@@ -498,27 +520,26 @@ class JobAggregator:
     ) -> List[Dict[str, Any]]:
         """Legacy filter using Greenhouse/Lever/RSS pool with boolean matching."""
         matched_jobs: List[Dict[str, Any]] = []
+        BooleanSearchParser.validate_syntax(boolean_query)
         for job in pool:
-            searchable_text = (
-                f"{job['title']} {job['company']} "
-                f"{job.get('location', '')} {job.get('description', '')}"
-            )
-            try:
-                matches_query = BooleanSearchParser.matches(boolean_query, searchable_text)
-            except Exception:
-                matches_query = False
+            searchable_text = self._job_searchable_text(job)
+            matches_query = BooleanSearchParser.matches(boolean_query, searchable_text)
             if not matches_query:
                 continue
 
-            matched_skills_found = []
-            for skill in student_skills:
-                pattern = r"(?:\b|_)" + re.escape(skill.lower()) + r"(?:\b|_)"
-                if re.search(pattern, searchable_text.lower()):
-                    matched_skills_found.append(skill)
+            matched_skills_found = (
+                [
+                    skill
+                    for skill in student_skills
+                    if BooleanSearchParser.term_matches(skill, searchable_text)
+                ]
+                if has_provided_skills
+                else []
+            )
 
             relevance, match_reason = self._compute_relevance(
                 job=job,
-                student_skills=student_skills,
+                student_skills=student_skills if has_provided_skills else [],
                 matched_skills=matched_skills_found,
                 target_role=target_role,
                 matches_boolean=matches_query,
@@ -548,45 +569,6 @@ class JobAggregator:
                 "boolean_matched": matches_query,
             })
 
-        if not matched_jobs and not has_provided_skills:
-            for job in pool:
-                searchable_text = (
-                    f"{job['title']} {job['company']} "
-                    f"{job.get('location', '')} {job.get('description', '')}".lower()
-                )
-                role_words = [w.lower() for w in target_role.split() if len(w) > 2]
-                if any(w in searchable_text for w in role_words):
-                    relevance, match_reason = self._compute_relevance(
-                        job=job,
-                        student_skills=student_skills,
-                        matched_skills=[],
-                        target_role=target_role,
-                        matches_boolean=False,
-                    )
-                    is_intern = bool(
-                        re.search(r"\b(intern|internship|co-op|trainee)\b", job["title"], re.IGNORECASE)
-                    ) and not bool(
-                        re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
-                    )
-                    emp_type = self._resolve_employment_type(job, is_intern)
-                    matched_jobs.append({
-                        "id": job["id"],
-                        "title": job["title"],
-                        "company": job["company"],
-                        "location": job.get("location", "Remote"),
-                        "url": job["url"],
-                        "source": job["source"],
-                        "description": job.get("description", "") or match_reason,
-                        "required_skills": list(job.get("required_skills") or []),
-                        "matched_skills": [],
-                        "relevance_score": max(50, relevance),
-                        "match_reason": f"Recommended based on your target role ({target_role}).",
-                        "is_remote": job.get("is_remote", False),
-                        **self._structured_job_fields(job, emp_type),
-                        "publication_status": "published",
-                        "posted_at": job.get("posted_at"),
-                        "boolean_matched": True,
-                    })
         return matched_jobs
 
     @staticmethod

@@ -51,3 +51,31 @@ def test_malformed_boolean_query_raises_value_error():
 
     with pytest.raises(ValueError):
         BooleanSearchParser.matches("Python NOT", "Python")
+
+
+def test_special_char_skills_and_boundaries():
+    assert BooleanSearchParser.matches("C++ AND Linux", "Skills: C++, Python, Linux")
+    assert BooleanSearchParser.matches("C# AND .NET", "Experience with C#/.NET Core")
+    assert BooleanSearchParser.matches("Node.js", "Backend APIs using Node.js and SQL")
+    assert BooleanSearchParser.matches("Java", "Experience in Java.")
+    assert not BooleanSearchParser.matches("Java", "Experience in JavaScript")
+    assert not BooleanSearchParser.matches("C", "Skills: C++, C#")
+    assert not BooleanSearchParser.matches(".NET", "Hosted at https://example.net/jobs")
+
+
+def test_build_query_preserves_two_letter_role_terms_and_avoids_eng_pollution():
+    hr_query = BooleanSearchParser.build_query_from_profile(
+        skills=["Communication"],
+        target_role="HR Trainee",
+        locations=["India"],
+    )
+    assert '"HR"' in hr_query
+    assert '"Engineer"' not in hr_query
+    assert '"Developer"' not in hr_query
+
+    qa_query = BooleanSearchParser.build_query_from_profile(
+        skills=["Selenium"],
+        target_role="QA Intern",
+        locations=["Remote"],
+    )
+    assert '"QA"' in qa_query

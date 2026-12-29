@@ -181,3 +181,91 @@ def test_cold_start_fallback_skills_when_skills_empty(monkeypatch):
     assert res["count"] > 0
     assert len(res["jobs"]) > 0
 
+
+def test_legacy_boolean_filter_matches_required_skills_special_chars_and_contract_type(monkeypatch):
+    import pytest
+
+    aggregator = JobAggregator()
+    accounts_job = {
+        "id": "J01",
+        "title": "Accounts Intern",
+        "company": "Ledger Co",
+        "location": "Jaipur",
+        "url": "https://boards.greenhouse.io/ledger/jobs/1",
+        "source": "greenhouse_ats",
+        "description": "Support monthly reconciliation.",
+        "required_skills": ["Excel", "Tally"],
+        "is_remote": False,
+    }
+    contract_cpp_job = {
+        "id": "J15",
+        "title": "Systems Programmer",
+        "company": "Native Labs",
+        "location": "Remote",
+        "url": "https://jobs.lever.co/native/15",
+        "source": "lever_ats",
+        "description": "Low-latency engine work.",
+        "required_skills": ["C++", "C#", ".NET"],
+        "job_type": "contractor",
+        "is_remote": True,
+    }
+    unrelated_eng = {
+        "id": "J14",
+        "title": "Frontend Engineer",
+        "company": "Web Co",
+        "location": "Bengaluru",
+        "url": "https://boards.greenhouse.io/web/jobs/14",
+        "source": "greenhouse_ats",
+        "description": "React Engineer role.",
+        "required_skills": ["React"],
+        "is_remote": True,
+    }
+
+    monkeypatch.setattr(aggregator.greenhouse, "fetch_all", lambda max_per_board: [accounts_job, contract_cpp_job, unrelated_eng])
+    monkeypatch.setattr(aggregator.lever, "fetch_all", lambda max_per_company: [])
+    monkeypatch.setattr(aggregator.rss, "fetch_all", lambda max_per_feed: [])
+    monkeypatch.setattr(aggregator.jsearch, "api_key", "")
+
+    # BQP-Q01: matches via required_skills (Excel, Tally)
+    acct_results = aggregator.discover_jobs(
+        student_skills=["Excel", "Tally"],
+        target_role="Accounts Intern",
+        boolean_query='("Excel" OR "Tally") AND ("Accounts" OR "Intern")',
+        save_to_db=False,
+        force_refresh=True,
+    )
+    assert [j["id"] for j in acct_results] == ["J01"]
+    assert acct_results[0]["matched_skills"] == ["Excel", "Tally"]
+
+    # Special-char skills & contract type preserved
+    cpp_results = aggregator.discover_jobs(
+        student_skills=["C++", "C#", ".NET"],
+        target_role="Systems Programmer",
+        boolean_query='("C++" AND "C#" AND ".NET")',
+        save_to_db=False,
+        force_refresh=True,
+    )
+    assert [j["id"] for j in cpp_results] == ["J15"]
+    assert cpp_results[0]["employment_type"] == "contract"
+    assert cpp_results[0]["matched_skills"] == ["C++", "C#", ".NET"]
+
+    # AG-Q22b: impossible query with no skills returns [] instead of J14 Frontend Engineer
+    zero_results = aggregator.discover_jobs(
+        student_skills=[],
+        target_role="Aerospace Engineer",
+        boolean_query="Aerospace AND Jaipur",
+        save_to_db=False,
+        force_refresh=True,
+    )
+    assert zero_results == []
+
+    # Malformed boolean query surfaces ValueError rather than silently returning []
+    with pytest.raises(ValueError):
+        aggregator.discover_jobs(
+            student_skills=["Python"],
+            target_role="Backend Engineer",
+            boolean_query="Python AND (Unclosed",
+            save_to_db=False,
+            force_refresh=True,
+        )
+
