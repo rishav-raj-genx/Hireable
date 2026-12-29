@@ -408,6 +408,7 @@ describe('interview score override history', () => {
               maybeSingle: vi.fn().mockResolvedValue({
                 data: {
                   id: 'intv-1',
+                  status: 'completed',
                   interview_score: 70,
                   original_ai_score: 70,
                   admin_score: 78,
@@ -475,6 +476,7 @@ describe('interview score override history', () => {
             maybeSingle: vi.fn().mockResolvedValue({
               data: {
                 id: 'intv-no-score',
+                status: 'completed',
                 interview_score: null,
                 original_ai_score: null,
                 admin_score: null,

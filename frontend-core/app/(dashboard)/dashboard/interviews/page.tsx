@@ -44,6 +44,10 @@ interface LiveKitHistoryEntry {
   viva_scores?: unknown;
   code_history?: string | null;
   admin_score?: number | null;
+  admin_feedback?: string | null;
+  admin_scored_by_name?: string | null;
+  admin_scored_at?: string | null;
+  original_ai_score?: number | null;
   interview_score?: number | null;
   viva_score?: number | null;
   ide_score?: number | null;
@@ -64,6 +68,11 @@ interface HistoryEntry {
   overallScore?: number;
   vivaScore?: number;
   ideScore?: number;
+  adminScore: number | null;
+  originalAiScore: number | null;
+  adminFeedback: string | null;
+  adminScoredByName: string | null;
+  adminScoredAt: string | null;
   topics: string[];
   summary: string;
   strengths: string[];
@@ -101,6 +110,8 @@ function resolveRoundScores(session: LiveKitHistoryEntry): {
   vivaScore?: number;
   ideScore?: number;
   overallScore?: number;
+  adminScore: number | null;
+  originalAiScore: number | null;
 } {
   const config = isRecord(session.config) ? session.config : {};
   const vivaScores = parseInterviewRecord(session.viva_scores);
@@ -126,23 +137,32 @@ function resolveRoundScores(session: LiveKitHistoryEntry): {
     config.round === 2 ||
     Boolean(session.code_history);
 
-  const genericScore =
+  const adminScore = readNumericScore(session.admin_score);
+  const aiScore =
     readNumericScore(session.interview_score) ??
-    readNumericScore(session.admin_score) ??
     readNumericScore(result.interview_score) ??
     readNumericScore(result.finalScore) ??
     readNumericScore(vivaScores.interview_score) ??
     readNumericScore(vivaScores.overall_score);
+  const originalAiScore = readNumericScore(session.original_ai_score) ?? aiScore;
+  const genericScore = adminScore ?? aiScore;
 
-  if (viva === null && !isCoding && genericScore !== null) {
-    viva = genericScore;
-  }
-  if (ide === null && isCoding && genericScore !== null) {
-    ide = genericScore;
+  if (adminScore !== null) {
+    if (isCoding) ide = adminScore;
+    else viva = adminScore;
+  } else {
+    if (viva === null && !isCoding && genericScore !== null) {
+      viva = genericScore;
+    }
+    if (ide === null && isCoding && genericScore !== null) {
+      ide = genericScore;
+    }
   }
 
   let overall: number | undefined;
-  if (viva !== null && ide !== null) {
+  if (adminScore !== null) {
+    overall = adminScore;
+  } else if (viva !== null && ide !== null) {
     overall = Math.round((viva + ide) / 2);
   } else if (genericScore !== null) {
     overall = genericScore;
@@ -156,6 +176,8 @@ function resolveRoundScores(session: LiveKitHistoryEntry): {
     vivaScore: viva !== null ? viva : undefined,
     ideScore: ide !== null ? ide : undefined,
     overallScore: overall,
+    adminScore,
+    originalAiScore,
   };
 }
 
@@ -169,7 +191,7 @@ function toHistoryEntry(session: LiveKitHistoryEntry): HistoryEntry {
   const config = isRecord(session.config) ? session.config : {};
   const result = parseInterviewRecord(session.result);
   const vivaScores = parseInterviewRecord(session.viva_scores);
-  const { vivaScore, ideScore, overallScore } = resolveRoundScores(session);
+  const { vivaScore, ideScore, overallScore, adminScore, originalAiScore } = resolveRoundScores(session);
   const completed = isInterviewSessionCompleted(session);
   const sessionTranscript = normalizeInterviewTranscript(session.transcript);
   const resultTranscript = normalizeInterviewTranscript(result.transcript);
@@ -188,6 +210,11 @@ function toHistoryEntry(session: LiveKitHistoryEntry): HistoryEntry {
     overallScore,
     vivaScore,
     ideScore,
+    adminScore,
+    originalAiScore,
+    adminFeedback: readString(session.admin_feedback),
+    adminScoredByName: readString(session.admin_scored_by_name),
+    adminScoredAt: readString(session.admin_scored_at),
     topics: readStringArray(config.topics),
     summary: readString(vivaScores.summary) ?? readString(result.summary) ?? '',
     strengths: readStringArray(vivaScores.strengths).length > 0
@@ -403,7 +430,12 @@ export default function InterviewHistoryPage() {
                       {entry.overallScore !== undefined && (
                         <span className="inline-flex items-center gap-1 rounded border border-[#D93829]/40 bg-[#D93829]/10 px-2 py-0.5 text-[11px] font-semibold text-[#FF8577]">
                           <Award className="h-3 w-3 text-red-400" />
-                          Score: {entry.overallScore}/100
+                          {entry.adminScore !== null ? `Faculty score: ${entry.overallScore}/100` : `Score: ${entry.overallScore}/100`}
+                        </span>
+                      )}
+                      {entry.adminScore !== null && entry.originalAiScore !== null && (
+                        <span className="inline-flex items-center gap-1 rounded border border-stone-700 bg-stone-900 px-2 py-0.5 text-[11px] text-stone-300">
+                          Original AI: {entry.originalAiScore}/100
                         </span>
                       )}
                     </div>
@@ -461,6 +493,32 @@ export default function InterviewHistoryPage() {
 
                 {entry.status === 'completed' && (
                   <div className="space-y-3 border-t border-stone-800 pt-4">
+                    {(entry.adminScore !== null || entry.adminFeedback) && (
+                      <div className="rounded-lg border border-orange-500/30 bg-orange-950/20 p-3">
+                        <p className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-orange-300">
+                          <span>Faculty review correction</span>
+                          {entry.adminScore !== null && (
+                            <span className="font-mono text-stone-100">
+                              {entry.adminScore}/100
+                              {entry.originalAiScore !== null ? ` (AI: ${entry.originalAiScore}/100)` : ''}
+                            </span>
+                          )}
+                        </p>
+                        {entry.adminFeedback && (
+                          <p className="mt-1.5 break-words text-xs leading-relaxed text-stone-200">
+                            {entry.adminFeedback}
+                          </p>
+                        )}
+                        {(entry.adminScoredByName || entry.adminScoredAt) && (
+                          <p className="mt-1.5 text-[11px] text-stone-400">
+                            {entry.adminScoredByName || 'Faculty reviewer'}
+                            {entry.adminScoredAt && !Number.isNaN(new Date(entry.adminScoredAt).getTime())
+                              ? ` · ${format(new Date(entry.adminScoredAt), 'MMM d, yyyy')}`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <div className="rounded-lg border border-stone-800 bg-stone-950/50 p-3">
                       <p className="flex items-center gap-1.5 text-xs font-semibold text-stone-200">
                         <FileText className="h-3.5 w-3.5 text-red-400" /> AI feedback

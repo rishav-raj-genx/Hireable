@@ -21,7 +21,6 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { supabase } from '@/lib/supabase-client';
 import type { FacultyVivaRecord, VivaTranscriptTurn } from '@/lib/admin-interviews';
 
 interface AdminInterviewsWorkspaceProps {
@@ -180,7 +179,8 @@ export function AdminInterviewsWorkspace({
   const handleOverride = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (!selected || isSaving) return;
-    const score = Number(overrideScore);
+    const trimmedScore = overrideScore.trim();
+    const score = trimmedScore ? Number(trimmedScore) : Number.NaN;
     const reason = overrideReason.trim();
     if (!Number.isFinite(score) || score < 0 || score > 100) {
       toast.error('Override score must be between 0 and 100.');
@@ -204,20 +204,16 @@ export function AdminInterviewsWorkspace({
       });
 
       if (!response.ok) {
-        if (response.status === 404) {
-          const { error } = await supabase.rpc('override_interview_score', {
-            p_interview_id: selected.id,
-            p_override_score: score,
-            p_reason: reason,
-          });
-          if (error) throw error;
-        } else {
-          const errorBody: unknown = await response.json().catch(() => null);
-          const apiMessage = typeof errorBody === 'object' && errorBody !== null && 'error' in errorBody
+        const errorBody: unknown = await response.json().catch(() => null);
+        const apiMessage =
+          typeof errorBody === 'object' &&
+          errorBody !== null &&
+          'error' in errorBody &&
+          typeof (errorBody as Record<string, unknown>).error === 'string' &&
+          (errorBody as Record<string, unknown>).error
             ? String((errorBody as Record<string, unknown>).error)
             : 'Unable to save the score override.';
-          throw new Error(apiMessage);
-        }
+        throw new Error(apiMessage);
       }
 
       toast.success('Score overridden and faculty audit logged.');

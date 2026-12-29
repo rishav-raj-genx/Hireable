@@ -57,6 +57,27 @@ import { InterviewAuditPlayer } from '@/components/interview/interview-audit-pla
 import ResultsPracticeCard from '@/components/constructed/ResultsPracticeCard';
 import { selectPracticeTopic } from '@/lib/constructed/practice-topic';
 
+interface FacultyReviewSummary {
+  adminScore: number | null;
+  originalAiScore: number | null;
+  adminFeedback: string | null;
+  adminScoredByName: string | null;
+  adminScoredAt: string | null;
+}
+
+function readOptionalFiniteScore(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.min(100, Math.max(0, Math.round(value * 100) / 100));
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) {
+      return Math.min(100, Math.max(0, Math.round(parsed * 100) / 100));
+    }
+  }
+  return null;
+}
+
 export default function ResultsPage({ params }: { params: { id: string } }) {
   const { id } = params;
   const router = useRouter();
@@ -73,6 +94,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
   const [sessionTargetRole, setSessionTargetRole] = useState<string>('');
   const [sessionJobId, setSessionJobId] = useState<string>('');
   const [sessionConfig, setSessionConfig] = useState<Record<string, unknown> | null>(null);
+  const [facultyReview, setFacultyReview] = useState<FacultyReviewSummary | null>(null);
 
   const isLiveKitId = id.startsWith('intv_') || id.startsWith('coding_');
   const session = getSession(id);
@@ -161,11 +183,36 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
       try {
         const { data } = await supabase
           .from('interview_sessions')
-          .select('result, target_role, completed_at, audio_url, transcript, code_history, config, job_id')
+          .select('result, target_role, completed_at, audio_url, transcript, code_history, config, job_id, interview_score, original_ai_score, admin_score, admin_feedback, admin_scored_by_name, admin_scored_at')
           .eq('id', id)
           .maybeSingle();
 
         if (data) {
+          const parsedAdminScore = readOptionalFiniteScore(data.admin_score);
+          const parsedOriginalAi =
+            readOptionalFiniteScore(data.original_ai_score) ??
+            readOptionalFiniteScore(data.interview_score);
+          const parsedFeedback =
+            typeof data.admin_feedback === 'string' && data.admin_feedback.trim()
+              ? data.admin_feedback.trim()
+              : null;
+          if (parsedAdminScore !== null || parsedFeedback) {
+            setFacultyReview({
+              adminScore: parsedAdminScore,
+              originalAiScore: parsedOriginalAi,
+              adminFeedback: parsedFeedback,
+              adminScoredByName:
+                typeof data.admin_scored_by_name === 'string' && data.admin_scored_by_name.trim()
+                  ? data.admin_scored_by_name.trim()
+                  : null,
+              adminScoredAt:
+                typeof data.admin_scored_at === 'string' && data.admin_scored_at.trim()
+                  ? data.admin_scored_at.trim()
+                  : null,
+            });
+          } else {
+            setFacultyReview(null);
+          }
           if (typeof data.target_role === 'string' && data.target_role.trim()) {
             setSessionTargetRole(data.target_role);
           }
@@ -278,6 +325,7 @@ export default function ResultsPage({ params }: { params: { id: string } }) {
         targetRole={sessionTargetRole || matchedCurrent?.targetRole || ''}
         jobId={sessionJobId || matchedCurrent?.jobId || ''}
         sessionConfig={mergedLiveConfig}
+        facultyReview={facultyReview}
       />
     );
   }
@@ -576,6 +624,7 @@ function LiveKitResultsView({
   targetRole,
   jobId,
   sessionConfig,
+  facultyReview,
 }: {
   id: string;
   userId?: string;
@@ -589,6 +638,7 @@ function LiveKitResultsView({
   targetRole?: string;
   jobId?: string;
   sessionConfig?: Record<string, unknown> | null;
+  facultyReview?: FacultyReviewSummary | null;
 }) {
   const router = useRouter();
   const practiceAgainHref = buildInterviewSetupHref(
@@ -653,9 +703,11 @@ function LiveKitResultsView({
   const hasCodeSnapshot = Boolean(codeHistory && codeHistory.trim());
   const showCodingSynthesis = round2Completed && !roundPolicy.isVivaOnly && roundPolicy.mode !== 'uncertain';
   const hasRound2Score = typeof round2Score === 'number' && Number.isFinite(round2Score);
+  const effectiveFinalScore = facultyReview?.adminScore ?? results.finalScore;
+  const originalAiScore = facultyReview?.originalAiScore ?? results.finalScore;
   const compositeScore = hasRound2Score
-    ? Math.round(results.finalScore * 0.5 + round2Score * 0.5)
-    : results.finalScore;
+    ? Math.round(effectiveFinalScore * 0.5 + round2Score * 0.5)
+    : effectiveFinalScore;
   const evaluatedChallengesCount = Object.keys(round2Evaluations || {}).length;
 
   const radarData = results.categoryScores.map((cs) => ({
@@ -742,7 +794,7 @@ function LiveKitResultsView({
                       <p className="text-[11px] text-stone-400">Oral theory &amp; problem solving</p>
                     </div>
                   </div>
-                  <span className="font-mono text-lg font-bold text-orange-400">{results.finalScore}/100</span>
+                  <span className="font-mono text-lg font-bold text-orange-400">{effectiveFinalScore}/100</span>
                 </div>
                 <div className="rounded-lg bg-stone-900/60 p-2.5 text-xs text-stone-300 leading-relaxed">
                   <span className="text-stone-400 font-medium">Viva Summary: </span>
@@ -829,6 +881,40 @@ function LiveKitResultsView({
         </Card>
       ) : null}
 
+      {/* Faculty Review Override Callout */}
+      {facultyReview && (facultyReview.adminScore !== null || facultyReview.adminFeedback) && (
+        <Card className="rounded-2xl border border-orange-500/30 bg-orange-950/20 shadow-md shadow-black/40">
+          <CardContent className="space-y-2 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-xs font-semibold uppercase tracking-wider text-orange-300">
+                Faculty review override
+              </span>
+              {facultyReview.adminScore !== null && (
+                <span className="font-mono text-sm font-bold text-stone-100">
+                  {facultyReview.adminScore}/100
+                  <span className="ml-2 text-xs font-normal text-stone-400">
+                    (Original AI: {originalAiScore}/100)
+                  </span>
+                </span>
+              )}
+            </div>
+            {facultyReview.adminFeedback && (
+              <p className="break-words text-xs leading-relaxed text-stone-200">
+                {facultyReview.adminFeedback}
+              </p>
+            )}
+            {(facultyReview.adminScoredByName || facultyReview.adminScoredAt) && (
+              <p className="text-[11px] text-stone-400">
+                Reviewed by {facultyReview.adminScoredByName || 'MSOT Faculty'}
+                {facultyReview.adminScoredAt && !Number.isNaN(new Date(facultyReview.adminScoredAt).getTime())
+                  ? ` · ${format(new Date(facultyReview.adminScoredAt), 'MMM d, yyyy')}`
+                  : ''}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Overall Score */}
       <Card className="rounded-2xl border border-stone-800 bg-stone-900 shadow-md shadow-black/40">
         <CardContent className="p-6 md:p-8">
@@ -844,13 +930,15 @@ function LiveKitResultsView({
                     stroke="#D93829"
                     strokeWidth="8"
                     fill="none"
-                    strokeDasharray={`${(results.finalScore / 100) * 351.7} 351.7`}
+                    strokeDasharray={`${(effectiveFinalScore / 100) * 351.7} 351.7`}
                     strokeLinecap="round"
                   />
                 </svg>
-                <span className="absolute font-mono text-3xl font-bold text-stone-100">{results.finalScore}</span>
+                <span className="absolute font-mono text-3xl font-bold text-stone-100">{effectiveFinalScore}</span>
               </div>
-              <span className="mt-2 font-mono text-[10px] uppercase tracking-wider text-stone-400">Final score</span>
+              <span className="mt-2 font-mono text-[10px] uppercase tracking-wider text-stone-400">
+                {facultyReview?.adminScore !== null && facultyReview ? 'Faculty-reviewed score' : 'Final score'}
+              </span>
             </div>
             <div className="flex-1 md:ml-8 space-y-3">
               <div className="flex items-center gap-2 text-xs">

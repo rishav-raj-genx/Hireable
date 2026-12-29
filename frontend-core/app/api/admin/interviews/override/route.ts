@@ -56,13 +56,13 @@ export async function POST(request: NextRequest) {
         : {};
 
     const interviewId = typeof body.interviewId === 'string' ? body.interviewId.trim() : '';
-    const score = typeof body.score === 'number' ? body.score : Number(body.score);
+    const score = readFiniteNumber(body.score);
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
 
     if (!interviewId) {
       return NextResponse.json({ error: 'interviewId is required.' }, { status: 400 });
     }
-    if (!Number.isFinite(score) || score < 0 || score > 100) {
+    if (score === null || score < 0 || score > 100) {
       return NextResponse.json({ error: 'Score must be a number between 0 and 100.' }, { status: 400 });
     }
     if (!reason) {
@@ -73,12 +73,22 @@ export async function POST(request: NextRequest) {
 
     const { data: existingSession, error: fetchSessionError } = await adminClient
       .from('interview_sessions')
-      .select('id, interview_score, original_ai_score, admin_score, viva_scores, result')
+      .select('id, status, interview_score, original_ai_score, admin_score, viva_scores, result')
       .eq('id', interviewId)
       .maybeSingle();
 
-    if (fetchSessionError || !existingSession) {
+    if (fetchSessionError) {
+      console.error('[Admin Override] Failed to load session:', fetchSessionError);
+      return NextResponse.json({ error: 'Failed to load interview session.' }, { status: 500 });
+    }
+    if (!existingSession) {
       return NextResponse.json({ error: 'Interview session not found.' }, { status: 404 });
+    }
+    if (existingSession.status !== 'completed') {
+      return NextResponse.json(
+        { error: 'Only completed interview sessions can be overridden.' },
+        { status: 409 },
+      );
     }
 
     const aiScore = readFiniteNumber(existingSession.interview_score)
@@ -95,6 +105,7 @@ export async function POST(request: NextRequest) {
     }
 
     const roundedScore = Math.round(score * 100) / 100;
+    const boundedOriginalAiScore = Math.min(100, Math.max(0, Math.round(originalAiScore * 100) / 100));
     const boundedPreviousScore = Math.min(100, Math.max(0, Math.round(previousScore * 100) / 100));
     const now = new Date().toISOString();
 
@@ -106,7 +117,7 @@ export async function POST(request: NextRequest) {
         admin_scored_by: user.id,
         admin_scored_by_name: facultyName,
         admin_scored_at: now,
-        original_ai_score: originalAiScore,
+        original_ai_score: boundedOriginalAiScore,
         score_override_reason: reason,
         score_overridden_by: user.id,
         score_overridden_by_name: facultyName,
@@ -139,6 +150,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       interviewId,
+      originalAiScore: boundedOriginalAiScore,
       previousScore: boundedPreviousScore,
       adminScore: roundedScore,
       adminFeedback: reason,
@@ -148,6 +160,6 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown override error';
     console.error('[Admin Override] Error:', message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'Unable to override interview score.' }, { status: 500 });
   }
 }
