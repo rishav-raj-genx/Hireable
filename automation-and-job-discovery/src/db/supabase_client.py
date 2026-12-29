@@ -91,6 +91,16 @@ class SupabaseHandler:
             match_reason TEXT,
             is_remote INTEGER,
             job_type TEXT,
+            employment_type TEXT,
+            compensation_type TEXT DEFAULT 'undisclosed',
+            compensation_currency TEXT,
+            compensation_min REAL,
+            compensation_max REAL,
+            application_deadline TEXT,
+            experience_level TEXT,
+            field TEXT,
+            work_mode TEXT,
+            remote_eligibility TEXT,
             posted_at TEXT,
             created_at TEXT
         )
@@ -116,12 +126,25 @@ class SupabaseHandler:
             cursor.execute(
                 "ALTER TABLE readiness_scores ADD COLUMN algorithm_version TEXT DEFAULT 'v1.0.0'"
             )
-        # Migrate discovered_jobs: add student_id column if it was created before this version
+        # Migrate discovered_jobs: add structured columns if created before this version
         job_columns = {
             str(row[1]) for row in cursor.execute("PRAGMA table_info(discovered_jobs)").fetchall()
         }
-        if "student_id" not in job_columns:
-            cursor.execute("ALTER TABLE discovered_jobs ADD COLUMN student_id TEXT")
+        for col_name, col_type in [
+            ("student_id", "TEXT"),
+            ("employment_type", "TEXT"),
+            ("compensation_type", "TEXT DEFAULT 'undisclosed'"),
+            ("compensation_currency", "TEXT"),
+            ("compensation_min", "REAL"),
+            ("compensation_max", "REAL"),
+            ("application_deadline", "TEXT"),
+            ("experience_level", "TEXT"),
+            ("field", "TEXT"),
+            ("work_mode", "TEXT"),
+            ("remote_eligibility", "TEXT"),
+        ]:
+            if col_name not in job_columns:
+                cursor.execute(f"ALTER TABLE discovered_jobs ADD COLUMN {col_name} {col_type}")
         conn.commit()
         conn.close()
 
@@ -294,11 +317,28 @@ class SupabaseHandler:
             if "student_id" not in cols:
                 conn.close()
                 return []
+            select_cols = [
+                "id", "title", "company", "location", "url", "source",
+                "matched_skills", "relevance_score", "match_reason",
+                "is_remote", "job_type", "posted_at",
+            ]
+            optional_cols = [
+                "employment_type",
+                "compensation_type",
+                "compensation_currency",
+                "compensation_min",
+                "compensation_max",
+                "application_deadline",
+                "experience_level",
+                "field",
+                "work_mode",
+                "remote_eligibility",
+            ]
+            present_optional = [c for c in optional_cols if c in cols]
+            all_select_cols = select_cols + present_optional
             cur.execute(
-                """
-                SELECT id, title, company, location, url, source,
-                       matched_skills, relevance_score, match_reason,
-                       is_remote, job_type, posted_at
+                f"""
+                SELECT {", ".join(all_select_cols)}
                 FROM discovered_jobs
                 WHERE student_id = ? AND created_at >= ?
                 ORDER BY relevance_score DESC
@@ -314,8 +354,9 @@ class SupabaseHandler:
                 "Cache HIT — returning %d cached jobs for student '%s' from SQLite",
                 len(rows), student_id,
             )
-            return [
-                {
+            results: List[Dict[str, Any]] = []
+            for r in rows:
+                record: Dict[str, Any] = {
                     "id": r[0], "title": r[1], "company": r[2], "location": r[3],
                     "url": r[4], "source": r[5],
                     "matched_skills": json.loads(r[6]) if r[6] else [],
@@ -324,8 +365,10 @@ class SupabaseHandler:
                     "posted_at": r[11], "student_id": student_id,
                     "publication_status": "published",
                 }
-                for r in rows
-            ]
+                for offset, col_name in enumerate(present_optional):
+                    record[col_name] = r[len(select_cols) + offset]
+                results.append(record)
+            return results
         except Exception as e:
             logger.warning("SQLite cache read failed for student '%s': %s", student_id, e)
             return []
@@ -352,6 +395,15 @@ class SupabaseHandler:
             "is_remote",
             "job_type",
             "employment_type",
+            "compensation_type",
+            "compensation_currency",
+            "compensation_min",
+            "compensation_max",
+            "application_deadline",
+            "experience_level",
+            "field",
+            "work_mode",
+            "remote_eligibility",
             "publication_status",
             "is_msot_post",
             "boolean_matched",
@@ -411,9 +463,13 @@ class SupabaseHandler:
                         INSERT OR REPLACE INTO discovered_jobs (
                             id, student_id, title, company, location, url,
                             source, matched_skills, relevance_score,
-                            match_reason, is_remote, job_type, posted_at,
+                            match_reason, is_remote, job_type, employment_type,
+                            compensation_type, compensation_currency,
+                            compensation_min, compensation_max,
+                            application_deadline, experience_level, field,
+                            work_mode, remote_eligibility, posted_at,
                             created_at
-                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         (
                             job.get("id"),
@@ -428,6 +484,16 @@ class SupabaseHandler:
                             job.get("match_reason", ""),
                             int(job.get("is_remote", False)),
                             job.get("job_type", "internship/entry-level"),
+                            job.get("employment_type"),
+                            job.get("compensation_type", "undisclosed"),
+                            job.get("compensation_currency"),
+                            job.get("compensation_min"),
+                            job.get("compensation_max"),
+                            job.get("application_deadline"),
+                            job.get("experience_level"),
+                            job.get("field"),
+                            job.get("work_mode"),
+                            job.get("remote_eligibility"),
                             job.get("posted_at", now_iso),
                             job.get("created_at", now_iso),
                         ),

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractJobStructuredMetadata,
   filterDiscoveredJobsForTargetRole,
   normalizeDiscoveredJob,
   normalizeDiscoveredJobs,
   personalizeAndRankDiscoveredJobs,
 } from '@/lib/discovered-jobs';
+import { normalizeDiscoveredJobs as normalizeJobPostings } from '@/lib/data-adapters';
 
 const validJob = {
   id: 'greenhouse-123',
@@ -126,5 +128,155 @@ describe('discovered job normalization', () => {
     const ranked = personalizeAndRankDiscoveredJobs(filtered, ['TypeScript']);
 
     expect(ranked.map((job) => job.id)).toEqual(['msot-general-1', 'greenhouse-123']);
+  });
+
+  it('extracts and normalizes monthly stipend, annual salary, unpaid, undisclosed, deadline, work mode, remote eligibility, field, experience, and contract type', () => {
+    const stipend = extractJobStructuredMetadata({
+      job_title: 'Frontend Intern',
+      job_description: 'Paid INR 12,000 per month stipend. Remote in India.',
+      job_employment_types: ['INTERN'],
+      job_is_remote: true,
+      job_country: 'IN',
+      job_salary_period: 'MONTH',
+      job_salary_currency: 'INR',
+      job_min_salary: 12000,
+      job_max_salary: 15000,
+      job_offer_expiration_datetime_utc: '2026-11-30T23:59:59.000Z',
+    });
+    expect(stipend).toMatchObject({
+      employment_type: 'internship',
+      compensation_type: 'monthly_stipend',
+      compensation_currency: 'INR',
+      compensation_min: 12000,
+      compensation_max: 15000,
+      application_deadline: '2026-11-30T23:59:59.000Z',
+      experience_level: 'internship',
+      field: 'engineering',
+      work_mode: 'remote',
+      remote_eligibility: 'India',
+    });
+
+    const annualSalary = extractJobStructuredMetadata({
+      job_title: 'Software Engineer',
+      job_description: 'Compensation INR 3,60,000 per annum.',
+      job_employment_types: ['FULLTIME'],
+      job_is_remote: false,
+      job_city: 'Bengaluru',
+      job_country: 'IN',
+      job_salary_period: 'YEAR',
+      job_salary_currency: 'inr',
+      job_min_salary: 360000,
+      job_max_salary: 450000,
+    });
+    expect(annualSalary).toMatchObject({
+      employment_type: 'full_time',
+      compensation_type: 'annual_salary',
+      compensation_currency: 'INR',
+      compensation_min: 360000,
+      compensation_max: 450000,
+      application_deadline: null,
+      remote_eligibility: null,
+    });
+
+    const unpaid = extractJobStructuredMetadata({
+      job_title: 'Biology Research Intern',
+      job_description: 'Unpaid research internship in wet lab.',
+      job_min_salary: 0,
+      job_salary_currency: 'INR',
+    });
+    expect(unpaid).toMatchObject({
+      employment_type: 'internship',
+      compensation_type: 'unpaid',
+      compensation_currency: null,
+      compensation_min: null,
+      compensation_max: null,
+      field: 'biology',
+    });
+
+    const undisclosed = extractJobStructuredMetadata({
+      job_title: 'Contract Backend Developer',
+      job_description: 'Six-month engagement.',
+      job_employment_types: ['CONTRACTOR'],
+      job_is_remote: true,
+      job_country: 'US',
+      job_min_salary: 50000,
+      job_offer_expiration_datetime_utc: 'not-a-date',
+    });
+    expect(undisclosed).toMatchObject({
+      employment_type: 'contract',
+      compensation_type: 'undisclosed',
+      compensation_currency: null,
+      compensation_min: null,
+      compensation_max: null,
+      application_deadline: null,
+      work_mode: 'remote',
+      remote_eligibility: 'US',
+    });
+
+    const usOnlyRemote = extractJobStructuredMetadata({
+      job_title: 'Technical Writer',
+      job_description: 'Remote role — candidates must reside in the US only.',
+      job_is_remote: true,
+      job_country: 'US',
+      job_offer_expiration_datetime_utc: '2025-01-01T00:00:00.000Z',
+    });
+    expect(usOnlyRemote).toMatchObject({
+      field: 'documentation',
+      work_mode: 'remote',
+      remote_eligibility: 'US-only',
+      application_deadline: '2025-01-01T00:00:00.000Z',
+    });
+
+    const hybrid = extractJobStructuredMetadata({
+      job_title: 'Data Analyst',
+      location: 'Hybrid - Mumbai, India',
+      job_is_remote: false,
+      job_country: 'IN',
+    });
+    expect(hybrid.work_mode).toBe('hybrid');
+    expect(hybrid.field).toBe('data');
+
+    const normalized = normalizeDiscoveredJob({
+      ...validJob,
+      ...stipend,
+    });
+    expect(normalized).toMatchObject({
+      employment_type: 'internship',
+      compensation_type: 'monthly_stipend',
+      compensation_currency: 'INR',
+      compensation_min: 12000,
+      compensation_max: 15000,
+      application_deadline: '2026-11-30T23:59:59.000Z',
+      experience_level: 'internship',
+      field: 'engineering',
+      work_mode: 'remote',
+      remote_eligibility: 'India',
+    });
+
+    const [adapted] = normalizeJobPostings([{
+      ...validJob,
+      employment_type: 'contractor',
+      compensation_type: 'annual_salary',
+      compensation_currency: 'INR',
+      compensation_min: 360000,
+      compensation_max: 450000,
+      application_deadline: '2026-11-30T23:59:59.000Z',
+      experience_level: 'entry_level',
+      field: 'engineering',
+      work_mode: 'onsite',
+      remote_eligibility: null,
+    }]);
+    expect(adapted).toMatchObject({
+      employmentType: 'contract',
+      compensationType: 'annual_salary',
+      compensationCurrency: 'INR',
+      compensationMin: 360000,
+      compensationMax: 450000,
+      applicationDeadline: '2026-11-30T23:59:59.000Z',
+      experienceLevel: 'entry_level',
+      field: 'engineering',
+      workMode: 'onsite',
+      remoteEligibility: null,
+    });
   });
 });

@@ -240,6 +240,36 @@ class JobAggregator:
 
         return final_jobs
 
+    @staticmethod
+    def _resolve_employment_type(job: Dict[str, Any], is_intern: bool) -> str:
+        raw_emp = str(job.get("employment_type") or "").strip().lower().replace("-", "_")
+        if raw_emp in ("internship", "part_time", "contract", "full_time"):
+            return raw_emp
+        if raw_emp == "contractor":
+            return "contract"
+        title = str(job.get("title") or "")
+        if re.search(r"\b(contract|contractor|freelance)\b", title, re.IGNORECASE):
+            return "contract"
+        if re.search(r"\bpart[\s-]?time\b", title, re.IGNORECASE):
+            return "part_time"
+        return "internship" if is_intern else "full_time"
+
+    @staticmethod
+    def _structured_job_fields(job: Dict[str, Any], emp_type: str) -> Dict[str, Any]:
+        return {
+            "job_type": "internship/entry-level" if emp_type == "internship" else emp_type,
+            "employment_type": emp_type,
+            "compensation_type": job.get("compensation_type") or "undisclosed",
+            "compensation_currency": job.get("compensation_currency"),
+            "compensation_min": job.get("compensation_min"),
+            "compensation_max": job.get("compensation_max"),
+            "application_deadline": job.get("application_deadline"),
+            "experience_level": job.get("experience_level"),
+            "field": job.get("field"),
+            "work_mode": job.get("work_mode"),
+            "remote_eligibility": job.get("remote_eligibility"),
+        }
+
     def _score_jsearch_jobs(
         self,
         raw_jobs: List[Dict[str, Any]],
@@ -275,7 +305,7 @@ class JobAggregator:
             ) and not bool(
                 re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
             )
-            emp_type = job.get("employment_type", "internship" if is_intern else "full_time")
+            emp_type = self._resolve_employment_type(job, is_intern)
 
             results.append({
                 "id": job["id"],
@@ -290,8 +320,7 @@ class JobAggregator:
                 "relevance_score": max(50.0, relevance),
                 "match_reason": match_reason or f"Matched via JSearch for '{target_role}'",
                 "is_remote": job.get("is_remote", False),
-                "job_type": "internship/entry-level" if is_intern else "full_time",
-                "employment_type": emp_type,
+                **self._structured_job_fields(job, emp_type),
                 "publication_status": "published",
                 "is_msot_post": False,
                 "posted_at": job.get("posted_at"),
@@ -339,7 +368,7 @@ class JobAggregator:
             ) and not bool(
                 re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
             )
-            emp_type = "internship" if is_intern else "full_time"
+            emp_type = self._resolve_employment_type(job, is_intern)
             matched_jobs.append({
                 "id": job["id"],
                 "title": job["title"],
@@ -353,8 +382,7 @@ class JobAggregator:
                 "relevance_score": relevance,
                 "match_reason": match_reason,
                 "is_remote": job.get("is_remote", False),
-                "job_type": "internship/entry-level" if is_intern else "full_time",
-                "employment_type": emp_type,
+                **self._structured_job_fields(job, emp_type),
                 "publication_status": "published",
                 "posted_at": job.get("posted_at"),
                 "boolean_matched": matches_query,
@@ -380,6 +408,7 @@ class JobAggregator:
                     ) and not bool(
                         re.search(r"\b(senior|staff|principal|lead|manager|director)\b", job["title"], re.IGNORECASE)
                     )
+                    emp_type = self._resolve_employment_type(job, is_intern)
                     matched_jobs.append({
                         "id": job["id"],
                         "title": job["title"],
@@ -393,8 +422,7 @@ class JobAggregator:
                         "relevance_score": max(50, relevance),
                         "match_reason": f"Recommended based on your target role ({target_role}).",
                         "is_remote": job.get("is_remote", False),
-                        "job_type": "internship/entry-level" if is_intern else "full_time",
-                        "employment_type": "internship" if is_intern else "full_time",
+                        **self._structured_job_fields(job, emp_type),
                         "publication_status": "published",
                         "posted_at": job.get("posted_at"),
                         "boolean_matched": True,

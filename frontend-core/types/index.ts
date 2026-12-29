@@ -161,6 +161,8 @@ export interface JobApplication {
 }
 
 export type JobStatus = 'published' | 'unpublished' | 'retired';
+export type CompensationType = 'monthly_stipend' | 'annual_salary' | 'unpaid' | 'undisclosed';
+export type WorkMode = 'remote' | 'hybrid' | 'onsite';
 
 export interface DiscoveredJob {
   id: string;
@@ -177,6 +179,15 @@ export interface DiscoveredJob {
   is_remote: boolean;
   job_type: string;
   employment_type: 'full_time' | 'part_time' | 'contract' | 'internship';
+  compensation_type?: CompensationType;
+  compensation_currency?: string | null;
+  compensation_min?: number | null;
+  compensation_max?: number | null;
+  application_deadline?: string | null;
+  experience_level?: string | null;
+  field?: string | null;
+  work_mode?: WorkMode | null;
+  remote_eligibility?: string | null;
   publication_status: JobStatus;
   is_msot_post: boolean;
   posted_at: string;
@@ -201,6 +212,15 @@ export interface JobPosting {
   isRemote?: boolean;
   isMsotPost?: boolean;
   postedAt?: string;
+  compensationType?: CompensationType;
+  compensationCurrency?: string | null;
+  compensationMin?: number | null;
+  compensationMax?: number | null;
+  applicationDeadline?: string | null;
+  experienceLevel?: string | null;
+  field?: string | null;
+  workMode?: WorkMode | null;
+  remoteEligibility?: string | null;
 }
 
 export type ChatMessageRole = 'user' | 'assistant';

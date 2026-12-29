@@ -2,6 +2,7 @@ import type { createServerSessionClient } from '@/lib/supabase-session-server';
 import type { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 import type { DiscoveredJob } from '@/types';
 import {
+  extractJobStructuredMetadata,
   filterDiscoveredJobsForTargetRole,
   normalizeDiscoveredJobs,
   personalizeAndRankDiscoveredJobs,
@@ -82,6 +83,19 @@ function generateCuratedFallbackJobs(targetRole: string, profileSkills: string[]
       is_remote: comp.isRemote,
       job_type: isIntern ? 'internship/entry-level' : 'full_time',
       employment_type: isIntern ? 'internship' : 'full_time',
+      compensation_type: 'undisclosed',
+      compensation_currency: null,
+      compensation_min: null,
+      compensation_max: null,
+      application_deadline: null,
+      experience_level: isIntern ? 'internship' : null,
+      field: null,
+      work_mode: comp.isRemote
+        ? 'remote'
+        : comp.location.toLowerCase().includes('hybrid')
+          ? 'hybrid'
+          : 'onsite',
+      remote_eligibility: comp.isRemote ? 'India' : null,
       publication_status: 'published',
       boolean_matched: true,
       is_msot_post: false,
@@ -146,8 +160,7 @@ export async function discoverAndCacheJobs({
             const country = String(raw.job_country || '');
             const loc = isRemote ? 'Remote' : ([city, country].filter(Boolean).join(', ') || 'India / Remote');
 
-            const isIntern = roleLower.includes('intern') || title.toLowerCase().includes('intern');
-            const empType = isIntern ? 'internship' : 'full_time';
+            const meta = extractJobStructuredMetadata(raw, effectiveRole);
 
             const highlights = (raw.job_highlights as Record<string, unknown>) || {};
             const qualifications = Array.isArray(highlights.Qualifications)
@@ -171,8 +184,17 @@ export async function discoverAndCacheJobs({
               relevance_score: Math.min(98, Math.max(75, 80 + matchedSkills.length * 4)),
               match_reason: `Live ATS match from JSearch for '${effectiveRole}'`,
               is_remote: isRemote,
-              job_type: isIntern ? 'internship/entry-level' : 'full_time',
-              employment_type: empType,
+              job_type: meta.employment_type === 'internship' ? 'internship/entry-level' : meta.employment_type,
+              employment_type: meta.employment_type,
+              compensation_type: meta.compensation_type,
+              compensation_currency: meta.compensation_currency,
+              compensation_min: meta.compensation_min,
+              compensation_max: meta.compensation_max,
+              application_deadline: meta.application_deadline,
+              experience_level: meta.experience_level,
+              field: meta.field,
+              work_mode: meta.work_mode,
+              remote_eligibility: meta.remote_eligibility,
               publication_status: 'published',
               boolean_matched: true,
               is_msot_post: false,
