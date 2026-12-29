@@ -14,7 +14,7 @@ import {
   JobsFeedClient,
   type CandidateMatchProfile,
 } from '@/components/jobs/JobsFeedClient';
-import { parseJobFilterState, type JobFilterState } from '@/lib/job-filters';
+import { countActiveJobFilters, parseJobFilterState, type JobFilterState } from '@/lib/job-filters';
 import type { DiscoveredJob } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -27,6 +27,7 @@ interface JobsPageProps {
 interface JobDiscoveryResult {
   profile: CandidateMatchProfile | null;
   jobs: DiscoveredJob[];
+  allJobs: DiscoveredJob[];
   error: string | null;
 }
 
@@ -59,6 +60,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
         return {
           profile: null,
           jobs: [],
+          allJobs: [],
           error: 'Your candidate profile could not be loaded.',
         };
       }
@@ -96,6 +98,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       return {
         profile,
         jobs: [],
+        allJobs: [],
         error: jobsError.message,
       };
     }
@@ -131,15 +134,20 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       }
     }
 
+    const rankedAll = personalizeAndRankDiscoveredJobs(normalizedJobs, profile?.skills ?? []);
+    const rankedRoleFiltered = personalizeAndRankDiscoveredJobs(roleFilteredJobs, profile?.skills ?? []);
+
     return {
       profile,
-      jobs: personalizeAndRankDiscoveredJobs(normalizedJobs, profile?.skills ?? []),
+      jobs: rankedRoleFiltered,
+      allJobs: rankedAll,
       error: null,
     };
   } catch {
     return {
       profile: null,
       jobs: [],
+      allJobs: [],
       error: 'Job discovery is temporarily unavailable.',
     };
   }
@@ -147,7 +155,9 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
 
 export default async function JobsPage({ searchParams }: JobsPageProps) {
   const initialFilters: JobFilterState = parseJobFilterState(searchParams ?? {});
-  const { profile, jobs, error } = await loadJobDiscovery();
+  const { profile, jobs, allJobs, error } = await loadJobDiscovery();
+  const hasExplicitFilters = countActiveJobFilters(initialFilters) > 0;
+  const initialVisibleJobs = hasExplicitFilters ? allJobs : jobs;
 
   return (
     <div className="relative min-h-screen pb-24">
@@ -180,7 +190,8 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
       <Suspense fallback={null}>
         <JobsFeedClient
           profile={profile}
-          initialJobs={jobs}
+          initialJobs={initialVisibleJobs}
+          allJobs={allJobs}
           initialError={error}
           initialFilters={initialFilters}
         />

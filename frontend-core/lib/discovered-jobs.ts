@@ -1,5 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { extractRoleTerms, titleMatchesRoleTerms } from '@/lib/job-matching';
+import {
+  extractRoleTermGroups,
+  isEntryLevelTargetRole,
+  isSeniorJobRole,
+  titleMatchesRoleGroups,
+} from '@/lib/job-matching';
 import type { CompensationType, DiscoveredJob, WorkMode } from '@/types';
 
 export const DISCOVERED_JOB_COLUMNS = [
@@ -406,16 +411,43 @@ function timestamp(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function isJobDeadlineExpired(job: DiscoveredJob, nowMs: number): boolean {
+  const raw = job.application_deadline;
+  if (!raw) return false;
+  const deadlineMs = new Date(raw).getTime();
+  return Number.isFinite(deadlineMs) && deadlineMs < nowMs;
+}
+
+function isGeneralOpenCampusPost(job: DiscoveredJob): boolean {
+  if (!job.is_msot_post) return false;
+  if (job.field && job.field.trim().length > 0) return false;
+  if (job.required_skills.length > 0) return false;
+  return /\b(?:graduate|campus|general|open|placement|fresher)\s+(?:hiring|drive|opportunity|cohort|program)\b/i.test(
+    job.title,
+  );
+}
+
 export function filterDiscoveredJobsForTargetRole(
   jobs: DiscoveredJob[],
   targetRole: string,
+  now: Date = new Date(),
 ): DiscoveredJob[] {
-  const terms = extractRoleTerms(targetRole);
-  if (terms.length === 0) return jobs;
+  const nowMs = now.getTime();
+  const activeJobs = jobs.filter((job) => !isJobDeadlineExpired(job, nowMs));
+  const trimmedRole = targetRole.trim();
+  if (!trimmedRole) return activeJobs;
 
-  return jobs.filter((job) => {
-    if (job.is_msot_post) return true;
-    return titleMatchesRoleTerms(job.title, terms);
+  const groups = extractRoleTermGroups(trimmedRole);
+  if (groups.length === 0) return [];
+
+  const targetIsEntryLevel = isEntryLevelTargetRole(trimmedRole);
+
+  return activeJobs.filter((job) => {
+    if (isGeneralOpenCampusPost(job)) return true;
+    if (targetIsEntryLevel && isSeniorJobRole(job.title, job.experience_level)) {
+      return false;
+    }
+    return titleMatchesRoleGroups(job.title, groups);
   });
 }
 

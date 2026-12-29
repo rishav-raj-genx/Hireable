@@ -452,6 +452,5 @@ export async function discoverAndCacheJobs({
 
   const normalized = normalizeDiscoveredJobs(discoveredJobs);
   const roleFiltered = filterDiscoveredJobsForTargetRole(normalized, effectiveRole);
-  const jobsToRank = roleFiltered.length > 0 ? roleFiltered : normalized;
-  return personalizeAndRankDiscoveredJobs(jobsToRank, skills);
+  return personalizeAndRankDiscoveredJobs(roleFiltered, skills);
 }

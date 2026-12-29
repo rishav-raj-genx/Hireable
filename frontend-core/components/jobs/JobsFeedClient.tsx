@@ -25,6 +25,7 @@ import { EmptyState } from '@/components/shared/empty-state';
 import { JobFilterBar, JobPagination } from '@/components/jobs/JobFilterBar';
 import { TrackedApplyLink } from '@/components/jobs/TrackedApplyLink';
 import {
+  filterDiscoveredJobsForTargetRole,
   normalizeDiscoveredJobs,
   personalizeAndRankDiscoveredJobs,
 } from '@/lib/discovered-jobs';
@@ -60,6 +61,7 @@ export interface JobFeedFilters extends Partial<JobFilterState> {
 interface JobsFeedClientProps {
   profile: CandidateMatchProfile | null;
   initialJobs: DiscoveredJob[];
+  allJobs?: DiscoveredJob[];
   initialError: string | null;
   initialFilters?: Partial<JobFilterState>;
 }
@@ -369,12 +371,17 @@ function JobCard({ job }: JobCardProps) {
 export function JobsFeedClient({
   profile,
   initialJobs,
+  allJobs,
   initialError,
   initialFilters,
 }: JobsFeedClientProps) {
   const [jobs, setJobs] = useState<DiscoveredJob[]>(initialJobs);
+  const [catalogJobs, setCatalogJobs] = useState<DiscoveredJob[] | undefined>(allJobs);
+  const [browseAll, setBrowseAll] = useState<boolean>(false);
   const [filters, setFilters] = useState<JobFilterState>(() => mergeWithDefaults(initialFilters));
-  const [isDiscovering, setIsDiscovering] = useState<boolean>(initialJobs.length === 0);
+  const [isDiscovering, setIsDiscovering] = useState<boolean>(
+    initialJobs.length === 0 && (!allJobs || allJobs.length === 0),
+  );
   const [loadError, setLoadError] = useState<string | null>(initialError);
   const autoTriggeredRef = useRef<boolean>(false);
   const router = useRouter();
@@ -408,6 +415,7 @@ export function JobsFeedClient({
 
   const clearFilters = useCallback(() => {
     setFilters(DEFAULT_JOB_FILTER_STATE);
+    setBrowseAll(false);
     const params = new URLSearchParams(searchParams.toString());
     for (const key of JOB_FILTER_PARAM_KEYS) {
       params.delete(key);
@@ -416,18 +424,21 @@ export function JobsFeedClient({
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }, [pathname, router, searchParams]);
 
+  const activeFilterCount = countActiveJobFilters(filters);
+  const hasActiveFilters = activeFilterCount > 0;
+  const usingCatalogPool = Boolean(catalogJobs && (hasActiveFilters || browseAll));
+  const sourceJobs = usingCatalogPool && catalogJobs ? catalogJobs : jobs;
+
   const availableFilterables = useMemo(
-    () => jobs.map(discoveredJobToFilterable),
-    [jobs],
+    () => (catalogJobs && catalogJobs.length > 0 ? catalogJobs : jobs).map(discoveredJobToFilterable),
+    [catalogJobs, jobs],
   );
 
   const queryResult = useMemo(
-    () => applyJobFiltersAndSort(jobs, discoveredJobToFilterable, filters),
-    [filters, jobs],
+    () => applyJobFiltersAndSort(sourceJobs, discoveredJobToFilterable, filters),
+    [filters, sourceJobs],
   );
 
-  const activeFilterCount = countActiveJobFilters(filters);
-  const hasActiveFilters = activeFilterCount > 0;
   const visibleJobs = queryResult.items;
 
   const triggerDiscover = useCallback(async () => {
@@ -450,10 +461,18 @@ export function JobsFeedClient({
         throw new Error(errorData?.error || 'Failed to discover jobs.');
       }
       const data = (await res.json()) as { jobs?: unknown[] };
-      if (data && Array.isArray(data.jobs) && data.jobs.length > 0) {
+      if (data && Array.isArray(data.jobs)) {
         const normalized = normalizeDiscoveredJobs(data.jobs);
-        const ranked = personalizeAndRankDiscoveredJobs(normalized, profile?.skills ?? []);
-        setJobs(ranked.length > 0 ? ranked : normalized);
+        const rankedAll = personalizeAndRankDiscoveredJobs(normalized, profile?.skills ?? []);
+        if (catalogJobs !== undefined) {
+          setCatalogJobs(rankedAll);
+        }
+        if (queryOverride || hasActiveFilters || browseAll) {
+          setJobs(rankedAll);
+        } else {
+          const roleFiltered = filterDiscoveredJobsForTargetRole(normalized, profile?.targetRole ?? '');
+          setJobs(personalizeAndRankDiscoveredJobs(roleFiltered, profile?.skills ?? []));
+        }
         router.refresh();
       }
     } catch (err: unknown) {
@@ -462,15 +481,16 @@ export function JobsFeedClient({
     } finally {
       setIsDiscovering(false);
     }
-  }, [filters.city, filters.q, filters.role, profile?.skills, router]);
+  }, [browseAll, catalogJobs, filters.city, filters.q, filters.role, hasActiveFilters, profile?.skills, profile?.targetRole, router]);
 
   useEffect(() => {
-    const hasDiscoveredJobs = jobs.some((j) => !j.is_msot_post);
+    const discoveryPool = catalogJobs ?? jobs;
+    const hasDiscoveredJobs = discoveryPool.some((j) => !j.is_msot_post);
     if (!hasDiscoveredJobs && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
       void triggerDiscover();
     }
-  }, [jobs, triggerDiscover]);
+  }, [catalogJobs, jobs, triggerDiscover]);
 
   const previousRoleRef = useRef(profile?.targetRole);
   useEffect(() => {
@@ -498,7 +518,7 @@ export function JobsFeedClient({
         </p>
       )}
 
-      {isDiscovering && jobs.length === 0 ? (
+      {isDiscovering && jobs.length === 0 && (!catalogJobs || catalogJobs.length === 0) ? (
         <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
             <Loader2 className="h-8 w-8 animate-spin text-red-400" aria-hidden="true" />
@@ -563,13 +583,13 @@ export function JobsFeedClient({
             onPageChange={(nextPage) => updateFilter('page', nextPage)}
           />
         </section>
-      ) : hasActiveFilters && jobs.length > 0 ? (
+      ) : hasActiveFilters && sourceJobs.length > 0 ? (
         <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
           <CardContent className="py-14">
             <EmptyState
               icon={<BriefcaseBusiness className="h-6 w-6 text-stone-400" />}
               title="No jobs match the current filters"
-              description={`0 of ${jobs.length} loaded ${jobs.length === 1 ? 'role matches' : 'roles match'} your ${activeFilterCount} active ${activeFilterCount === 1 ? 'filter' : 'filters'}. Adjust or clear filters to see available roles.`}
+              description={`0 of ${sourceJobs.length} loaded ${sourceJobs.length === 1 ? 'role matches' : 'roles match'} your ${activeFilterCount} active ${activeFilterCount === 1 ? 'filter' : 'filters'}. Adjust or clear filters to see available roles.`}
               action={
                 <Button
                   type="button"
@@ -578,6 +598,33 @@ export function JobsFeedClient({
                 >
                   Clear filters
                 </Button>
+              }
+            />
+          </CardContent>
+        </Card>
+      ) : !usingCatalogPool && jobs.length === 0 && catalogJobs && catalogJobs.length > 0 ? (
+        <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
+          <CardContent className="py-14">
+            <EmptyState
+              icon={<BriefcaseBusiness className="h-6 w-6 text-stone-400" />}
+              title="No jobs match your target role"
+              description={`0 of ${catalogJobs.length} published ${catalogJobs.length === 1 ? 'role matches' : 'roles match'} "${profile?.targetRole || 'your target role'}". Expired, senior, and unrelated roles are hidden by default.`}
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <Button
+                    type="button"
+                    onClick={() => setBrowseAll(true)}
+                    className="rounded-lg bg-[#D93829] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#C22F21]"
+                  >
+                    Browse all {catalogJobs.length} published roles
+                  </Button>
+                  <Link href="/dashboard/profile">
+                    <Button variant="outline" className="rounded-lg border-stone-700 bg-stone-800 px-4 text-xs font-semibold text-stone-200 hover:bg-stone-700">
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                      Update Target Role
+                    </Button>
+                  </Link>
+                </div>
               }
             />
           </CardContent>
