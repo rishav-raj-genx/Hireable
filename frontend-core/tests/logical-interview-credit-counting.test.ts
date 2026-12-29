@@ -661,7 +661,13 @@ describe('Issue #12: complete route commits at most once and releases abandoned 
               }),
             }),
           }),
-          update: () => ({ eq: async () => ({ error: null }) }),
+          update: () => ({
+            eq: () => ({
+              in: () => ({
+                select: async () => ({ data: [{ id: 'intv_repeat' }], error: null }),
+              }),
+            }),
+          }),
         };
       }
       return {
@@ -715,7 +721,13 @@ describe('Issue #12: complete route commits at most once and releases abandoned 
           }),
         }),
       }),
-      update: () => ({ eq: async () => ({ error: null }) }),
+      update: () => ({
+        eq: () => ({
+          in: () => ({
+            select: async () => ({ data: [{ id: 'intv_abandoned' }], error: null }),
+          }),
+        }),
+      }),
     });
     hoisted.adminRpc.mockResolvedValue({ data: 3, error: null });
 

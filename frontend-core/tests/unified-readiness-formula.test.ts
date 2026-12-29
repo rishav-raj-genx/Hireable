@@ -82,10 +82,17 @@ vi.mock('@/lib/supabase-service-server', () => ({
         };
       },
       update: (payload: Record<string, unknown>) => ({
-        eq: async () => {
+        eq: () => {
+          if (table === 'interview_sessions') {
+            return {
+              in: () => ({
+                select: async () => ({ data: [{ id: 'sess-50' }], error: null }),
+              }),
+            };
+          }
           if (table === 'readiness_scores') hoisted.readinessUpdates.push(payload);
           if (table === 'profiles') hoisted.profileUpdates.push(payload);
-          return { error: null };
+          return Promise.resolve({ error: null });
         },
       }),
       upsert: async () => ({ error: null }),

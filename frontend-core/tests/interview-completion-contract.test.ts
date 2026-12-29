@@ -49,7 +49,11 @@ vi.mock('@/lib/supabase-service-server', () => ({
             }),
           }),
           update: (payload: Record<string, unknown>) => ({
-            eq: (col: string, val: string) => mockUpdate(payload, col, val),
+            eq: (col: string, val: string) => ({
+              in: (statusCol: string, statusValues: string[]) => ({
+                select: () => mockUpdate(payload, col, val, statusCol, statusValues),
+              }),
+            }),
           }),
         };
       }
@@ -265,7 +269,7 @@ describe('POST /api/interview/complete generated column contract', () => {
       },
       error: null,
     });
-    mockUpdate.mockResolvedValue({ error: null });
+    mockUpdate.mockResolvedValue({ data: [{ id: 'intv_123' }], error: null });
     mockRpc.mockResolvedValue({ data: true, error: null });
   });
 
@@ -284,13 +288,17 @@ describe('POST /api/interview/complete generated column contract', () => {
     expect(body.finalScore).toBe(78);
 
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    const [updatePayload, idColumn, idValue] = mockUpdate.mock.calls[0] as [
+    const [updatePayload, idColumn, idValue, statusColumn, statusValues] = mockUpdate.mock.calls[0] as [
       Record<string, unknown>,
       string,
       string,
+      string,
+      string[],
     ];
     expect(idColumn).toBe('id');
     expect(idValue).toBe('intv_123');
+    expect(statusColumn).toBe('status');
+    expect(statusValues).toEqual(['created', 'active', 'in_progress']);
     expect(Object.prototype.hasOwnProperty.call(updatePayload, 'interview_score')).toBe(false);
     expect(updatePayload.status).toBe('completed');
     const resultJson = updatePayload.result as Record<string, unknown>;
