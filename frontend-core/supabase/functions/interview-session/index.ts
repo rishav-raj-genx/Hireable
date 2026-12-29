@@ -257,12 +257,23 @@ Deno.serve(async (req: Request) => {
       ? profile.interview_credits
       : 3;
 
-    const { count: sessionCount } = await serviceClient
+    const { count: sessionCount, error: countError } = await serviceClient
       .from("interview_sessions")
       .select("id", { count: "exact", head: true })
       .or(`user_id.eq.${jwtUserId},student_id.eq.${jwtUserId}`);
 
-    const totalSessions = typeof sessionCount === "number" ? sessionCount : 0;
+    if (countError || typeof sessionCount !== "number") {
+      console.error("Failed to query interview_sessions count:", countError);
+      return new Response(
+        JSON.stringify({
+          error: "Unable to verify interview credit usage right now. Please try again.",
+          code: "COUNT_CHECK_FAILED",
+        }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const totalSessions = sessionCount;
 
     if (!isPremium && (totalSessions >= 3 || interviewCredits <= 0)) {
       return new Response(
@@ -562,6 +573,24 @@ Deno.serve(async (req: Request) => {
     });
 
     const token = await livekitToken.toJwt();
+    if (!token) {
+      try {
+        await roomService.deleteRoom(roomName);
+      } catch (deleteError) {
+        console.warn("Failed to delete room after empty token generation:", deleteError);
+      }
+      await serviceClient
+        .from("interview_sessions")
+        .update({ status: "error" })
+        .eq("id", interviewId);
+      return new Response(
+        JSON.stringify({
+          error: "LiveKit token generation returned an empty token. No credit was deducted.",
+          code: "TOKEN_EMPTY",
+        }),
+        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     let remainingCredits = interviewCredits;
     if (!isPremium) {
@@ -571,48 +600,33 @@ Deno.serve(async (req: Request) => {
       );
 
       if (creditError || typeof creditBalance !== "number") {
-        console.warn("RPC consume_interview_credit failed, attempting direct decrement:", creditError);
-        // Fallback: direct atomic deduction via service role if credits > 0
-        const { data: updatedProfile, error: fallbackError } = await serviceClient
-          .from("profiles")
-          .update({ interview_credits: Math.max(0, interviewCredits - 1) })
-          .eq("id", jwtUserId)
-          .select("interview_credits")
-          .single();
-
-        if (!fallbackError && updatedProfile) {
-          remainingCredits = updatedProfile.interview_credits;
-          await serviceClient
-            .from("interview_sessions")
-            .update({ credit_consumed_at: new Date().toISOString() })
-            .eq("id", interviewId);
-        } else {
-          try {
-            await roomService.deleteRoom(roomName);
-          } catch (deleteError) {
-            console.warn("Failed to delete room after credit-consumption failure:", deleteError);
-          }
-          await serviceClient
-            .from("interview_sessions")
-            .update({ status: "error" })
-            .eq("id", interviewId);
-
-          const exhausted = creditError?.code === "P0001" || interviewCredits <= 0;
-          return new Response(
-            JSON.stringify({
-              error: exhausted
-                ? "Premium required. Out of credits."
-                : "Unable to reserve an interview credit. Please try again.",
-            }),
-            {
-              status: exhausted ? 403 : 500,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            },
-          );
+        console.error("RPC consume_interview_credit failed:", creditError);
+        try {
+          await roomService.deleteRoom(roomName);
+        } catch (deleteError) {
+          console.warn("Failed to delete room after credit-consumption failure:", deleteError);
         }
-      } else {
-        remainingCredits = creditBalance;
+        await serviceClient
+          .from("interview_sessions")
+          .update({ status: "error" })
+          .eq("id", interviewId);
+
+        const exhausted = creditError?.code === "P0001";
+        return new Response(
+          JSON.stringify({
+            error: exhausted
+              ? "Premium required. Out of credits."
+              : "Unable to reserve an interview credit. Please try again.",
+            code: exhausted ? "LIMIT_EXCEEDED" : "CREDIT_RESERVATION_FAILED",
+          }),
+          {
+            status: exhausted ? 403 : 503,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
       }
+
+      remainingCredits = creditBalance;
     }
 
     // Mark the authoritative backend session as in progress.

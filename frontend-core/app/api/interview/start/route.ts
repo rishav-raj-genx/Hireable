@@ -153,11 +153,18 @@ export async function POST(request: NextRequest) {
       .select('id', { count: 'exact', head: true })
       .or(`user_id.eq.${user.id},student_id.eq.${user.id}`);
 
-    if (countError) {
-      console.warn('[Interview Start] Failed to query interview_sessions count:', countError);
+    if (countError || typeof sessionCount !== 'number') {
+      console.error('[Interview Start] Failed to query interview_sessions count:', countError);
+      return NextResponse.json(
+        {
+          error: 'Unable to verify interview credit usage right now. Please try again.',
+          code: 'COUNT_CHECK_FAILED',
+        },
+        { status: 503 },
+      );
     }
 
-    const totalSessions = typeof sessionCount === 'number' ? sessionCount : 0;
+    const totalSessions = sessionCount;
 
     if (!isPremium && (totalSessions >= 3 || availableCredits <= 0)) {
       return NextResponse.json(
@@ -250,20 +257,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ── 4. Generate LiveKit Token & Deduct Credit ───────────────────────────
+    // ── 4. Generate LiveKit Token & Atomically Reserve Credit ──────────────
     const rawApiKey = process.env.LIVEKIT_API_KEY?.trim() || '';
     const rawApiSecret = process.env.LIVEKIT_API_SECRET?.trim() || '';
     const wsUrl = (process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL || '').trim();
+    const hasLiveKitConfig = Boolean(rawApiKey && rawApiSecret && isValidLiveKitUrl(wsUrl));
+    let roomService: RoomServiceClient | null = null;
+    let roomCreated = false;
+
+    const markSessionErrored = async (): Promise<void> => {
+      if (roomService && roomCreated) {
+        await roomService.deleteRoom(roomName).catch((err: unknown) => {
+          console.warn('[Interview Start] Failed to delete room during rollback:', err);
+        });
+      }
+      await adminClient
+        .from('interview_sessions')
+        .update({ status: 'error' })
+        .eq('id', interviewId);
+    };
 
     let token = '';
-    if (rawApiKey && rawApiSecret && isValidLiveKitUrl(wsUrl)) {
+    if (hasLiveKitConfig) {
       try {
-        const roomService = new RoomServiceClient(wsUrl, rawApiKey, rawApiSecret);
+        roomService = new RoomServiceClient(wsUrl, rawApiKey, rawApiSecret);
         await roomService.createRoom({
           name: roomName,
           metadata: JSON.stringify(roomMetadata),
           emptyTimeout: 600,
           maxParticipants: 2,
+        }).then(() => {
+          roomCreated = true;
         }).catch((err: unknown) => {
           console.warn('[Interview Start] createRoom non-fatal error:', err);
         });
@@ -286,27 +310,52 @@ export async function POST(request: NextRequest) {
         token = await at.toJwt();
       } catch (tokenErr) {
         console.error('[Interview Start] Token creation error:', tokenErr);
+        await markSessionErrored();
+        return NextResponse.json(
+          { error: 'Unable to create LiveKit interview token. No credit was deducted.', code: 'TOKEN_GENERATION_FAILED' },
+          { status: 502 },
+        );
       }
+
+      if (!token) {
+        await markSessionErrored();
+        return NextResponse.json(
+          { error: 'LiveKit token generation returned an empty token. No credit was deducted.', code: 'TOKEN_EMPTY' },
+          { status: 502 },
+        );
+      }
+    } else if (mode === 'voice') {
+      await markSessionErrored();
+      return NextResponse.json(
+        { error: 'Voice interview service is not configured. No credit was deducted.', code: 'LIVEKIT_UNCONFIGURED' },
+        { status: 503 },
+      );
     }
 
-    // Strict credit deduction: If user is not premium, decrement immediately
-    let remainingCredits = Math.max(0, 3 - (totalSessions + 1));
+    // Strict atomic credit reservation via consume_interview_credit RPC (never fall back to direct update)
+    let remainingCredits = availableCredits;
     if (!isPremium) {
-      const nextCredits = Math.max(0, Math.min(availableCredits - 1, remainingCredits));
-      const { data: updatedProfile, error: updateError } = await adminClient
-        .from('profiles')
-        .update({ interview_credits: nextCredits })
-        .eq('id', user.id)
-        .select('interview_credits')
-        .single();
+      const { data: creditBalance, error: creditError } = await adminClient.rpc(
+        'consume_interview_credit',
+        { p_user_id: user.id, p_interview_id: interviewId },
+      );
 
-      if (!updateError && updatedProfile) {
-        remainingCredits = updatedProfile.interview_credits;
-        await adminClient
-          .from('interview_sessions')
-          .update({ credit_consumed_at: new Date().toISOString() })
-          .eq('id', interviewId);
+      if (creditError || typeof creditBalance !== 'number') {
+        console.error('[Interview Start] consume_interview_credit failed:', creditError);
+        await markSessionErrored();
+        const exhausted = creditError?.code === 'P0001';
+        return NextResponse.json(
+          {
+            error: exhausted
+              ? 'Free tier limit reached. You have completed your 3 free mock interviews.'
+              : 'Unable to reserve an interview credit. Please try again.',
+            code: exhausted ? 'LIMIT_EXCEEDED' : 'CREDIT_RESERVATION_FAILED',
+          },
+          { status: exhausted ? 403 : 503 },
+        );
       }
+
+      remainingCredits = creditBalance;
     }
 
     return NextResponse.json({

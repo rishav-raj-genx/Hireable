@@ -116,42 +116,68 @@ export async function POST(request: NextRequest) {
     }
 
     // ── 3. Freemium Entitlement & Credit Check ─────────────────────────────
-    let adminClient: ReturnType<typeof createSupabaseServiceClient> | null = null;
+    let adminClient: ReturnType<typeof createSupabaseServiceClient>;
     try {
       adminClient = createSupabaseServiceClient();
     } catch {
-      // Fallback if service client is not available in local environment
+      return NextResponse.json(
+        { error: 'Unable to verify interview credit entitlements.', code: 'SERVICE_UNCONFIGURED' },
+        { status: 503 },
+      );
     }
 
-    const dbClient = adminClient ?? supabase;
-    const { data: profile } = await dbClient
+    const { data: profile, error: profileError } = await adminClient
       .from('profiles')
       .select('id, interview_credits, is_premium')
       .eq('id', user.id)
       .maybeSingle();
 
-    const isPremium = profile?.is_premium === true;
-    const availableCredits = typeof profile?.interview_credits === 'number'
+    if (profileError || !profile) {
+      return NextResponse.json(
+        { error: 'Unable to load candidate profile entitlements.', code: 'PROFILE_FETCH_FAILED' },
+        { status: 503 },
+      );
+    }
+
+    const isPremium = profile.is_premium === true;
+    const availableCredits = typeof profile.interview_credits === 'number'
       ? profile.interview_credits
       : 3;
+    const alreadyConsumed = Boolean(sessionRecord?.credit_consumed_at);
 
-    const { count: sessionCount } = await dbClient
-      .from('interview_sessions')
-      .select('id', { count: 'exact', head: true })
-      .or(`user_id.eq.${user.id},student_id.eq.${user.id}`);
+    // Allow reconnecting to an owned active session that already reserved/consumed a credit.
+    if (!isPremium && !alreadyConsumed) {
+      if (!sessionRecord?.id) {
+        return NextResponse.json(
+          { error: 'Interview room session not found.' },
+          { status: 404 },
+        );
+      }
 
-    const totalSessions = typeof sessionCount === 'number' ? sessionCount : 0;
+      const { count: sessionCount, error: countError } = await adminClient
+        .from('interview_sessions')
+        .select('id', { count: 'exact', head: true })
+        .or(`user_id.eq.${user.id},student_id.eq.${user.id}`);
 
-    if (!isPremium && (totalSessions >= 3 || availableCredits <= 0)) {
-      return NextResponse.json(
-        {
-          error: 'Free tier limit reached. You have completed your 3 free mock interviews.',
-          code: 'LIMIT_EXCEEDED',
-          count: totalSessions,
-          limit: 3,
-        },
-        { status: 403 },
-      );
+      if (countError || typeof sessionCount !== 'number') {
+        console.error('[LiveKit Token] Failed to query interview_sessions count:', countError);
+        return NextResponse.json(
+          { error: 'Unable to verify interview credit usage right now. Please try again.', code: 'COUNT_CHECK_FAILED' },
+          { status: 503 },
+        );
+      }
+
+      if (sessionCount >= 3 || availableCredits <= 0) {
+        return NextResponse.json(
+          {
+            error: 'Free tier limit reached. You have completed your 3 free mock interviews.',
+            code: 'LIMIT_EXCEEDED',
+            count: sessionCount,
+            limit: 3,
+          },
+          { status: 403 },
+        );
+      }
     }
 
     // ── 4. Generate the LiveKit access token ───────────────────────────────
@@ -178,31 +204,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ── 5. Strict Credit Deduction: Decrement immediately if credits > 0 ──
+    // ── 5. Atomic Credit Deduction (never debit again on active reconnect) ──
     let remainingCredits = availableCredits;
-    if (!isPremium && availableCredits > 0) {
-      if (adminClient) {
-        // Check if credit was already consumed for this specific interview session
-        const alreadyConsumed = Boolean(sessionRecord?.credit_consumed_at);
-        if (!alreadyConsumed) {
-          const { data: updatedProfile, error: deductError } = await adminClient
-            .from('profiles')
-            .update({ interview_credits: Math.max(0, availableCredits - 1) })
-            .eq('id', user.id)
-            .select('interview_credits')
-            .single();
+    if (!isPremium && !alreadyConsumed && sessionRecord?.id) {
+      const { data: creditBalance, error: creditError } = await adminClient.rpc(
+        'consume_interview_credit',
+        { p_user_id: user.id, p_interview_id: sessionRecord.id },
+      );
 
-          if (!deductError && updatedProfile) {
-            remainingCredits = updatedProfile.interview_credits;
-            if (sessionRecord?.id) {
-              await adminClient
-                .from('interview_sessions')
-                .update({ credit_consumed_at: new Date().toISOString() })
-                .eq('id', sessionRecord.id);
-            }
-          }
-        }
+      if (creditError || typeof creditBalance !== 'number') {
+        console.error('[LiveKit Token] consume_interview_credit failed:', creditError);
+        const exhausted = creditError?.code === 'P0001';
+        return NextResponse.json(
+          {
+            error: exhausted
+              ? 'Free tier limit reached. You have completed your 3 free mock interviews.'
+              : 'Unable to reserve an interview credit. Please try again.',
+            code: exhausted ? 'LIMIT_EXCEEDED' : 'CREDIT_RESERVATION_FAILED',
+          },
+          { status: exhausted ? 403 : 503 },
+        );
       }
+
+      remainingCredits = creditBalance;
     }
 
     return NextResponse.json({
