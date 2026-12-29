@@ -31,7 +31,12 @@ from ai_reviewer import (
     extract_projects_from_resume_text,
     get_backend_status,
 )
-from github_service import extract_github_username, fetch_github_data
+from github_service import (
+    GithubRepoFetchError,
+    extract_github_username,
+    fetch_github_data,
+    fetch_github_repo,
+)
 from leetcode_service import extract_leetcode_username, fetch_leetcode_stats
 
 logger = logging.getLogger("profile_review_api")
@@ -417,6 +422,58 @@ async def review_linkedin(
     review.fetched_at = extracted.fetched_at
     review.cache_hit = extracted.cache_hit
     return review
+
+
+class GithubRepoImportRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=500)
+    force_refresh: bool = False
+
+
+class GithubRepoMetadata(BaseModel):
+    owner: str
+    name: str
+    full_name: str
+    html_url: str
+    description: str | None = None
+    default_branch: str | None = None
+    language: str | None = None
+    languages: list[str] = Field(default_factory=list)
+    language_bytes: dict[str, int] = Field(default_factory=dict)
+    topics: list[str] = Field(default_factory=list)
+    stars: int = Field(default=0, ge=0)
+    forks: int = Field(default=0, ge=0)
+    is_fork: bool = False
+    homepage: str | None = None
+    pushed_at: str | None = None
+    days_since_push: int | None = None
+    has_recent_activity: bool = False
+    has_readme: bool = False
+    readme_preview: str | None = None
+    readme_length: int = Field(default=0, ge=0)
+    fetched_at: str
+    source: str = "github_api"
+    cache_hit: bool = False
+    unavailable_checks: list[str] = Field(default_factory=list)
+
+
+@app.post("/github/repo", response_model=GithubRepoMetadata)
+def import_github_repo(
+    payload: GithubRepoImportRequest,
+    _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
+) -> GithubRepoMetadata:
+    try:
+        data = fetch_github_repo(payload.url, force_refresh=payload.force_refresh)
+        return GithubRepoMetadata.model_validate(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except GithubRepoFetchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        logger.error("Unexpected GitHub repo import error for %s: %s", payload.url, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to fetch GitHub repository metadata.",
+        ) from exc
 
 
 @app.post("/review/github", response_model=GithubReview)

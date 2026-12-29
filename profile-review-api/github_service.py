@@ -98,6 +98,45 @@ _REPO_CACHE_MAX_SIZE = _env_int("GITHUB_REPO_CACHE_MAX_SIZE", 512, minimum=1, ma
 # Bounded LRU caches for GitHub profiles and per-repo inspection results
 _PROFILE_CACHE: OrderedDict[str, dict[str, object]] = OrderedDict()
 _REPO_CACHE: OrderedDict[str, _RepoCacheEntry] = OrderedDict()
+_SINGLE_REPO_CACHE_MAX_SIZE = _env_int("GITHUB_SINGLE_REPO_CACHE_MAX_SIZE", 256, minimum=1, maximum=10000)
+_SINGLE_REPO_CACHE: OrderedDict[str, tuple[dict[str, object], str | None, str | None, str | None, str | None]] = OrderedDict()
+
+_GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_RESERVED_OWNER_PATHS = {
+    "about",
+    "collections",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "login",
+    "logout",
+    "marketplace",
+    "new",
+    "notifications",
+    "organizations",
+    "orgs",
+    "pricing",
+    "search",
+    "security",
+    "settings",
+    "signup",
+    "site",
+    "sponsors",
+    "topics",
+    "trending",
+}
+_README_PREVIEW_MAX_CHARS = 600
+
+
+class GithubRepoFetchError(Exception):
+    """Typed error raised when single-repo GitHub metadata fetch fails."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
 
 
 def _utc_now_iso() -> str:
@@ -125,6 +164,7 @@ def clear_github_caches() -> None:
     with _CACHE_LOCK:
         _PROFILE_CACHE.clear()
         _REPO_CACHE.clear()
+        _SINGLE_REPO_CACHE.clear()
 
 
 def _normalize_timestamp(value: object) -> str | None:
@@ -286,6 +326,98 @@ def _fetch_remote_commits_conditional(
     return "ok", head_sha, new_etag, raw_items
 
 
+def _sanitize_http_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    from urllib.parse import urlparse
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return cleaned
+
+
+def _build_readme_preview(readme_text: str) -> str | None:
+    stripped = readme_text.strip()
+    if not stripped:
+        return None
+    if len(stripped) <= _README_PREVIEW_MAX_CHARS:
+        return stripped
+    return stripped[:_README_PREVIEW_MAX_CHARS].rstrip() + "…"
+
+
+def _extract_repo_owner(repository: object, fallback_owner: str | None = None) -> str | None:
+    owner_obj = getattr(repository, "owner", None)
+    login = getattr(owner_obj, "login", None)
+    if isinstance(login, str) and login.strip():
+        return login.strip()
+    full_name = getattr(repository, "full_name", None)
+    if isinstance(full_name, str) and "/" in full_name:
+        first = full_name.split("/", 1)[0].strip()
+        if first:
+            return first
+    if fallback_owner and fallback_owner.strip():
+        return fallback_owner.strip()
+    return None
+
+
+def _extract_repo_html_url(repository: object, full_name: str | None) -> str | None:
+    sanitized = _sanitize_http_url(getattr(repository, "html_url", None))
+    if sanitized:
+        return sanitized
+    if full_name:
+        return f"https://github.com/{full_name}"
+    return None
+
+
+def parse_github_repo_url(url_or_slug: str) -> tuple[str, str] | None:
+    """Parse a public GitHub repository URL into (owner, repo).
+
+    Accepts only github.com/www.github.com URLs (with or without http(s) scheme).
+    Rejects non-GitHub hosts, reserved non-repo paths, and traversal segments.
+    """
+    if not url_or_slug or not url_or_slug.strip():
+        return None
+    raw = url_or_slug.strip()
+    from urllib.parse import urlparse
+
+    candidate = raw
+    if "://" not in candidate:
+        lower = candidate.lower()
+        if lower.startswith(("github.com/", "www.github.com/")):
+            candidate = f"https://{candidate}"
+        else:
+            return None
+
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in ("github.com", "www.github.com"):
+        return None
+    if parsed.username or parsed.password:
+        return None
+
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if len(segments) < 2:
+        return None
+    owner = segments[0].strip()
+    repo = segments[1].strip()
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+
+    if owner.lower() in _RESERVED_OWNER_PATHS:
+        return None
+    if not _GITHUB_OWNER_RE.match(owner):
+        return None
+    if not _GITHUB_REPO_RE.match(repo) or repo in (".", ".."):
+        return None
+    return owner, repo
+
+
 def _clone_repo_result(
     entry: _RepoCacheEntry,
     repository: object,
@@ -302,7 +434,20 @@ def _clone_repo_result(
     language = _safe_str_or_none(getattr(repository, "language", cloned.get("language")))
     is_fork_raw = getattr(repository, "fork", cloned.get("is_fork", False))
     is_fork = bool(is_fork_raw) if isinstance(is_fork_raw, bool) else bool(cloned.get("is_fork", False))
+    owner = _extract_repo_owner(repository, _safe_str_or_none(cloned.get("owner")))
+    full_name = _safe_str_or_none(getattr(repository, "full_name", cloned.get("full_name"))) or (
+        f"{owner}/{repo_name_str}" if owner and repo_name_str else None
+    )
+    default_branch = _safe_str_or_none(getattr(repository, "default_branch", cloned.get("default_branch")))
+    homepage = _sanitize_http_url(getattr(repository, "homepage", cloned.get("homepage")))
+    html_url = _extract_repo_html_url(repository, full_name)
 
+    cloned["owner"] = owner
+    cloned["full_name"] = full_name
+    cloned["html_url"] = html_url
+    cloned["default_branch"] = default_branch
+    cloned["homepage"] = homepage
+    cloned["pushed_at"] = entry.pushed_at
     cloned["stars"] = stars
     cloned["forks"] = forks
     cloned["description"] = description
@@ -673,10 +818,33 @@ def _inspect_repository_with_meta(
         code_quality_score += 10
     code_quality_score = min(100, code_quality_score)
 
+    owner = _extract_repo_owner(repository)
+    raw_full_name = getattr(repository, "full_name", None)
+    full_name = (
+        raw_full_name.strip()
+        if isinstance(raw_full_name, str) and raw_full_name.strip()
+        else (f"{owner}/{repo_name}" if owner and repo_name else None)
+    )
+    primary_language = _safe_str_or_none(getattr(repository, "language", None))
+    raw_default_branch = getattr(repository, "default_branch", None)
+    default_branch = raw_default_branch.strip() if isinstance(raw_default_branch, str) and raw_default_branch.strip() else None
+    pushed_at_iso = _normalize_timestamp(pushed_at)
+    homepage = _sanitize_http_url(getattr(repository, "homepage", None))
+    html_url = _extract_repo_html_url(repository, full_name)
+    readme_preview = _build_readme_preview(readme_text) if has_readme else None
+
     repo_data: dict[str, object] = {
+        "owner": owner,
         "name": repo_name,
+        "full_name": full_name,
+        "html_url": html_url,
         "description": getattr(repository, "description", None),
-        "language": getattr(repository, "language", None),
+        "default_branch": default_branch,
+        "language": primary_language,
+        "languages": [primary_language] if primary_language else [],
+        "topics": topics,
+        "homepage": homepage,
+        "pushed_at": pushed_at_iso,
         "stars": stars,
         "forks": _safe_int(getattr(repository, "forks_count", 0)),
         "is_fork": getattr(repository, "fork", False),
@@ -697,6 +865,7 @@ def _inspect_repository_with_meta(
         "code_quality_score": code_quality_score,
         "has_readme": has_readme,
         "readme_length": readme_length,
+        "readme_preview": readme_preview,
         "structure": {
             "top_level_files": sorted(top_level_files),
             "top_level_directories": sorted(top_level_directories),
@@ -783,6 +952,221 @@ def _is_transient_github_error(exc: BaseException) -> bool:
 )
 def _get_user_with_retry(github: Github, username: str):
     return github.get_user(username)
+
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=0.2, min=0.2, max=1.5),
+    retry=retry_if_exception(_is_transient_github_error),
+    reraise=True,
+)
+def _get_repo_with_retry(github: Github, full_name: str):
+    return github.get_repo(full_name)
+
+
+def _fetch_single_repo_languages(repository: object) -> tuple[list[str], dict[str, int], bool]:
+    """Fetch repository languages sorted by byte count descending.
+
+    Returns (language_names, language_bytes, ok).
+    """
+    primary = _safe_str_or_none(getattr(repository, "language", None))
+    get_languages = getattr(repository, "get_languages", None)
+    if not callable(get_languages):
+        if primary:
+            return [primary], {}, True
+        return [], {}, True
+
+    try:
+        raw_languages = get_languages()
+    except (RateLimitExceededException, GithubException):
+        return ([primary] if primary else []), {}, False
+    except Exception:
+        return ([primary] if primary else []), {}, False
+
+    if not isinstance(raw_languages, dict):
+        return ([primary] if primary else []), {}, True
+
+    cleaned: dict[str, int] = {}
+    for lang, count in raw_languages.items():
+        if isinstance(lang, str) and lang.strip():
+            cleaned[lang.strip()] = _safe_int(count, 0)
+    ordered = [lang for lang, _ in sorted(cleaned.items(), key=lambda item: (-item[1], item[0].lower()))]
+    if not ordered and primary:
+        ordered = [primary]
+    return ordered, cleaned, True
+
+
+def fetch_github_repo(url: str, force_refresh: bool = False) -> dict[str, object]:
+    """Fetch full single-repository metadata for import preview and non-destructive refresh."""
+    parsed = parse_github_repo_url(url)
+    if parsed is None:
+        raise ValueError("Enter a valid public GitHub repository URL (https://github.com/owner/repo).")
+
+    owner_slug, repo_slug = parsed
+    repo_key = f"{owner_slug}/{repo_slug}".lower()
+    now_utc = datetime.now(timezone.utc)
+    now_iso = now_utc.isoformat()
+
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    github = Github(auth=Auth.Token(token)) if token else Github()
+    try:
+        try:
+            repository = _get_repo_with_retry(github, f"{owner_slug}/{repo_slug}")
+        except UnknownObjectException as exc:
+            raise GithubRepoFetchError(
+                404,
+                f"Public GitHub repository '{owner_slug}/{repo_slug}' was not found or is private.",
+            ) from exc
+        except RateLimitExceededException as exc:
+            raise GithubRepoFetchError(429, "GitHub API rate limit exceeded. Try again shortly.") from exc
+        except GithubException as exc:
+            status_code = getattr(exc, "status", None)
+            if status_code == 404:
+                raise GithubRepoFetchError(
+                    404,
+                    f"Public GitHub repository '{owner_slug}/{repo_slug}' was not found or is private.",
+                ) from exc
+            if status_code in (403, 429) or "rate limit" in str(exc).lower():
+                raise GithubRepoFetchError(429, "GitHub API rate limit exceeded. Try again shortly.") from exc
+            raise GithubRepoFetchError(502, f"GitHub API error while loading repository: {exc}") from exc
+        except Exception as exc:
+            raise GithubRepoFetchError(502, f"Unable to reach GitHub right now: {exc}") from exc
+
+        if bool(getattr(repository, "private", False)):
+            raise GithubRepoFetchError(403, "Only public GitHub repositories can be imported.")
+
+        current_pushed_at = _normalize_timestamp(getattr(repository, "pushed_at", None))
+        current_updated_at = _normalize_timestamp(getattr(repository, "updated_at", None))
+        raw_branch = getattr(repository, "default_branch", None)
+        current_branch = raw_branch.strip() if isinstance(raw_branch, str) and raw_branch.strip() else None
+        current_etag = _extract_repo_etag(repository)
+
+        owner = _extract_repo_owner(repository, owner_slug) or owner_slug
+        raw_name = getattr(repository, "name", None)
+        repo_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else repo_slug
+        raw_full_name = getattr(repository, "full_name", None)
+        full_name = (
+            raw_full_name.strip()
+            if isinstance(raw_full_name, str) and raw_full_name.strip()
+            else f"{owner}/{repo_name}"
+        )
+        html_url = _extract_repo_html_url(repository, full_name) or f"https://github.com/{full_name}"
+        description = _safe_str_or_none(getattr(repository, "description", None))
+        primary_language = _safe_str_or_none(getattr(repository, "language", None))
+        homepage = _sanitize_http_url(getattr(repository, "homepage", None))
+        stars = _safe_int(getattr(repository, "stargazers_count", 0))
+        forks = _safe_int(getattr(repository, "forks_count", 0))
+        is_fork = bool(getattr(repository, "fork", False))
+
+        pushed_dt = _parse_iso_datetime(current_pushed_at)
+        days_since_push = (now_utc - pushed_dt).days if pushed_dt is not None else None
+        has_recent_activity = bool(days_since_push is not None and days_since_push <= 90)
+
+        cached = _lru_get(_SINGLE_REPO_CACHE, repo_key)
+        if not force_refresh and cached is not None:
+            cached_data, cached_pushed, cached_updated, cached_branch, cached_etag = cached
+            unchanged = (
+                cached_pushed == current_pushed_at
+                and cached_updated == current_updated_at
+                and cached_branch == current_branch
+                and (
+                    (cached_etag is None and current_etag is None)
+                    or cached_etag == current_etag
+                )
+            )
+            if unchanged:
+                refreshed = copy.deepcopy(cached_data)
+                refreshed["owner"] = owner
+                refreshed["name"] = repo_name
+                refreshed["full_name"] = full_name
+                refreshed["html_url"] = html_url
+                refreshed["description"] = description
+                refreshed["default_branch"] = current_branch
+                refreshed["language"] = primary_language
+                refreshed["homepage"] = homepage
+                refreshed["stars"] = stars
+                refreshed["forks"] = forks
+                refreshed["is_fork"] = is_fork
+                refreshed["pushed_at"] = current_pushed_at
+                refreshed["days_since_push"] = days_since_push
+                refreshed["has_recent_activity"] = has_recent_activity
+                refreshed["cache_hit"] = True
+                return refreshed
+
+        unavailable_checks: list[str] = []
+
+        languages, language_bytes, languages_ok = _fetch_single_repo_languages(repository)
+        if not languages_ok:
+            unavailable_checks.append("languages")
+
+        topics: list[str] = []
+        get_topics = getattr(repository, "get_topics", None)
+        if callable(get_topics):
+            try:
+                raw_topics = get_topics() or []
+                if isinstance(raw_topics, list):
+                    topics = [t.strip() for t in raw_topics if isinstance(t, str) and t.strip()]
+            except Exception:
+                unavailable_checks.append("topics")
+
+        has_readme = False
+        readme_length = 0
+        readme_preview: str | None = None
+        get_readme = getattr(repository, "get_readme", None)
+        if callable(get_readme):
+            try:
+                readme = get_readme()
+                raw_content = getattr(readme, "decoded_content", b"")
+                readme_text = (
+                    raw_content.decode("utf-8", errors="replace")
+                    if isinstance(raw_content, bytes)
+                    else str(raw_content)
+                )
+                has_readme = True
+                readme_length = len(readme_text)
+                readme_preview = _build_readme_preview(readme_text)
+            except UnknownObjectException:
+                has_readme = False
+            except Exception:
+                unavailable_checks.append("readme")
+
+        result: dict[str, object] = {
+            "owner": owner,
+            "name": repo_name,
+            "full_name": full_name,
+            "html_url": html_url,
+            "description": description,
+            "default_branch": current_branch,
+            "language": primary_language,
+            "languages": languages,
+            "language_bytes": language_bytes,
+            "topics": topics,
+            "stars": stars,
+            "forks": forks,
+            "is_fork": is_fork,
+            "homepage": homepage,
+            "pushed_at": current_pushed_at,
+            "days_since_push": days_since_push,
+            "has_recent_activity": has_recent_activity,
+            "has_readme": has_readme,
+            "readme_preview": readme_preview,
+            "readme_length": readme_length,
+            "fetched_at": now_iso,
+            "source": "github_api",
+            "cache_hit": False,
+            "unavailable_checks": unavailable_checks,
+        }
+
+        if not unavailable_checks:
+            _lru_set(
+                _SINGLE_REPO_CACHE,
+                repo_key,
+                (copy.deepcopy(result), current_pushed_at, current_updated_at, current_branch, current_etag),
+                _SINGLE_REPO_CACHE_MAX_SIZE,
+            )
+        return result
+    finally:
+        github.close()
 
 
 def extract_github_username(url_or_username: str) -> str:

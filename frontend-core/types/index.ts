@@ -1,5 +1,36 @@
 export type UserRole = 'student' | 'admin';
 
+export type ProjectSource = 'manual' | 'github';
+
+export interface ProjectGitHubMetadata {
+  owner: string;
+  name: string;
+  fullName: string;
+  htmlUrl: string;
+  description?: string | null;
+  defaultBranch?: string | null;
+  languages: string[];
+  topics: string[];
+  stars: number;
+  forks?: number;
+  isFork?: boolean;
+  homepage?: string | null;
+  pushedAt?: string | null;
+  daysSincePush?: number | null;
+  hasRecentActivity?: boolean;
+  hasReadme?: boolean;
+  readmePreview?: string | null;
+  fetchedAt: string;
+  cacheHit?: boolean;
+  unavailableChecks?: string[];
+}
+
+export interface ProjectUserEdits {
+  title?: boolean;
+  description?: boolean;
+  liveUrl?: boolean;
+}
+
 export interface CandidateProject {
   id?: string;
   name?: string;
@@ -9,6 +40,9 @@ export interface CandidateProject {
   githubUrl?: string;
   liveUrl?: string;
   description: string;
+  source?: ProjectSource;
+  githubMetadata?: ProjectGitHubMetadata;
+  userEditedFields?: ProjectUserEdits;
 }
 
 export type ProjectItem = CandidateProject;
