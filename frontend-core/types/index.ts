@@ -241,6 +241,10 @@ export interface DiscoveredJob {
   is_sample?: boolean;
   closed_at?: string | null;
   expires_at?: string | null;
+  hidden_reason?: string | null;
+  hidden_by?: string | null;
+  hidden_at?: string | null;
+  suppressed_from_refresh?: boolean;
 }
 
 export interface JobPosting {

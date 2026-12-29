@@ -11,6 +11,7 @@ import {
   type MsotJobWithApplicants,
 } from '@/lib/msot-jobs';
 import { createServerSessionClient } from '@/lib/supabase-session-server';
+import type { DiscoveredJob } from '@/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -18,6 +19,8 @@ export const revalidate = 0;
 interface AdminJobData {
   jobs: MsotJobWithApplicants[];
   error: string | null;
+  importedJobs: DiscoveredJob[];
+  importedJobsError: string | null;
   auditLogs: MsotJobAuditLog[];
   auditError: string | null;
 }
@@ -35,12 +38,22 @@ async function loadAdminJobs(): Promise<AdminJobData> {
   const profileValue: unknown = adminProfile;
   if (profileError || !hasAdminRole(profileValue)) redirect('/dashboard');
 
-  const [{ data: jobData, error: jobsError }, { data: auditData, error: auditQueryError }] = await Promise.all([
+  const [
+    { data: jobData, error: jobsError },
+    { data: importedData, error: importedQueryError },
+    { data: auditData, error: auditQueryError },
+  ] = await Promise.all([
     supabase
       .from('discovered_jobs')
       .select(DISCOVERED_JOB_COLUMNS)
       .eq('is_msot_post', true)
       .order('posted_at', { ascending: false }),
+    supabase
+      .from('discovered_jobs')
+      .select(DISCOVERED_JOB_COLUMNS)
+      .eq('is_msot_post', false)
+      .order('posted_at', { ascending: false, nullsFirst: false })
+      .limit(100),
     supabase
       .from('msot_job_audit_logs')
       .select('id,job_id,action,previous_status,next_status,actor_id,actor_name,summary,created_at')
@@ -48,13 +61,26 @@ async function loadAdminJobs(): Promise<AdminJobData> {
       .limit(25),
   ]);
 
+  const importedJobs = importedQueryError ? [] : normalizeDiscoveredJobs(importedData as unknown);
+  const importedJobsError = importedQueryError ? 'Imported jobs could not be loaded for moderation.' : null;
   const auditLogs = auditQueryError ? [] : normalizeMsotJobAuditLogs(auditData as unknown);
   const auditError = auditQueryError ? 'Audit history could not be loaded.' : null;
 
-  if (jobsError) return { jobs: [], error: 'MSOT jobs could not be loaded.', auditLogs, auditError };
+  if (jobsError) {
+    return {
+      jobs: [],
+      error: 'MSOT jobs could not be loaded.',
+      importedJobs,
+      importedJobsError,
+      auditLogs,
+      auditError,
+    };
+  }
   const jobsValue: unknown = jobData;
   const jobIds = normalizeDiscoveredJobs(jobsValue).map((job) => job.id);
-  if (jobIds.length === 0) return { jobs: [], error: null, auditLogs, auditError };
+  if (jobIds.length === 0) {
+    return { jobs: [], error: null, importedJobs, importedJobsError, auditLogs, auditError };
+  }
 
   const { data: applicationData, error: applicationsError } = await supabase
     .from('application_tracker')
@@ -67,6 +93,8 @@ async function loadAdminJobs(): Promise<AdminJobData> {
     return {
       jobs: buildMsotJobApplicantView(jobsValue, [], []),
       error: 'Applicant activity could not be loaded.',
+      importedJobs,
+      importedJobsError,
       auditLogs,
       auditError,
     };
@@ -75,7 +103,14 @@ async function loadAdminJobs(): Promise<AdminJobData> {
   const applicationsValue: unknown = applicationData;
   const studentIds = collectApplicationStudentIds(applicationsValue);
   if (studentIds.length === 0) {
-    return { jobs: buildMsotJobApplicantView(jobsValue, applicationsValue, []), error: null, auditLogs, auditError };
+    return {
+      jobs: buildMsotJobApplicantView(jobsValue, applicationsValue, []),
+      error: null,
+      importedJobs,
+      importedJobsError,
+      auditLogs,
+      auditError,
+    };
   }
 
   const { data: profileData, error: applicantsError } = await supabase
@@ -87,6 +122,8 @@ async function loadAdminJobs(): Promise<AdminJobData> {
     return {
       jobs: buildMsotJobApplicantView(jobsValue, applicationsValue, []),
       error: 'Applicant identities could not be loaded.',
+      importedJobs,
+      importedJobsError,
       auditLogs,
       auditError,
     };
@@ -96,17 +133,22 @@ async function loadAdminJobs(): Promise<AdminJobData> {
   return {
     jobs: buildMsotJobApplicantView(jobsValue, applicationsValue, profilesValue),
     error: null,
+    importedJobs,
+    importedJobsError,
     auditLogs,
     auditError,
   };
 }
 
 export default async function AdminJobsPage() {
-  const { jobs, error, auditLogs, auditError } = await loadAdminJobs();
+  const { jobs, error, importedJobs, importedJobsError, auditLogs, auditError } =
+    await loadAdminJobs();
   return (
     <AdminJobsWorkspace
       jobs={jobs}
       loadError={error}
+      importedJobs={importedJobs}
+      importedJobsError={importedJobsError}
       auditLogs={auditLogs}
       auditError={auditError}
     />

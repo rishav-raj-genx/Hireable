@@ -5,7 +5,16 @@ import type { JobPosting } from '@/types';
 import { loadFromStorage, saveToStorage } from '@/lib/storage';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase-client';
 import { normalizeDiscoveredJobs } from '@/lib/data-adapters';
+import { revalidateJobsCache } from '@/app/actions/revalidate-jobs';
 import { inferEmploymentType, matchesJobProfile, type JobMatchProfile } from '@/lib/job-matching';
+
+async function invalidateJobsFeedCache(): Promise<void> {
+  try {
+    await revalidateJobsCache();
+  } catch {
+    // Cache revalidation must not roll back a completed DB mutation.
+  }
+}
 
 type NewJobPosting = Omit<JobPosting, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -152,6 +161,7 @@ export const useJobStore = create<JobState>((set, get) => ({
       const [savedJob] = normalizeDiscoveredJobs([data] as unknown);
       if (!savedJob) throw new Error('Supabase returned an invalid job posting.');
       set({ jobs: [savedJob, ...get().jobs], error: null });
+      await invalidateJobsFeedCache();
       return;
     }
 
@@ -168,6 +178,7 @@ export const useJobStore = create<JobState>((set, get) => ({
         .update({ ...toDatabasePayload(updates), updated_at: updatedAt })
         .eq('id', id);
       if (error) throw error;
+      await invalidateJobsFeedCache();
     }
 
     const jobs = get().jobs.map((job) =>
@@ -181,6 +192,7 @@ export const useJobStore = create<JobState>((set, get) => ({
     if (isSupabaseConfigured) {
       const { error } = await supabase.from('discovered_jobs').delete().eq('id', id);
       if (error) throw error;
+      await invalidateJobsFeedCache();
     }
 
     const jobs = get().jobs.filter((job) => job.id !== id);

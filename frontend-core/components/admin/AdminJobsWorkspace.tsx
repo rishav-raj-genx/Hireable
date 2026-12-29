@@ -52,6 +52,8 @@ import type { DiscoveredJob } from '@/types';
 interface AdminJobsWorkspaceProps {
   jobs: MsotJobWithApplicants[];
   loadError: string | null;
+  importedJobs?: DiscoveredJob[];
+  importedJobsError?: string | null;
   auditLogs?: MsotJobAuditLog[];
   auditError?: string | null;
 }
@@ -147,17 +149,110 @@ const EMPTY_AUDIT_LOGS: MsotJobAuditLog[] = [];
 export function AdminJobsWorkspace({
   jobs,
   loadError,
+  importedJobs,
+  importedJobsError = null,
   auditLogs = EMPTY_AUDIT_LOGS,
   auditError = null,
 }: AdminJobsWorkspaceProps) {
   const router = useRouter();
   const [jobList, setJobList] = useState<MsotJobWithApplicants[]>(jobs);
+  const [importedList, setImportedList] = useState<DiscoveredJob[]>(importedJobs ?? []);
   const [auditList, setAuditList] = useState<MsotJobAuditLog[]>(auditLogs);
   const [form, setForm] = useState<MsotJobFormInput>(INITIAL_FORM);
   const [editingJobId, setEditingJobId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MsotJobWithApplicants | null>(null);
+  const [hideTarget, setHideTarget] = useState<DiscoveredJob | null>(null);
+  const [hideReason, setHideReason] = useState('');
+  const [moderatingJobId, setModeratingJobId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pendingJobId, setPendingJobId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setImportedList(importedJobs ?? []);
+  }, [importedJobs]);
+
+  const showImportedModeration = importedJobs !== undefined || Boolean(importedJobsError);
+
+  const runModerationAction = async (
+    job: DiscoveredJob,
+    action: 'hide' | 'restore',
+    reason?: string,
+  ): Promise<void> => {
+    if (moderatingJobId) return;
+    if (action === 'hide' && !reason?.trim()) {
+      toast.error('Enter a moderation reason before hiding this job.');
+      return;
+    }
+    setModeratingJobId(job.id);
+    try {
+      const response = await fetch('/api/admin/jobs/moderate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: job.id,
+          action,
+          ...(action === 'hide' ? { reason: reason?.trim() } : {}),
+        }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : {};
+      if (!response.ok) {
+        const message =
+          typeof record.error === 'string' && record.error.trim()
+            ? record.error
+            : `Could not ${action} imported job.`;
+        throw new Error(message);
+      }
+
+      const updatedRaw =
+        typeof record.job === 'object' && record.job !== null && !Array.isArray(record.job)
+          ? (record.job as Record<string, unknown>)
+          : null;
+      setImportedList((current) =>
+        current.map((item) => {
+          if (item.id !== job.id) return item;
+          if (action === 'hide') {
+            return {
+              ...item,
+              publication_status: 'unpublished',
+              hidden_reason: typeof updatedRaw?.hidden_reason === 'string' ? updatedRaw.hidden_reason : (reason?.trim() ?? null),
+              hidden_by: typeof updatedRaw?.hidden_by === 'string' ? updatedRaw.hidden_by : item.hidden_by ?? null,
+              hidden_at: typeof updatedRaw?.hidden_at === 'string' ? updatedRaw.hidden_at : new Date().toISOString(),
+              suppressed_from_refresh: true,
+            };
+          }
+          return {
+            ...item,
+            publication_status: 'published',
+            hidden_reason: null,
+            hidden_by: null,
+            hidden_at: null,
+            suppressed_from_refresh: false,
+          };
+        }),
+      );
+      await refreshJobsCacheWithNotice();
+      if (typeof record.warning === 'string' && record.warning.trim()) {
+        toast.warning(record.warning);
+      } else {
+        toast.success(
+          action === 'hide'
+            ? 'Imported job hidden and suppressed from future refreshes.'
+            : 'Imported job restored to the student feed.',
+        );
+      }
+      setHideTarget(null);
+      setHideReason('');
+      router.refresh();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : `Could not ${action} imported job.`);
+    } finally {
+      setModeratingJobId(null);
+    }
+  };
 
   useEffect(() => {
     setJobList(jobs);
@@ -866,6 +961,103 @@ export function AdminJobsWorkspace({
         </div>
       </section>
 
+      {showImportedModeration && (
+        <section
+          aria-labelledby="imported-job-moderation-heading"
+          className="rounded-2xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/40 sm:p-7"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-mono text-xs uppercase tracking-wider text-orange-400">
+                Refresh suppression
+              </p>
+              <h2 id="imported-job-moderation-heading" className="mt-1 text-base font-bold text-stone-100">
+                Imported job moderation
+              </h2>
+              <p className="mt-1 text-xs text-stone-400">
+                Hidden imported jobs record reason, actor, and timestamp and are skipped by refresh, JSearch, and seed upserts until restored.
+              </p>
+            </div>
+            <span className="font-mono text-xs text-stone-400">
+              {importedJobsError ? '—' : `${importedList.length} listing${importedList.length === 1 ? '' : 's'}`}
+            </span>
+          </div>
+
+          {importedJobsError ? (
+            <div role="alert" className="mt-4 rounded-xl border border-red-900/50 bg-red-950/40 p-3 text-xs text-red-300">
+              {importedJobsError}
+            </div>
+          ) : importedList.length === 0 ? (
+            <p className="mt-4 rounded-xl border border-dashed border-stone-800 px-4 py-6 text-center text-xs text-stone-400">
+              No imported external jobs available for moderation.
+            </p>
+          ) : (
+            <ul className="mt-4 divide-y divide-stone-800/80" aria-label="Imported jobs moderation list">
+              {importedList.map((job) => {
+                const isSuppressed =
+                  job.suppressed_from_refresh === true || Boolean(job.hidden_at);
+                const isRowBusy = moderatingJobId === job.id;
+                return (
+                  <li key={job.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-stone-100">{job.title}</span>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider ${statusBadgeClasses(job.publication_status)}`}
+                        >
+                          {job.publication_status}
+                        </span>
+                        {isSuppressed && (
+                          <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-amber-200">
+                            Suppressed from refresh
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-stone-400">
+                        {job.company} · {job.location} · {job.source || 'external'}
+                      </p>
+                      {isSuppressed && (
+                        <p className="text-[11px] text-amber-200/90">
+                          Reason: {job.hidden_reason || 'Not recorded'}
+                          {job.hidden_by ? ` · By ${job.hidden_by}` : ''}
+                          {job.hidden_at ? ` · ${formatDate(job.hidden_at)}` : ''}
+                        </p>
+                      )}
+                    </div>
+                    <div className="shrink-0">
+                      {isSuppressed ? (
+                        <button
+                          type="button"
+                          disabled={isRowBusy}
+                          onClick={() => void runModerationAction(job, 'restore')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-40"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Restore
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isRowBusy}
+                          onClick={() => {
+                            setHideTarget(job);
+                            setHideReason('');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-40"
+                        >
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          Hide &amp; suppress
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
       <section
         aria-labelledby="msot-audit-trail-heading"
         className="rounded-2xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/40 sm:p-7"
@@ -905,6 +1097,62 @@ export function AdminJobsWorkspace({
           </ul>
         )}
       </section>
+
+      <AlertDialog
+        open={hideTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setHideTarget(null);
+            setHideReason('');
+          }
+        }}
+      >
+        <AlertDialogContent className="rounded-xl border border-stone-800 bg-stone-900 text-stone-200 shadow-lg shadow-black/50">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-base font-bold text-stone-100">
+              Hide &amp; suppress imported job?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-xs text-stone-400">
+              {hideTarget
+                ? `Hide "${hideTarget.title}" at ${hideTarget.company} from student feeds and prevent future refreshes from re-publishing it.`
+                : 'Provide a moderation reason to hide and suppress this listing.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="hide-job-reason" className="text-xs text-stone-300">
+              Moderation reason *
+            </Label>
+            <textarea
+              id="hide-job-reason"
+              rows={3}
+              value={hideReason}
+              onChange={(event) => setHideReason(event.target.value)}
+              placeholder="e.g. Suspicious application link or retired posting"
+              className="w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={moderatingJobId !== null}
+              className="border-stone-700 bg-stone-950 text-stone-300 hover:bg-stone-800 hover:text-stone-100"
+            >
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(event) => {
+                event.preventDefault();
+                if (hideTarget) {
+                  void runModerationAction(hideTarget, 'hide', hideReason);
+                }
+              }}
+              disabled={moderatingJobId !== null || !hideReason.trim()}
+              className="rounded-lg bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              Hide &amp; suppress
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent className="rounded-xl border border-stone-800 bg-stone-900 text-stone-200 shadow-lg shadow-black/50">

@@ -119,6 +119,38 @@ def cmd_discover_jobs(args):
     )
 
 
+def build_seed_upsert_sql(j: dict) -> str:
+    """Build an idempotent SQL upsert that never resurrects suppressed jobs or overwrites MSOT posts."""
+    def esc(val) -> str:
+        return str(val or "").replace("'", "''")
+
+    skills_json = json.dumps(j.get("matched_skills", [])).replace("'", "''")
+    req_skills_json = json.dumps(j.get("required_skills", [])).replace("'", "''")
+    is_remote_str = "true" if j.get("is_remote") else "false"
+    posted_at_sql = f"'{esc(j.get('posted_at'))}'" if j.get("posted_at") else "now()"
+
+    return f"""INSERT INTO public.discovered_jobs (
+    id, title, company, location, url, source, description,
+    required_skills, matched_skills, relevance_score, match_reason,
+    is_remote, job_type, employment_type, publication_status, posted_at, updated_at
+) VALUES (
+    '{esc(j['id'])}', '{esc(j['title'])}', '{esc(j['company'])}', '{esc(j.get('location', 'Remote'))}',
+    '{esc(j['url'])}', '{esc(j['source'])}', '{esc(j.get('description', ''))}',
+    '{req_skills_json}'::jsonb, '{skills_json}'::jsonb, {j.get('relevance_score', 0)}, '{esc(j.get('match_reason', ''))}',
+    {is_remote_str}, '{esc(j.get('job_type', 'full_time'))}', '{esc(j.get('employment_type', 'full_time'))}',
+    'published', {posted_at_sql}, now()
+) ON CONFLICT (url) DO UPDATE SET
+    title = EXCLUDED.title,
+    company = EXCLUDED.company,
+    relevance_score = EXCLUDED.relevance_score,
+    match_reason = EXCLUDED.match_reason,
+    updated_at = now()
+WHERE public.discovered_jobs.is_msot_post = false
+  AND COALESCE(public.discovered_jobs.suppressed_from_refresh, false) = false
+  AND public.discovered_jobs.hidden_at IS NULL
+  AND public.discovered_jobs.publication_status NOT IN ('unpublished', 'closed', 'retired');"""
+
+
 def cmd_seed_jobs(args):
     """Fetches real tech jobs across multiple roles, exports a SQL seed file, and syncs to DB."""
     console.print(
@@ -159,32 +191,7 @@ def cmd_seed_jobs(args):
         "",
     ]
     for j in all_seeded_jobs:
-        def esc(val):
-            return str(val or "").replace("'", "''")
-
-        skills_json = json.dumps(j.get("matched_skills", [])).replace("'", "''")
-        req_skills_json = json.dumps(j.get("required_skills", [])).replace("'", "''")
-        is_remote_str = "true" if j.get("is_remote") else "false"
-        posted_at_sql = f"'{esc(j.get('posted_at'))}'" if j.get("posted_at") else "now()"
-
-        sql = f"""INSERT INTO public.discovered_jobs (
-    id, title, company, location, url, source, description,
-    required_skills, matched_skills, relevance_score, match_reason,
-    is_remote, job_type, employment_type, publication_status, posted_at, updated_at
-) VALUES (
-    '{esc(j['id'])}', '{esc(j['title'])}', '{esc(j['company'])}', '{esc(j.get('location', 'Remote'))}',
-    '{esc(j['url'])}', '{esc(j['source'])}', '{esc(j.get('description', ''))}',
-    '{req_skills_json}'::jsonb, '{skills_json}'::jsonb, {j.get('relevance_score', 0)}, '{esc(j.get('match_reason', ''))}',
-    {is_remote_str}, '{esc(j.get('job_type', 'full_time'))}', '{esc(j.get('employment_type', 'full_time'))}',
-    'published', {posted_at_sql}, now()
-) ON CONFLICT (url) DO UPDATE SET
-    title = EXCLUDED.title,
-    company = EXCLUDED.company,
-    relevance_score = EXCLUDED.relevance_score,
-    match_reason = EXCLUDED.match_reason,
-    publication_status = 'published',
-    updated_at = now();"""
-        sql_statements.append(sql)
+        sql_statements.append(build_seed_upsert_sql(j))
 
     output_path.write_text("\n\n".join(sql_statements) + "\n", encoding="utf-8")
 

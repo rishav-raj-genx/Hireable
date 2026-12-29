@@ -112,6 +112,10 @@ class SupabaseHandler:
             last_checked_at TEXT,
             closed_at TEXT,
             expires_at TEXT,
+            hidden_reason TEXT,
+            hidden_by TEXT,
+            hidden_at TEXT,
+            suppressed_from_refresh INTEGER DEFAULT 0,
             created_at TEXT
         )
         """)
@@ -162,6 +166,10 @@ class SupabaseHandler:
             ("last_checked_at", "TEXT"),
             ("closed_at", "TEXT"),
             ("expires_at", "TEXT"),
+            ("hidden_reason", "TEXT"),
+            ("hidden_by", "TEXT"),
+            ("hidden_at", "TEXT"),
+            ("suppressed_from_refresh", "INTEGER DEFAULT 0"),
         ):
             if col_name not in job_columns:
                 cursor.execute(f"ALTER TABLE discovered_jobs ADD COLUMN {col_name} {col_def}")
@@ -367,11 +375,17 @@ class SupabaseHandler:
             ]
             present_optional = [c for c in optional_cols if c in cols]
             all_select_cols = select_cols + present_optional
+            suppression_clauses = []
+            if "suppressed_from_refresh" in cols:
+                suppression_clauses.append("COALESCE(suppressed_from_refresh, 0) = 0")
+            if "hidden_at" in cols:
+                suppression_clauses.append("hidden_at IS NULL")
+            suppression_sql = f" AND {' AND '.join(suppression_clauses)}" if suppression_clauses else ""
             cur.execute(
                 f"""
                 SELECT {", ".join(all_select_cols)}
                 FROM discovered_jobs
-                WHERE student_id = ? AND created_at >= ?
+                WHERE student_id = ? AND created_at >= ?{suppression_sql}
                 ORDER BY relevance_score DESC
                 LIMIT 50
                 """,
@@ -455,7 +469,18 @@ class SupabaseHandler:
             "last_checked_at",
             "closed_at",
             "expires_at",
+            "hidden_reason",
+            "hidden_by",
+            "hidden_at",
+            "suppressed_from_refresh",
             "updated_at",
+        }
+        # Never let automated ingestion set or clear moderation suppression fields.
+        ingestion_restricted_columns = {
+            "hidden_reason",
+            "hidden_by",
+            "hidden_at",
+            "suppressed_from_refresh",
         }
         import uuid as _uuid
 
@@ -465,7 +490,11 @@ class SupabaseHandler:
         lookup_urls: List[str] = []
         seen_lookup: set[str] = set()
         for job in jobs:
-            item = {k: v for k, v in job.items() if k in allowed_columns}
+            item = {
+                k: v
+                for k, v in job.items()
+                if k in allowed_columns and k not in ingestion_restricted_columns
+            }
             raw_url = str(item.get("url") or "").strip()
             canonical_url = canonicalize_job_url(raw_url)
             if raw_url and raw_url not in seen_lookup:
@@ -495,7 +524,10 @@ class SupabaseHandler:
                 if lookup_urls:
                     existing_res = (
                         self.supabase.table("discovered_jobs")
-                        .select("id, url, student_id, publication_status, is_msot_post")
+                        .select(
+                            "id, url, student_id, publication_status, is_msot_post, "
+                            "hidden_reason, hidden_by, hidden_at, suppressed_from_refresh"
+                        )
                         .in_("url", lookup_urls)
                         .execute()
                     )
@@ -508,11 +540,17 @@ class SupabaseHandler:
 
                 new_rows: List[Dict[str, Any]] = []
                 updated_rows: List[Dict[str, Any]] = []
+                skipped_suppressed = 0
                 for item in cleaned_jobs:
                     canonical_url = canonicalize_job_url(str(item.get("url") or ""))
                     existing = existing_by_canonical.get(canonical_url)
                     if not existing:
                         new_rows.append(item)
+                        continue
+
+                    # Never refresh or re-publish jobs explicitly hidden/suppressed by moderation.
+                    if existing.get("suppressed_from_refresh") is True or existing.get("hidden_at"):
+                        skipped_suppressed += 1
                         continue
 
                     preserved = dict(item)
@@ -528,6 +566,14 @@ class SupabaseHandler:
                     existing_status = str(existing.get("publication_status") or "").strip().lower()
                     if existing_status in {"unpublished", "closed", "retired"}:
                         preserved["publication_status"] = existing_status
+                    for meta_col in (
+                        "hidden_reason",
+                        "hidden_by",
+                        "hidden_at",
+                        "suppressed_from_refresh",
+                    ):
+                        if meta_col in existing:
+                            preserved[meta_col] = existing.get(meta_col)
                     updated_rows.append(preserved)
 
                 total_saved = 0
@@ -546,11 +592,14 @@ class SupabaseHandler:
                     )
                     total_saved += len(update_res.data) if update_res.data is not None else len(updated_rows)
 
-                return {
+                result_payload: Dict[str, Any] = {
                     "success": True,
                     "source": "supabase",
                     "count": total_saved,
                 }
+                if skipped_suppressed:
+                    result_payload["skipped_suppressed"] = skipped_suppressed
+                return result_payload
             except Exception as e:
                 logger.error(f"Error upserting jobs into Supabase: {e}")
                 if config.is_production():
@@ -577,16 +626,31 @@ class SupabaseHandler:
                 sqlite_status = job.get("publication_status") or "unpublished"
                 try:
                     existing_row = cur.execute(
-                        "SELECT id, student_id, publication_status FROM discovered_jobs WHERE url = ?",
+                        "SELECT id, student_id, publication_status, is_msot_post, "
+                        "hidden_reason, hidden_by, hidden_at, suppressed_from_refresh "
+                        "FROM discovered_jobs WHERE url = ?",
                         (sqlite_url,),
                     ).fetchone()
+                    sqlite_is_msot = int(bool(job.get("is_msot_post", False)))
+                    sqlite_hidden_reason = None
+                    sqlite_hidden_by = None
+                    sqlite_hidden_at = None
+                    sqlite_suppressed = 0
                     if existing_row:
+                        if bool(existing_row[7]) or existing_row[6]:
+                            continue
                         sqlite_id = existing_row[0]
-                        if existing_row[1] is not None:
+                        if existing_row[1] is not None or bool(existing_row[3]):
                             sqlite_student_id = existing_row[1]
+                        if bool(existing_row[3]):
+                            sqlite_is_msot = 1
                         existing_status = str(existing_row[2] or "").strip().lower()
                         if existing_status in {"unpublished", "closed", "retired"}:
                             sqlite_status = existing_status
+                        sqlite_hidden_reason = existing_row[4]
+                        sqlite_hidden_by = existing_row[5]
+                        sqlite_hidden_at = existing_row[6]
+                        sqlite_suppressed = int(bool(existing_row[7]))
                     cur.execute(
                         """
                         INSERT OR REPLACE INTO discovered_jobs (
@@ -600,8 +664,10 @@ class SupabaseHandler:
                             remote_eligibility, source_publisher,
                             source_attribution_url, publication_status,
                             is_msot_post, is_sample, posted_at,
-                            last_checked_at, closed_at, expires_at, created_at
-                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            last_checked_at, closed_at, expires_at,
+                            hidden_reason, hidden_by, hidden_at,
+                            suppressed_from_refresh, created_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         (
                             sqlite_id,
@@ -631,12 +697,16 @@ class SupabaseHandler:
                             job.get("source_publisher"),
                             job.get("source_attribution_url"),
                             sqlite_status,
-                            int(bool(job.get("is_msot_post", False))),
+                            sqlite_is_msot,
                             int(bool(job.get("is_sample", False))),
                             job.get("posted_at"),
                             job.get("last_checked_at"),
                             job.get("closed_at"),
                             job.get("expires_at"),
+                            sqlite_hidden_reason,
+                            sqlite_hidden_by,
+                            sqlite_hidden_at,
+                            sqlite_suppressed,
                             job.get("created_at") or now_iso,
                         ),
                     )

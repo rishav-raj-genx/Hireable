@@ -41,6 +41,10 @@ export const DISCOVERED_JOB_COLUMNS = [
   'is_sample',
   'closed_at',
   'expires_at',
+  'hidden_reason',
+  'hidden_by',
+  'hidden_at',
+  'suppressed_from_refresh',
 ].join(',');
 
 type UnknownRecord = Record<string, unknown>;
@@ -407,6 +411,18 @@ export function normalizeDiscoveredJob(value: unknown): DiscoveredJob | null {
   }
   if ('source_attribution_url' in value) {
     job.source_attribution_url = readHttpUrl(value.source_attribution_url) || null;
+  }
+  if ('hidden_reason' in value) {
+    job.hidden_reason = normalizeNullableString(value.hidden_reason);
+  }
+  if ('hidden_by' in value) {
+    job.hidden_by = normalizeNullableString(value.hidden_by);
+  }
+  if ('hidden_at' in value) {
+    job.hidden_at = readOptionalIsoTimestamp(value.hidden_at);
+  }
+  if ('suppressed_from_refresh' in value) {
+    job.suppressed_from_refresh = value.suppressed_from_refresh === true;
   }
 
   return job;

@@ -95,6 +95,14 @@ export interface ExistingDiscoveredJobMeta {
   student_id: string | null;
   publication_status: string | null;
   is_msot_post: boolean | null;
+  hidden_reason?: string | null;
+  hidden_by?: string | null;
+  hidden_at?: string | null;
+  suppressed_from_refresh?: boolean | null;
+}
+
+export function isSuppressedOrHiddenJob(existing: ExistingDiscoveredJobMeta): boolean {
+  return existing.suppressed_from_refresh === true || Boolean(existing.hidden_at);
 }
 
 export function mergeJobRowPreservingOwnership(
@@ -123,6 +131,12 @@ export function mergeJobRowPreservingOwnership(
     student_id: preserveOwner,
     is_msot_post: preserveMsot,
     publication_status: preserveStatus,
+    ...(existing.hidden_reason !== undefined ? { hidden_reason: existing.hidden_reason } : {}),
+    ...(existing.hidden_by !== undefined ? { hidden_by: existing.hidden_by } : {}),
+    ...(existing.hidden_at !== undefined ? { hidden_at: existing.hidden_at } : {}),
+    ...(existing.suppressed_from_refresh !== undefined
+      ? { suppressed_from_refresh: existing.suppressed_from_refresh === true }
+      : {}),
   };
 }
 
@@ -403,7 +417,8 @@ export async function discoverAndCacheJobs({
   }
 
   // Upsert into Supabase discovered_jobs table while preserving existing ownership,
-  // is_msot_post, and unpublished/retired moderation status on URL conflict.
+  // is_msot_post, and hiding/suppression metadata on URL conflict.
+  const suppressedCanonicalUrls = new Set<string>();
   if (discoveredJobs.length > 0) {
     try {
       const dedupedByCanonical = new Map<string, DiscoveredJob>();
@@ -423,11 +438,11 @@ export async function discoverAndCacheJobs({
       const uniqueIncoming = Array.from(dedupedByCanonical.values());
       const { data: existingRows, error: existingErr } = await supabase
         .from('discovered_jobs')
-        .select('id, url, student_id, publication_status, is_msot_post')
+        .select('id, url, student_id, publication_status, is_msot_post, hidden_reason, hidden_by, hidden_at, suppressed_from_refresh')
         .in('url', Array.from(lookupUrls));
 
       if (existingErr) {
-        console.warn('Could not verify existing discovered jobs before upsert:', existingErr.message);
+        console.warn('Could not verify existing discovered jobs before upsert; skipping upsert to avoid resurrecting hidden jobs:', existingErr.message);
       } else {
         const existingByCanonical = new Map<string, ExistingDiscoveredJobMeta>();
         for (const row of (existingRows ?? []) as ExistingDiscoveredJobMeta[]) {
@@ -440,9 +455,12 @@ export async function discoverAndCacheJobs({
         const newRows: DiscoveredJobWriteRow[] = [];
         const updatedRows: DiscoveredJobWriteRow[] = [];
         for (const job of uniqueIncoming) {
-          const existing = existingByCanonical.get(canonicalizeJobUrl(job.url));
+          const canonical = canonicalizeJobUrl(job.url);
+          const existing = existingByCanonical.get(canonical);
           if (!existing) {
             newRows.push(job);
+          } else if (isSuppressedOrHiddenJob(existing)) {
+            if (canonical) suppressedCanonicalUrls.add(canonical);
           } else {
             updatedRows.push(mergeJobRowPreservingOwnership(job, existing));
           }
@@ -471,7 +489,10 @@ export async function discoverAndCacheJobs({
     }
   }
 
-  const normalized = normalizeDiscoveredJobs(discoveredJobs);
+  const visibleJobs = suppressedCanonicalUrls.size > 0
+    ? discoveredJobs.filter((job) => !suppressedCanonicalUrls.has(canonicalizeJobUrl(job.url)))
+    : discoveredJobs;
+  const normalized = normalizeDiscoveredJobs(visibleJobs);
   const roleFiltered = filterDiscoveredJobsForTargetRole(normalized, effectiveRole);
   return personalizeAndRankDiscoveredJobs(roleFiltered, skills, { targetRole: effectiveRole });
 }
