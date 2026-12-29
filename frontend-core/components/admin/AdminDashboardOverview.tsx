@@ -1,19 +1,29 @@
 import Link from 'next/link';
 import {
+  AlertCircle,
   ArrowRight,
   BriefcaseBusiness,
   CheckCircle2,
   EyeOff,
   Mic2,
+  ShieldCheck,
+  Sparkles,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { summarizeMsotJobs } from '@/lib/admin-dashboard';
+import {
+  buildStudentDirectoryHref,
+  type StudentEntitlementCounts,
+} from '@/lib/admin-students';
 import type { MsotJobWithApplicants } from '@/lib/msot-jobs';
 
 interface AdminDashboardOverviewProps {
   jobs: MsotJobWithApplicants[];
   jobsError: string | null;
   applicantsError: string | null;
+  accessSummary?: StudentEntitlementCounts | null;
+  accessSummaryError?: string | null;
 }
 
 function formatDate(value: string | null): string {
@@ -23,13 +33,24 @@ function formatDate(value: string | null): string {
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function formatDateTime(value: string | null): string {
+  if (!value) return 'Not verified';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Not verified';
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 export function AdminDashboardOverview({
   jobs,
   jobsError,
   applicantsError,
+  accessSummary,
+  accessSummaryError,
 }: AdminDashboardOverviewProps) {
   const summary = summarizeMsotJobs(jobs, 5);
   const countPlaceholder = (value: number, failed: boolean): string => (failed ? '—' : String(value));
+  const showAccessSection = accessSummary !== undefined || Boolean(accessSummaryError);
+  const accessFailed = Boolean(accessSummaryError) || !accessSummary;
 
   return (
     <div className="space-y-6 pb-16">
@@ -84,6 +105,129 @@ export function AdminDashboardOverview({
           </p>
         </div>
       </section>
+
+      {showAccessSection && (
+        <section
+          aria-label="Trial and access summary counts"
+          className="rounded-2xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/40 sm:p-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="font-mono text-xs uppercase tracking-wider text-orange-400">
+                Read-only entitlement overview
+              </p>
+              <h2 className="mt-1 text-lg font-bold text-stone-100">Trial &amp; access status</h2>
+              <p className="mt-1 text-xs text-stone-400">
+                Distinct student counts. No verified payment ledger is configured — is_premium alone never counts as verified payment.
+              </p>
+            </div>
+            <p className="font-mono text-[11px] text-stone-400">
+              {accessFailed
+                ? 'Last verified: Not verified'
+                : `Last verified: ${formatDateTime(accessSummary.verifiedAt)}`}
+            </p>
+          </div>
+
+          {accessSummaryError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-200"
+            >
+              {accessSummaryError}
+            </div>
+          )}
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <Link
+              href={buildStudentDirectoryHref({ access: 'free_remaining' })}
+              className="rounded-xl border border-stone-800 bg-stone-950/60 p-4 transition hover:border-orange-500/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-stone-400">
+                  Free remaining
+                </span>
+                <Sparkles className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-stone-100">
+                {countPlaceholder(accessSummary?.freeRemaining ?? 0, accessFailed)}
+              </p>
+            </Link>
+
+            <Link
+              href={buildStudentDirectoryHref({ access: 'exhausted' })}
+              className="rounded-xl border border-stone-800 bg-stone-950/60 p-4 transition hover:border-orange-500/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-stone-400">
+                  Trial exhausted
+                </span>
+                <XCircle className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-stone-100">
+                {countPlaceholder(accessSummary?.exhausted ?? 0, accessFailed)}
+              </p>
+            </Link>
+
+            <Link
+              href={buildStudentDirectoryHref({ access: 'active_access' })}
+              className="rounded-xl border border-stone-800 bg-stone-950/60 p-4 transition hover:border-orange-500/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-stone-400">
+                  Active access
+                </span>
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-stone-100">
+                {countPlaceholder(accessSummary?.activeAccess ?? 0, accessFailed)}
+              </p>
+              {!accessFailed && accessSummary.premiumFlagOnly > 0 && (
+                <p className="mt-1 text-[11px] text-stone-400">
+                  {accessSummary.premiumFlagOnly} is_premium flag only
+                </p>
+              )}
+            </Link>
+
+            <Link
+              href={buildStudentDirectoryHref({ access: 'verified_payment' })}
+              className="rounded-xl border border-stone-800 bg-stone-950/60 p-4 transition hover:border-orange-500/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-stone-400">
+                  Verified payment
+                </span>
+                <ShieldCheck className="h-3.5 w-3.5 text-stone-400" aria-hidden="true" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-stone-100">
+                {countPlaceholder(accessSummary?.verifiedPayment ?? 0, accessFailed)}
+              </p>
+              {!accessFailed && accessSummary.verifiedPayment === 0 && (
+                <p className="mt-1 text-[11px] text-stone-400">No payment ledger</p>
+              )}
+            </Link>
+
+            <Link
+              href={buildStudentDirectoryHref({ access: 'unknown' })}
+              className="rounded-xl border border-stone-800 bg-stone-950/60 p-4 transition hover:border-orange-500/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-stone-400">
+                  Unknown
+                </span>
+                <AlertCircle className="h-3.5 w-3.5 text-stone-400" aria-hidden="true" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-stone-100">
+                {countPlaceholder(accessSummary?.unknown ?? 0, accessFailed)}
+              </p>
+            </Link>
+          </div>
+          {!accessFailed && (
+            <p className="mt-3 text-[11px] text-stone-400">
+              {accessSummary.totalStudents} distinct student{accessSummary.totalStudents === 1 ? '' : 's'} evaluated (Active access + Trial exhausted + Unknown = {accessSummary.totalStudents}).
+            </p>
+          )}
+        </section>
+      )}
 
       <section className="grid gap-4 md:grid-cols-3">
         <Link

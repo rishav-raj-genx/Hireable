@@ -6,7 +6,11 @@ import { hasAdminRole } from '@/lib/admin-dashboard';
 import {
   ADMIN_STUDENT_INTERVIEW_COLUMNS,
   ADMIN_STUDENT_PROFILE_COLUMNS,
+  formatCurrentAccessLabel,
+  formatFreeUsedLabel,
+  formatPaymentEvidenceLabel,
   formatScoreValue,
+  formatTrialExhaustedLabel,
   isSafeFilterStudentId,
   normalizeAccessStatus,
   normalizeInterviewSummary,
@@ -198,7 +202,9 @@ async function loadStudentDetail(studentId: string): Promise<LoadStudentResult> 
       ),
     ]);
 
-    const accessStatus = normalizeAccessStatus(profile, interviewsRes.summary, interviewsRes.error);
+    const accessStatus = normalizeAccessStatus(profile, interviewsRes.summary, interviewsRes.error, {
+      verifiedAt: new Date().toISOString(),
+    });
 
     return {
       kind: 'ok',
@@ -469,9 +475,13 @@ export default async function AdminStudentProfilePage({
               </dd>
             </div>
             <div className="flex justify-between gap-3">
-              <dt className="text-stone-400">Plan</dt>
-              <dd className="text-right font-medium text-stone-200">
-                {accessStatus.tier === 'premium' ? 'Premium' : 'Free'}
+              <dt className="text-stone-400">Plan flag</dt>
+              <dd className="break-words text-right font-medium text-stone-200">
+                {!profile.isPremiumKnown
+                  ? 'Unknown'
+                  : accessStatus.tier === 'premium'
+                    ? 'is_premium = true'
+                    : 'Free'}
               </dd>
             </div>
             <div className="flex justify-between gap-3">
@@ -481,10 +491,27 @@ export default async function AdminStudentProfilePage({
               </dd>
             </div>
             <div className="flex justify-between gap-3">
-              <dt className="text-stone-400">Remaining free</dt>
+              <dt className="text-stone-400">Lifetime completed</dt>
+              <dd className="font-mono text-right text-stone-200">
+                {accessStatus.entitlement.lifetimeCompleted === null
+                  ? 'Not loaded'
+                  : String(accessStatus.entitlement.lifetimeCompleted)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Free used</dt>
+              <dd className="font-mono text-right text-stone-200">
+                {formatFreeUsedLabel(
+                  accessStatus.entitlement.freeUsed,
+                  accessStatus.entitlement.freeLimit,
+                )}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Free remaining</dt>
               <dd className="font-mono text-right text-stone-100">
                 {accessStatus.creditsStatus === 'unlimited'
-                  ? 'Unlimited (Premium)'
+                  ? 'Unlimited (is_premium)'
                   : accessStatus.creditsStatus === 'unavailable'
                     ? 'Unavailable'
                     : accessStatus.creditsStatus === 'not_set'
@@ -492,7 +519,44 @@ export default async function AdminStudentProfilePage({
                       : String(accessStatus.effectiveFreeCredits)}
               </dd>
             </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Trial exhausted</dt>
+              <dd className="text-right font-medium text-stone-200">
+                {formatTrialExhaustedLabel(accessStatus.entitlement.trialExhausted)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Right to practise</dt>
+              <dd className="break-words text-right font-medium text-stone-100">
+                {formatCurrentAccessLabel(accessStatus.entitlement.currentAccess)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Payment evidence</dt>
+              <dd className="break-words text-right text-stone-200">
+                {formatPaymentEvidenceLabel(accessStatus.entitlement.paymentEvidence)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Payment verified</dt>
+              <dd className="break-words text-right text-stone-300">
+                {accessStatus.entitlement.paymentVerifiedAt
+                  ? formatDate(accessStatus.entitlement.paymentVerifiedAt)
+                  : 'Not verified'}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Last verified</dt>
+              <dd className="break-words text-right text-stone-300">
+                {accessStatus.entitlement.lastVerifiedAt
+                  ? formatDate(accessStatus.entitlement.lastVerifiedAt)
+                  : 'Not verified'}
+              </dd>
+            </div>
           </dl>
+          <p className="mt-3 rounded-lg border border-stone-800 bg-stone-950/60 px-2.5 py-2 text-[11px] leading-relaxed text-stone-400">
+            Read-only view. No payment ledger is configured; is_premium never proves paid status or revenue.
+          </p>
         </article>
       </section>
 

@@ -6,6 +6,7 @@ import {
   type StorageListItem,
 } from '@/lib/document-storage';
 import {
+  FREE_INTERVIEW_LIMIT,
   computeEffectiveFreeCredits,
   countCompletedLogicalInterviews,
   type InterviewCreditSessionRow,
@@ -18,6 +19,57 @@ export const ADMIN_STUDENTS_PAGE_SIZE = 25;
 export const ADMIN_STUDENTS_MAX_QUERY_LENGTH = 120;
 
 export type StudentDirectorySort = 'name_asc' | 'name_desc' | 'newest' | 'updated';
+export type StudentAccessFilter =
+  | 'all'
+  | 'free_remaining'
+  | 'exhausted'
+  | 'active_access'
+  | 'verified_payment'
+  | 'unknown';
+export type StudentCurrentAccess =
+  | 'active_free'
+  | 'active_premium_flag'
+  | 'exhausted'
+  | 'unknown';
+export type StudentPaymentEvidence = 'verified' | 'unverified_flag' | 'none' | 'unknown';
+
+export interface VerifiedPaymentEvidence {
+  status: 'verified';
+  verifiedAt: string;
+  reference?: string | null;
+}
+
+export interface StudentEntitlementSummary {
+  lifetimeCompleted: number | null;
+  freeLimit: number;
+  freeUsed: number | null;
+  freeRemaining: number | null;
+  trialExhausted: boolean | null;
+  currentAccess: StudentCurrentAccess;
+  paymentEvidence: StudentPaymentEvidence;
+  paymentVerifiedAt: string | null;
+  lastVerifiedAt: string | null;
+  rawCredits: number | null;
+  isPremium: boolean | null;
+}
+
+export interface StudentEntitlementCounts {
+  totalStudents: number;
+  freeRemaining: number;
+  exhausted: number;
+  activeAccess: number;
+  verifiedPayment: number;
+  unknown: number;
+  premiumFlagOnly: number;
+  verifiedAt: string | null;
+}
+
+export const ADMIN_STUDENT_ACCESS_COLUMNS = [
+  'id',
+  'interview_credits',
+  'is_premium',
+  'updated_at',
+].join(',');
 
 export const ADMIN_STUDENT_DIRECTORY_COLUMNS = [
   'id',
@@ -26,6 +78,7 @@ export const ADMIN_STUDENT_DIRECTORY_COLUMNS = [
   'email',
   'target_role',
   'onboarding_completed_at',
+  'interview_credits',
   'is_premium',
   'created_at',
   'updated_at',
@@ -138,6 +191,7 @@ export interface StudentProfileView {
   coCurricular: StudentCoCurricular | null;
   rawCredits: number | null;
   isPremium: boolean;
+  isPremiumKnown: boolean;
   resumePdfPath: string;
   linkedinPdfPath: string;
   onboardingCompletedAt: string;
@@ -210,6 +264,7 @@ export interface StudentAccessStatus {
   rawCredits: number | null;
   effectiveFreeCredits: number | null;
   creditsStatus: 'available' | 'unlimited' | 'unavailable' | 'not_set';
+  entitlement: StudentEntitlementSummary;
 }
 
 export type StudentDocumentVerificationStatus =
@@ -446,6 +501,7 @@ export function normalizeStudentProfile(value: unknown): StudentProfileView | nu
     coCurricular: normalizeCoCurricular(value.co_curricular),
     rawCredits: parseNonNegativeInteger(value.interview_credits),
     isPremium: value.is_premium === true,
+    isPremiumKnown: typeof value.is_premium === 'boolean',
     resumePdfPath: readString(value.resume_pdf_path),
     linkedinPdfPath: readString(value.linkedin_pdf_path),
     onboardingCompletedAt: readString(value.onboarding_completed_at),
@@ -679,11 +735,225 @@ export function normalizeInterviewSummary(value: unknown): StudentInterviewSumma
   };
 }
 
+function isValidTimestamp(value: string | null | undefined): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return Number.isFinite(new Date(trimmed).getTime());
+}
+
+export function computeStudentEntitlement(input: {
+  isPremium: boolean | null;
+  rawCredits: number | null;
+  completedSessions: number | null;
+  countableLogicalInterviews: number | null;
+  interviewsError: string | null;
+  verifiedAt?: string | null;
+  paymentRecord?: VerifiedPaymentEvidence | null;
+}): StudentEntitlementSummary {
+  const hasInterviewsError = Boolean(input.interviewsError);
+  const lifetimeCompleted =
+    !hasInterviewsError &&
+    typeof input.completedSessions === 'number' &&
+    Number.isFinite(input.completedSessions)
+      ? Math.max(0, Math.floor(input.completedSessions))
+      : null;
+  const countableLogical =
+    !hasInterviewsError &&
+    typeof input.countableLogicalInterviews === 'number' &&
+    Number.isFinite(input.countableLogicalInterviews)
+      ? Math.max(0, Math.floor(input.countableLogicalInterviews))
+      : null;
+  const freeUsed =
+    countableLogical !== null ? Math.min(FREE_INTERVIEW_LIMIT, countableLogical) : null;
+
+  const hasVerifiedPayment =
+    input.paymentRecord?.status === 'verified' && isValidTimestamp(input.paymentRecord.verifiedAt);
+  const paymentEvidence: StudentPaymentEvidence = hasVerifiedPayment
+    ? 'verified'
+    : input.isPremium === true
+      ? 'unverified_flag'
+      : input.isPremium === false
+        ? 'none'
+        : 'unknown';
+  const paymentVerifiedAt =
+    hasVerifiedPayment && input.paymentRecord ? input.paymentRecord.verifiedAt.trim() : null;
+
+  const checkedAt = isValidTimestamp(input.verifiedAt) ? input.verifiedAt.trim() : null;
+
+  if (input.isPremium === true) {
+    return {
+      lifetimeCompleted,
+      freeLimit: FREE_INTERVIEW_LIMIT,
+      freeUsed,
+      freeRemaining: null,
+      trialExhausted: freeUsed !== null ? freeUsed >= FREE_INTERVIEW_LIMIT : null,
+      currentAccess: 'active_premium_flag',
+      paymentEvidence,
+      paymentVerifiedAt,
+      lastVerifiedAt: hasInterviewsError ? null : checkedAt,
+      rawCredits: input.rawCredits,
+      isPremium: true,
+    };
+  }
+
+  if (input.isPremium === null || hasInterviewsError || input.rawCredits === null || countableLogical === null) {
+    return {
+      lifetimeCompleted,
+      freeLimit: FREE_INTERVIEW_LIMIT,
+      freeUsed,
+      freeRemaining: null,
+      trialExhausted: null,
+      currentAccess: 'unknown',
+      paymentEvidence,
+      paymentVerifiedAt,
+      lastVerifiedAt: null,
+      rawCredits: input.rawCredits,
+      isPremium: input.isPremium,
+    };
+  }
+
+  const freeRemaining = computeEffectiveFreeCredits(input.rawCredits, countableLogical);
+  const trialExhausted = freeRemaining === 0;
+  return {
+    lifetimeCompleted,
+    freeLimit: FREE_INTERVIEW_LIMIT,
+    freeUsed,
+    freeRemaining,
+    trialExhausted,
+    currentAccess: trialExhausted ? 'exhausted' : 'active_free',
+    paymentEvidence,
+    paymentVerifiedAt,
+    lastVerifiedAt: checkedAt,
+    rawCredits: input.rawCredits,
+    isPremium: false,
+  };
+}
+
+export function matchesStudentAccessFilter(
+  entitlement: StudentEntitlementSummary,
+  filter: StudentAccessFilter,
+): boolean {
+  switch (filter) {
+    case 'free_remaining':
+      return (
+        entitlement.isPremium === false &&
+        entitlement.freeRemaining !== null &&
+        entitlement.freeRemaining > 0
+      );
+    case 'exhausted':
+      return entitlement.currentAccess === 'exhausted' && entitlement.trialExhausted === true;
+    case 'active_access':
+      return (
+        entitlement.currentAccess === 'active_free' ||
+        entitlement.currentAccess === 'active_premium_flag'
+      );
+    case 'verified_payment':
+      return entitlement.paymentEvidence === 'verified';
+    case 'unknown':
+      return entitlement.currentAccess === 'unknown';
+    default:
+      return true;
+  }
+}
+
+export function summarizeStudentEntitlements(
+  entitlements: ReadonlyArray<StudentEntitlementSummary>,
+  verifiedAt: string | null = null,
+): StudentEntitlementCounts {
+  let freeRemaining = 0;
+  let exhausted = 0;
+  let activeAccess = 0;
+  let verifiedPayment = 0;
+  let unknown = 0;
+  let premiumFlagOnly = 0;
+
+  for (const entitlement of entitlements) {
+    if (matchesStudentAccessFilter(entitlement, 'free_remaining')) freeRemaining += 1;
+    if (matchesStudentAccessFilter(entitlement, 'exhausted')) exhausted += 1;
+    if (matchesStudentAccessFilter(entitlement, 'active_access')) activeAccess += 1;
+    if (matchesStudentAccessFilter(entitlement, 'verified_payment')) verifiedPayment += 1;
+    if (matchesStudentAccessFilter(entitlement, 'unknown')) unknown += 1;
+    if (entitlement.paymentEvidence === 'unverified_flag') premiumFlagOnly += 1;
+  }
+
+  return {
+    totalStudents: entitlements.length,
+    freeRemaining,
+    exhausted,
+    activeAccess,
+    verifiedPayment,
+    unknown,
+    premiumFlagOnly,
+    verifiedAt: isValidTimestamp(verifiedAt) ? verifiedAt.trim() : null,
+  };
+}
+
+export function formatCurrentAccessLabel(access: StudentCurrentAccess): string {
+  switch (access) {
+    case 'active_free':
+      return 'Active (free trial)';
+    case 'active_premium_flag':
+      return 'Active (is_premium flag)';
+    case 'exhausted':
+      return 'Exhausted';
+    default:
+      return 'Unknown';
+  }
+}
+
+export function formatPaymentEvidenceLabel(evidence: StudentPaymentEvidence): string {
+  switch (evidence) {
+    case 'verified':
+      return 'Verified payment';
+    case 'unverified_flag':
+      return 'Unverified (is_premium flag only)';
+    case 'none':
+      return 'No payment record';
+    default:
+      return 'Unknown';
+  }
+}
+
+export function formatFreeUsedLabel(freeUsed: number | null, freeLimit = FREE_INTERVIEW_LIMIT): string {
+  if (freeUsed === null) return 'Not loaded';
+  return `${Math.min(freeLimit, Math.max(0, freeUsed))} of ${freeLimit}`;
+}
+
+export function formatFreeRemainingLabel(entitlement: StudentEntitlementSummary): string {
+  if (entitlement.isPremium === true) return 'Unlimited (is_premium)';
+  if (entitlement.freeRemaining !== null) return String(entitlement.freeRemaining);
+  return 'Unknown';
+}
+
+export function formatTrialExhaustedLabel(trialExhausted: boolean | null): string {
+  if (trialExhausted === true) return 'Yes';
+  if (trialExhausted === false) return 'No';
+  return 'Unknown';
+}
+
 export function normalizeAccessStatus(
-  profile: Pick<StudentProfileView, 'role' | 'isPremium' | 'rawCredits'>,
+  profile: Pick<StudentProfileView, 'role' | 'isPremium' | 'rawCredits'> & {
+    isPremiumKnown?: boolean;
+  },
   interviewSummary: StudentInterviewSummary,
   interviewsError: string | null,
+  options?: {
+    verifiedAt?: string | null;
+    paymentRecord?: VerifiedPaymentEvidence | null;
+  },
 ): StudentAccessStatus {
+  const isPremiumKnown = profile.isPremiumKnown ?? true;
+  const entitlement = computeStudentEntitlement({
+    isPremium: isPremiumKnown ? profile.isPremium : null,
+    rawCredits: profile.rawCredits,
+    completedSessions: interviewSummary.completedSessions,
+    countableLogicalInterviews: interviewSummary.countableLogicalInterviews,
+    interviewsError,
+    verifiedAt: options?.verifiedAt ?? null,
+    paymentRecord: options?.paymentRecord ?? null,
+  });
+
   const tier: 'premium' | 'free' = profile.isPremium ? 'premium' : 'free';
   if (tier === 'premium') {
     return {
@@ -692,6 +962,7 @@ export function normalizeAccessStatus(
       rawCredits: profile.rawCredits,
       effectiveFreeCredits: null,
       creditsStatus: 'unlimited',
+      entitlement,
     };
   }
   if (interviewsError) {
@@ -701,26 +972,26 @@ export function normalizeAccessStatus(
       rawCredits: profile.rawCredits,
       effectiveFreeCredits: null,
       creditsStatus: 'unavailable',
+      entitlement,
     };
   }
-  if (profile.rawCredits === null) {
+  if (!isPremiumKnown || profile.rawCredits === null) {
     return {
       role: profile.role,
       tier,
-      rawCredits: null,
+      rawCredits: profile.rawCredits,
       effectiveFreeCredits: null,
       creditsStatus: 'not_set',
+      entitlement,
     };
   }
   return {
     role: profile.role,
     tier,
     rawCredits: profile.rawCredits,
-    effectiveFreeCredits: computeEffectiveFreeCredits(
-      profile.rawCredits,
-      interviewSummary.countableLogicalInterviews,
-    ),
+    effectiveFreeCredits: entitlement.freeRemaining,
     creditsStatus: 'available',
+    entitlement,
   };
 }
 
@@ -764,6 +1035,8 @@ export interface StudentDirectoryRow {
   targetRole: string;
   onboardingCompletedAt: string;
   isPremium: boolean;
+  isPremiumKnown: boolean;
+  rawCredits: number | null;
   createdAt: string;
   updatedAt: string;
   readinessScore: number | null;
@@ -774,6 +1047,7 @@ export interface StudentDirectoryRow {
   lastCompletedScore: number | null;
   lastCompletedAt: string;
   hasDuplicateName: boolean;
+  entitlement: StudentEntitlementSummary;
 }
 
 export interface DirectorySearchFilter {
@@ -811,6 +1085,20 @@ export function parseStudentDirectorySort(rawSort: unknown): StudentDirectorySor
   const raw = Array.isArray(rawSort) ? rawSort[0] : rawSort;
   if (raw === 'name_desc' || raw === 'newest' || raw === 'updated') return raw;
   return 'name_asc';
+}
+
+export function parseStudentDirectoryAccessFilter(rawFilter: unknown): StudentAccessFilter {
+  const raw = Array.isArray(rawFilter) ? rawFilter[0] : rawFilter;
+  if (
+    raw === 'free_remaining' ||
+    raw === 'exhausted' ||
+    raw === 'active_access' ||
+    raw === 'verified_payment' ||
+    raw === 'unknown'
+  ) {
+    return raw;
+  }
+  return 'all';
 }
 
 export function getStudentDirectorySortOrder(sort: StudentDirectorySort): DirectorySortOrder {
@@ -858,10 +1146,12 @@ export function buildStudentDirectoryHref(params: {
   query?: string;
   page?: number;
   sort?: StudentDirectorySort;
+  access?: StudentAccessFilter;
 }): string {
   const search = new URLSearchParams();
   const query = params.query?.trim() ?? '';
   if (query) search.set('q', query);
+  if (params.access && params.access !== 'all') search.set('access', params.access);
   if (params.sort && params.sort !== 'name_asc') search.set('sort', params.sort);
   if (params.page && params.page > 1) search.set('page', String(params.page));
   const qs = search.toString();
@@ -906,10 +1196,17 @@ export function resolveAdminStudentBackLink(rawReturnTo: unknown): AdminStudentB
   }
 }
 
+export interface NormalizeStudentDirectoryOptions {
+  interviewsError?: string | null;
+  verifiedAt?: string | null;
+  paymentRecordsByStudent?: ReadonlyMap<string, VerifiedPaymentEvidence | null>;
+}
+
 export function normalizeStudentDirectoryRows(
   profilesValue: unknown,
   readinessValue: unknown,
   interviewsValue: unknown,
+  options?: NormalizeStudentDirectoryOptions,
 ): StudentDirectoryRow[] {
   if (!Array.isArray(profilesValue)) return [];
   const profileRows = profilesValue.filter(isRecord).flatMap((row) => {
@@ -922,6 +1219,8 @@ export function normalizeStudentDirectoryRows(
       targetRole: readString(row.target_role) || 'Not specified',
       onboardingCompletedAt: readString(row.onboarding_completed_at),
       isPremium: row.is_premium === true,
+      isPremiumKnown: typeof row.is_premium === 'boolean',
+      rawCredits: parseNonNegativeInteger(row.interview_credits),
       createdAt: readString(row.created_at),
       updatedAt: readString(row.updated_at),
     }];
@@ -1000,6 +1299,19 @@ export function normalizeStudentDirectoryRows(
       ? parseStrictScore(latest.row.admin_score) ?? parseStrictScore(latest.row.interview_score)
       : null;
 
+    const countableLogicalInterviews = countCompletedLogicalInterviews(creditRows);
+    const interviewsError = options?.interviewsError ?? null;
+    const paymentRecord = options?.paymentRecordsByStudent?.get(row.id) ?? null;
+    const entitlement = computeStudentEntitlement({
+      isPremium: row.isPremiumKnown ? row.isPremium : null,
+      rawCredits: row.rawCredits,
+      completedSessions: completedRows.length,
+      countableLogicalInterviews,
+      interviewsError,
+      verifiedAt: options?.verifiedAt ?? null,
+      paymentRecord,
+    });
+
     const normalizedNameKey = row.displayName.trim().toLowerCase();
     return {
       ...row,
@@ -1007,10 +1319,11 @@ export function normalizeStudentDirectoryRows(
       readinessLevel: readiness?.level ?? '',
       totalInterviews: studentInterviews.length,
       completedInterviews: completedRows.length,
-      countableLogicalInterviews: countCompletedLogicalInterviews(creditRows),
+      countableLogicalInterviews,
       lastCompletedScore,
       lastCompletedAt: latest?.completedAt ?? '',
       hasDuplicateName: (nameCounts.get(normalizedNameKey) ?? 0) > 1,
+      entitlement,
     };
   });
 }
