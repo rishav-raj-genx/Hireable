@@ -13,6 +13,119 @@ export const FORBIDDEN_JOB_HOSTS: ReadonlySet<string> = new Set([
   'www.linkedin.com',
 ]);
 
+const TRACKING_QUERY_PARAMS: ReadonlySet<string> = new Set([
+  'ref',
+  'referrer',
+  'source',
+  'src',
+  'fbclid',
+  'gclid',
+  'dclid',
+  'msclkid',
+  'mc_cid',
+  'mc_eid',
+  'yclid',
+  'igshid',
+  'trk',
+  'trkinfo',
+  'campaign',
+  'campaign_id',
+  'medium',
+  'gh_src',
+  'lever-source',
+  'lever-origin',
+  'ashby_source',
+  's',
+  'si',
+  'share',
+  'ncid',
+  'cmpid',
+  'mkt_tok',
+]);
+
+export function canonicalizeJobUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed.split('#')[0].replace(/\/+$/, '').toLowerCase();
+  }
+
+  const originalProtocol = parsed.protocol;
+  if (originalProtocol === 'http:') {
+    parsed.protocol = 'https:';
+  }
+  parsed.hostname = parsed.hostname.toLowerCase();
+  if (
+    (originalProtocol === 'https:' || originalProtocol === 'http:')
+    && (parsed.port === '443' || parsed.port === '80')
+  ) {
+    parsed.port = '';
+  }
+  parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+  parsed.hash = '';
+
+  const keptParams: Array<[string, string]> = [];
+  parsed.searchParams.forEach((value, key) => {
+    const lowerKey = key.trim().toLowerCase();
+    if (!lowerKey || lowerKey.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lowerKey)) {
+      return;
+    }
+    keptParams.push([lowerKey, value.trim()]);
+  });
+  keptParams.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+  const nextSearch = new URLSearchParams();
+  for (const [k, v] of keptParams) {
+    nextSearch.append(k, v);
+  }
+  const queryString = nextSearch.toString();
+  const base = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  return queryString ? `${base}?${queryString}` : base;
+}
+
+export type DiscoveredJobWriteRow = DiscoveredJob & {
+  student_id?: string | null;
+};
+
+export interface ExistingDiscoveredJobMeta {
+  id: string;
+  url: string;
+  student_id: string | null;
+  publication_status: string | null;
+  is_msot_post: boolean | null;
+}
+
+export function mergeJobRowPreservingOwnership(
+  incoming: DiscoveredJobWriteRow,
+  existing: ExistingDiscoveredJobMeta,
+): DiscoveredJobWriteRow {
+  const existingStatus = typeof existing.publication_status === 'string'
+    ? existing.publication_status.trim().toLowerCase()
+    : '';
+  const preserveStatus: DiscoveredJob['publication_status'] =
+    existingStatus === 'unpublished' || existingStatus === 'retired'
+      ? existingStatus
+      : incoming.publication_status;
+  const preserveMsot = existing.is_msot_post === true ? true : incoming.is_msot_post;
+  const preserveOwner: string | null =
+    existing.student_id !== null && existing.student_id !== undefined
+      ? existing.student_id
+      : existing.is_msot_post === true
+      ? null
+      : (incoming.student_id ?? null);
+
+  return {
+    ...incoming,
+    id: existing.id || incoming.id,
+    url: existing.url || incoming.url,
+    student_id: preserveOwner,
+    is_msot_post: preserveMsot,
+    publication_status: preserveStatus,
+  };
+}
+
 export function isForbiddenJobHost(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return true;
@@ -51,6 +164,7 @@ export function normalizeJSearchJobs(
     if (rawApply && isForbiddenJobHost(rawApply)) continue;
     const applyLink = rawApply ? readPermittedJobUrl(rawApply) : readPermittedJobUrl(rawGoogle);
     if (!applyLink) continue;
+    const canonicalApplyLink = canonicalizeJobUrl(applyLink);
 
     const rawId = String(raw.job_id || `${Date.now()}_${idx}`);
     const title = String(raw.job_title || effectiveRole);
@@ -79,7 +193,7 @@ export function normalizeJSearchJobs(
       title,
       company,
       location: loc,
-      url: applyLink,
+      url: canonicalApplyLink,
       source: 'jsearch_api',
       source_publisher: sourcePublisher,
       source_attribution_url: sourceAttributionUrl,
@@ -267,15 +381,69 @@ export async function discoverAndCacheJobs({
     discoveredJobs = generateCuratedFallbackJobs(effectiveRole, skills);
   }
 
-  // Upsert into Supabase discovered_jobs table for permanent caching and availability
+  // Upsert into Supabase discovered_jobs table while preserving existing ownership,
+  // is_msot_post, and unpublished/retired moderation status on URL conflict.
   if (discoveredJobs.length > 0) {
     try {
-      const { error: upsertErr } = await supabase
-        .from('discovered_jobs')
-        .upsert(discoveredJobs, { onConflict: 'url' });
+      const dedupedByCanonical = new Map<string, DiscoveredJob>();
+      const lookupUrls = new Set<string>();
+      for (const job of discoveredJobs) {
+        const rawUrl = job.url.trim();
+        const canonical = canonicalizeJobUrl(rawUrl);
+        if (rawUrl) lookupUrls.add(rawUrl);
+        if (canonical) lookupUrls.add(canonical);
+        const normalizedJob = canonical ? { ...job, url: canonical } : job;
+        const key = canonical || job.id;
+        if (!dedupedByCanonical.has(key)) {
+          dedupedByCanonical.set(key, normalizedJob);
+        }
+      }
 
-      if (upsertErr) {
-        console.warn('Could not upsert discovered jobs into Supabase:', upsertErr.message);
+      const uniqueIncoming = Array.from(dedupedByCanonical.values());
+      const { data: existingRows, error: existingErr } = await supabase
+        .from('discovered_jobs')
+        .select('id, url, student_id, publication_status, is_msot_post')
+        .in('url', Array.from(lookupUrls));
+
+      if (existingErr) {
+        console.warn('Could not verify existing discovered jobs before upsert:', existingErr.message);
+      } else {
+        const existingByCanonical = new Map<string, ExistingDiscoveredJobMeta>();
+        for (const row of (existingRows ?? []) as ExistingDiscoveredJobMeta[]) {
+          const key = canonicalizeJobUrl(String(row.url || ''));
+          if (key && !existingByCanonical.has(key)) {
+            existingByCanonical.set(key, row);
+          }
+        }
+
+        const newRows: DiscoveredJobWriteRow[] = [];
+        const updatedRows: DiscoveredJobWriteRow[] = [];
+        for (const job of uniqueIncoming) {
+          const existing = existingByCanonical.get(canonicalizeJobUrl(job.url));
+          if (!existing) {
+            newRows.push(job);
+          } else {
+            updatedRows.push(mergeJobRowPreservingOwnership(job, existing));
+          }
+        }
+
+        if (newRows.length > 0) {
+          const { error: insertErr } = await supabase
+            .from('discovered_jobs')
+            .upsert(newRows, { onConflict: 'url', ignoreDuplicates: true });
+          if (insertErr) {
+            console.warn('Could not insert new discovered jobs into Supabase:', insertErr.message);
+          }
+        }
+
+        if (updatedRows.length > 0) {
+          const { error: updateErr } = await supabase
+            .from('discovered_jobs')
+            .upsert(updatedRows, { onConflict: 'url' });
+          if (updateErr) {
+            console.warn('Could not update existing discovered jobs in Supabase:', updateErr.message);
+          }
+        }
       }
     } catch (dbErr) {
       console.warn('Supabase discovered_jobs upsert exception:', dbErr);

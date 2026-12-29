@@ -419,9 +419,23 @@ class SupabaseHandler:
             "updated_at",
         }
         import uuid as _uuid
-        cleaned_jobs = []
+        from src.job_discovery.aggregator import canonicalize_job_url
+
+        cleaned_by_canonical: Dict[str, Dict[str, Any]] = {}
+        lookup_urls: List[str] = []
+        seen_lookup: set[str] = set()
         for job in jobs:
             item = {k: v for k, v in job.items() if k in allowed_columns}
+            raw_url = str(item.get("url") or "").strip()
+            canonical_url = canonicalize_job_url(raw_url)
+            if raw_url and raw_url not in seen_lookup:
+                lookup_urls.append(raw_url)
+                seen_lookup.add(raw_url)
+            if canonical_url:
+                item["url"] = canonical_url
+                if canonical_url not in seen_lookup:
+                    lookup_urls.append(canonical_url)
+                    seen_lookup.add(canonical_url)
             # Ensure student_id is valid UUID string or None
             sid = item.get("student_id")
             if sid:
@@ -429,21 +443,73 @@ class SupabaseHandler:
                     item["student_id"] = str(_uuid.UUID(str(sid)))
                 except (ValueError, TypeError):
                     item["student_id"] = None
-            cleaned_jobs.append(item)
+            dedup_key = canonical_url or str(item.get("id") or len(cleaned_by_canonical))
+            cleaned_by_canonical[dedup_key] = item
+
+        cleaned_jobs = list(cleaned_by_canonical.values())
 
         saved_count = 0
         if self.is_live and self.supabase:
             try:
-                # Upsert into Supabase
-                res = (
-                    self.supabase.table("discovered_jobs")
-                    .upsert(cleaned_jobs, on_conflict="url")
-                    .execute()
-                )
+                existing_by_canonical: Dict[str, Dict[str, Any]] = {}
+                if lookup_urls:
+                    existing_res = (
+                        self.supabase.table("discovered_jobs")
+                        .select("id, url, student_id, publication_status, is_msot_post")
+                        .in_("url", lookup_urls)
+                        .execute()
+                    )
+                    for row in (existing_res.data or []):
+                        if not isinstance(row, dict):
+                            continue
+                        row_canonical = canonicalize_job_url(str(row.get("url") or ""))
+                        if row_canonical and row_canonical not in existing_by_canonical:
+                            existing_by_canonical[row_canonical] = row
+
+                new_rows: List[Dict[str, Any]] = []
+                updated_rows: List[Dict[str, Any]] = []
+                for item in cleaned_jobs:
+                    canonical_url = canonicalize_job_url(str(item.get("url") or ""))
+                    existing = existing_by_canonical.get(canonical_url)
+                    if not existing:
+                        new_rows.append(item)
+                        continue
+
+                    preserved = dict(item)
+                    if existing.get("id"):
+                        preserved["id"] = existing["id"]
+                    if existing.get("url"):
+                        preserved["url"] = existing["url"]
+                    # Never overwrite existing ownership or allow student ingestion to claim global MSOT posts.
+                    if existing.get("student_id") is not None or existing.get("is_msot_post") is True:
+                        preserved["student_id"] = existing.get("student_id")
+                    if existing.get("is_msot_post") is True:
+                        preserved["is_msot_post"] = True
+                    existing_status = str(existing.get("publication_status") or "").strip().lower()
+                    if existing_status in {"unpublished", "retired"}:
+                        preserved["publication_status"] = existing_status
+                    updated_rows.append(preserved)
+
+                total_saved = 0
+                if new_rows:
+                    insert_res = (
+                        self.supabase.table("discovered_jobs")
+                        .upsert(new_rows, on_conflict="url", ignore_duplicates=True)
+                        .execute()
+                    )
+                    total_saved += len(insert_res.data) if insert_res.data is not None else len(new_rows)
+                if updated_rows:
+                    update_res = (
+                        self.supabase.table("discovered_jobs")
+                        .upsert(updated_rows, on_conflict="url")
+                        .execute()
+                    )
+                    total_saved += len(update_res.data) if update_res.data is not None else len(updated_rows)
+
                 return {
                     "success": True,
                     "source": "supabase",
-                    "count": len(res.data) if res.data else len(cleaned_jobs),
+                    "count": total_saved,
                 }
             except Exception as e:
                 logger.error(f"Error upserting jobs into Supabase: {e}")
@@ -465,7 +531,18 @@ class SupabaseHandler:
                     if raw_sid is not None and str(raw_sid).strip()
                     else None
                 )
+                canonical_url = canonicalize_job_url(str(job.get("url") or ""))
+                sqlite_url = canonical_url or job.get("url")
+                sqlite_id = job.get("id")
                 try:
+                    existing_row = cur.execute(
+                        "SELECT id, student_id FROM discovered_jobs WHERE url = ?",
+                        (sqlite_url,),
+                    ).fetchone()
+                    if existing_row:
+                        sqlite_id = existing_row[0]
+                        if existing_row[1] is not None:
+                            sqlite_student_id = existing_row[1]
                     cur.execute(
                         """
                         INSERT OR REPLACE INTO discovered_jobs (
@@ -481,12 +558,12 @@ class SupabaseHandler:
                         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         (
-                            job.get("id"),
+                            sqlite_id,
                             sqlite_student_id,
                             job.get("title"),
                             job.get("company"),
                             job.get("location"),
-                            job.get("url"),
+                            sqlite_url,
                             job.get("source"),
                             json.dumps(job.get("matched_skills", [])),
                             job.get("relevance_score", 0.0),
