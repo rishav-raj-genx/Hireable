@@ -148,7 +148,7 @@ def test_fetch_github_data_sanitizes_full_url(monkeypatch) -> None:
             public_repos=5,
             followers=10,
             following=5,
-            get_repos=lambda: [],
+            get_repos=lambda sort="updated": [],
         )
         return mock_user
 
@@ -158,6 +158,8 @@ def test_fetch_github_data_sanitizes_full_url(monkeypatch) -> None:
     assert called_username == ["rishav-raj-genx"]
     assert result["username"] == "rishav-raj-genx"
     assert result["public_repos"] == 5
+    assert result["repositories_inspected"] == 0
+    assert "reason" not in result
 
 
 def test_monorepo_nested_tests_detected_and_weak_false_positives_rejected(monkeypatch) -> None:
@@ -673,6 +675,311 @@ def test_personal_contribution_edge_cases_and_org_cache_isolation(monkeypatch) -
     assert bob_profile["personal_contribution_status"] == "missing"
     assert bob_profile["has_demo_urls"] is True
     assert bob_profile["demo_url_status"] == "present"
+
+
+def test_rate_limits_set_flag_and_avoid_zero_scoring(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from github import Github, GithubException
+    from ai_reviewer import ReviewBackendError, evaluate_github
+    from github_service import clear_github_caches, fetch_github_data
+    import main
+
+    clear_github_caches()
+
+    # 1. Cold 403 on get_user sets rate_limited=True and avoids scoring as 0.
+    def _mock_403(self, username: str):
+        raise GithubException(403, {"message": "API rate limit exceeded"}, {})
+
+    monkeypatch.setattr(Github, "get_user", _mock_403)
+    limited = fetch_github_data("limited_user", force_refresh=True)
+    assert limited["rate_limited"] is True
+    assert limited["score"] is None
+    assert limited["average_code_quality_score"] is None
+    assert "rate limit" in str(limited["reason"]).lower()
+
+    # 2. evaluate_github raises ReviewBackendError rather than scoring a rate-limited empty payload as 0.
+    try:
+        evaluate_github(limited)
+        raise AssertionError("Expected ReviewBackendError for rate-limited empty payload")
+    except ReviewBackendError as exc:
+        assert "rate limit" in str(exc).lower()
+
+    # 3. GET /review/github/{username} surfaces HTTP 429 on rate-limited empty payloads.
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-secret-91")
+    client = TestClient(main.app)
+    res = client.get(
+        "/review/github/limited_user",
+        headers={"Authorization": "Bearer test-secret-91"},
+    )
+    assert res.status_code == 429
+    assert "rate limit" in res.json()["detail"].lower()
+
+    # 4. Mid-inspection 403 sets repo/profile rate_limited=True and code_quality_score=None (not 0).
+    clear_github_caches()
+    mid_repo = SimpleNamespace(
+        owner=SimpleNamespace(login="miduser"),
+        name="blocked-repo",
+        full_name="miduser/blocked-repo",
+        description="Blocked during inspection",
+        language="Python",
+        homepage=None,
+        stargazers_count=0,
+        forks_count=0,
+        fork=False,
+        pushed_at=None,
+        get_readme=lambda: (_ for _ in ()).throw(GithubException(403, {"message": "rate limit"}, {})),
+        get_contents=lambda path: (_ for _ in ()).throw(GithubException(403, {"message": "rate limit"}, {})),
+        get_topics=lambda: [],
+    )
+    monkeypatch.setattr(
+        Github,
+        "get_user",
+        lambda self, username: SimpleNamespace(
+            login=username,
+            name="Mid User",
+            bio="",
+            public_repos=1,
+            followers=0,
+            following=0,
+            get_repos=lambda sort="updated": [mid_repo],
+        ),
+    )
+    mid_profile = fetch_github_data("miduser", force_refresh=True)
+    assert mid_profile["rate_limited"] is True
+    assert mid_profile["average_code_quality_score"] is None
+    assert mid_profile["repositories"][0]["rate_limited"] is True
+    assert mid_profile["repositories"][0]["repo_status"] == "uninspected"
+    assert mid_profile["repositories"][0]["readme_status"] == "uninspected"
+    assert mid_profile["repositories"][0]["code_quality_score"] is None
+    assert "miduser/blocked-repo" not in __import__("github_service")._REPO_CACHE
+
+
+def test_empty_repo_409_distinguished_from_missing_files_and_bad_get_repos_surfaces_error(monkeypatch) -> None:
+    from github import Github, GithubException
+    from ai_reviewer import evaluate_github
+    from github_service import clear_github_caches, fetch_github_data
+
+    monkeypatch.setenv("LLM_PROVIDER", "static")
+    clear_github_caches()
+
+    def _raise_409(*_args, **_kwargs):
+        raise GithubException(409, {"message": "Git Repository is empty."}, {})
+
+    empty_repo = SimpleNamespace(
+        owner=SimpleNamespace(login="emptyuser"),
+        name="blank-repo",
+        full_name="emptyuser/blank-repo",
+        description="Freshly created empty repo",
+        language=None,
+        homepage=None,
+        stargazers_count=0,
+        forks_count=0,
+        fork=False,
+        pushed_at=None,
+        get_readme=lambda: (_ for _ in ()).throw(GithubException(409, {"message": "Git Repository is empty."}, {})),
+        get_contents=_raise_409,
+        get_commits=_raise_409,
+        get_topics=lambda: [],
+    )
+    monkeypatch.setattr(
+        Github,
+        "get_user",
+        lambda self, username: SimpleNamespace(
+            login=username,
+            name="Empty User",
+            bio="",
+            public_repos=1,
+            followers=0,
+            following=0,
+            get_repos=lambda sort="updated": [empty_repo],
+        ),
+    )
+
+    profile = fetch_github_data("emptyuser", force_refresh=True)
+    assert profile["rate_limited"] is False
+    assert profile["average_code_quality_score"] is None
+    repo = profile["repositories"][0]
+    assert repo["is_empty"] is True
+    assert repo["repo_status"] == "empty"
+    assert repo["readme_status"] == "empty"
+    assert repo["tests_status"] == "empty"
+    assert repo["ci_status"] == "empty"
+    assert repo["diagram_status"] == "empty"
+    assert repo["personal_contribution_status"] == "empty"
+    assert repo["code_quality_score"] is None
+    assert repo["inspection_errors"] == []
+
+    review = evaluate_github(profile, target_role="Backend Engineer")
+    assert any("empty Git repository" in f.evidence for f in review.findings)
+    assert not any("README.md missing at repository root" in f.evidence for f in review.findings)
+
+    # Broken get_repos signature (missing sort parameter) surfaces error instead of silently returning 0 repos.
+    clear_github_caches()
+    monkeypatch.setattr(
+        Github,
+        "get_user",
+        lambda self, username: SimpleNamespace(
+            login=username,
+            name="Broken Mock",
+            bio="",
+            public_repos=3,
+            followers=0,
+            following=0,
+            get_repos=lambda: [],
+        ),
+    )
+    broken = fetch_github_data("broken_mock", force_refresh=True)
+    assert broken["score"] is None
+    assert "Repository listing failed" in str(broken["reason"])
+
+
+def test_single_repo_url_inspects_owner_repo_directly_and_handles_private_and_renamed(monkeypatch) -> None:
+    from github import Github
+    from github_service import clear_github_caches, fetch_github_data
+    from main import _normalize_github_target
+
+    clear_github_caches()
+    requested_repos: list[str] = []
+
+    def _fail_get_user(self, username: str):
+        raise AssertionError(f"get_user must not be called for single-repo URL (got {username})")
+
+    def _mock_get_repo(self, full_name: str):
+        requested_repos.append(full_name)
+        if full_name == "octocat/private-repo":
+            return SimpleNamespace(
+                owner=SimpleNamespace(login="octocat"),
+                name="private-repo",
+                full_name="octocat/private-repo",
+                private=True,
+            )
+        # Simulate GitHub redirecting renamed repo old-name -> canonical-name
+        return SimpleNamespace(
+            owner=SimpleNamespace(login="octocat"),
+            name="new-hello-world",
+            full_name="octocat/new-hello-world",
+            html_url="https://github.com/octocat/new-hello-world",
+            description="Renamed repo",
+            language="Python",
+            homepage="https://hello.example.com",
+            default_branch="main",
+            private=False,
+            stargazers_count=50,
+            forks_count=3,
+            fork=False,
+            pushed_at=None,
+            updated_at=None,
+            get_readme=lambda: SimpleNamespace(decoded_content=b"# Hello\n## Setup\nRun `uv run pytest`."),
+            get_contents=lambda path: [],
+            get_topics=lambda: [],
+        )
+
+    monkeypatch.setattr(Github, "get_user", _fail_get_user)
+    monkeypatch.setattr(Github, "get_repo", _mock_get_repo)
+
+    assert _normalize_github_target("https://github.com/octocat/hello-world") == "https://github.com/octocat/hello-world"
+    assert _normalize_github_target("https://github.com/octocat") == "octocat"
+
+    result = fetch_github_data("https://github.com/octocat/hello-world", force_refresh=True)
+    assert requested_repos == ["octocat/hello-world"]
+    assert result["inspection_mode"] == "repository"
+    assert result["target_repository"] == "octocat/new-hello-world"
+    assert result["repositories_inspected"] == 1
+    assert result["repositories"][0]["full_name"] == "octocat/new-hello-world"
+    assert result["repositories"][0]["is_pinned"] is False
+
+    private_result = fetch_github_data("https://github.com/octocat/private-repo", force_refresh=True)
+    assert private_result["score"] is None
+    assert "public" in str(private_result["reason"]).lower()
+
+
+def test_stars_do_not_imply_pinned_and_forks_are_not_blindly_halved(monkeypatch) -> None:
+    from ai_reviewer import evaluate_github
+
+    monkeypatch.setenv("LLM_PROVIDER", "static")
+
+    class PopularUnpinnedRepo:
+        owner = SimpleNamespace(login="dev")
+        name = "popular-unpinned"
+        full_name = "dev/popular-unpinned"
+        description = "Many stars but not pinned"
+        language = "Python"
+        stargazers_count = 500
+        forks_count = 20
+        fork = False
+
+        @staticmethod
+        def get_readme():
+            return SimpleNamespace(decoded_content=b"# Popular\n## Setup\nRun `uv run pytest`.")
+
+        @staticmethod
+        def get_contents(path: str):
+            return []
+
+        @staticmethod
+        def get_topics():
+            return ["python"]
+
+    data = _inspect_repository(cast(Repository, PopularUnpinnedRepo()))
+    assert data["stars"] == 500
+    assert data["is_pinned"] is False
+
+    def _repo_dict(
+        name: str,
+        *,
+        is_fork: bool,
+        contribution_status: str | None = None,
+        commits_inspected: int = 0,
+    ) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "name": name,
+            "description": "Production service",
+            "has_readme": True,
+            "readme_length": 400,
+            "has_setup_instructions": True,
+            "is_fork": is_fork,
+            "days_since_push": 3,
+            "structure": {
+                "has_source_directory": True,
+                "has_dependency_manifest": True,
+                "has_tests": True,
+                "has_ci_workflow": True,
+                "has_architecture_diagram": True,
+            },
+            "has_unit_tests": True,
+            "has_ci_cd": True,
+            "has_architecture_diagram": True,
+            "commits_inspected": commits_inspected,
+        }
+        if contribution_status is not None:
+            payload["personal_contribution_status"] = contribution_status
+        return payload
+
+    def _eval(repos: list[dict[str, object]]):
+        return evaluate_github(
+            {
+                "username": "forkdev",
+                "has_pinned_repos": False,
+                "has_recent_commit_activity": True,
+                "has_committed_secrets": False,
+                "average_code_quality_score": 90,
+                "repositories": repos,
+            },
+            target_role="Backend Engineer",
+        )
+
+    original = _eval([_repo_dict("orig", is_fork=False)])
+    contributed_fork = _eval([_repo_dict("forked", is_fork=True, contribution_status="present", commits_inspected=4)])
+    uninspected_fork = _eval([_repo_dict("forked-unknown", is_fork=True)])
+    unmodified_fork = _eval([_repo_dict("untouched-fork", is_fork=True, contribution_status="missing", commits_inspected=5)])
+
+    assert original.score >= 85
+    assert contributed_fork.score == original.score
+    assert uninspected_fork.score == original.score
+    assert unmodified_fork.score == 0
+    assert any("fork" in f.evidence.lower() and "0 of 5" in f.evidence for f in unmodified_fork.findings)
+    assert not any(">=3 stars" in f.evidence for f in original.findings)
+
 
 
 

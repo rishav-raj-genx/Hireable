@@ -37,6 +37,7 @@ from github_service import (
     extract_github_username,
     fetch_github_data,
     fetch_github_repo,
+    parse_github_repo_url,
 )
 from leetcode_service import extract_leetcode_username, fetch_leetcode_stats
 
@@ -44,6 +45,15 @@ logger = logging.getLogger("profile_review_api")
 logging.basicConfig(level=logging.INFO)
 
 MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024
+
+
+def _normalize_github_target(url_or_username: str | None) -> str:
+    raw = (url_or_username or "").strip()
+    if not raw:
+        return ""
+    if parse_github_repo_url(raw) is not None:
+        return raw
+    return extract_github_username(raw)
 
 
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -486,7 +496,12 @@ def review_github(
 ) -> GithubReview:
     try:
         data = fetch_github_data(username)
-        if "reason" in data and data.get("score") == 0 and not data.get("repositories"):
+        if data.get("rate_limited") and not data.get("repositories"):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(data.get("reason") or "GitHub API rate limit exceeded."),
+            )
+        if "reason" in data and data.get("score") in (0, None) and not data.get("repositories"):
             reason_str = str(data.get("reason", "Link invalid or service unreachable"))
             raw_fetched_at = data.get("fetched_at")
             return GithubReview(
@@ -510,6 +525,8 @@ def review_github(
                 cache_hit=bool(data.get("cache_hit", False)),
             )
         return evaluate_github(data, target_role=target_role)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except GithubException as exc:
@@ -638,13 +655,15 @@ async def _evaluate_github_pillar(
     target_role: str | None = None,
 ) -> tuple[GithubReview | None, str | None]:
     """Evaluates GitHub pillar concurrently with graceful degradation."""
-    clean_username = extract_github_username(github_username)
+    clean_username = _normalize_github_target(github_username)
     if not clean_username:
         return None, None
 
     try:
         github_data = await asyncio.to_thread(fetch_github_data, clean_username, force_refresh=force_refresh)
-        if "reason" in github_data and github_data.get("score") == 0 and not github_data.get("repositories"):
+        if github_data.get("rate_limited") and not github_data.get("repositories"):
+            return None, str(github_data.get("reason") or "GitHub API rate limit exceeded.")
+        if "reason" in github_data and github_data.get("score") in (0, None) and not github_data.get("repositories"):
             reason_msg = str(github_data.get("reason", "Link invalid or service unreachable"))
             raw_fetched_at = github_data.get("fetched_at")
             return (
@@ -1096,7 +1115,7 @@ async def analyze_profile(
         logger.info("Forced profile refresh requested; bypassing all persisted analysis results.")
 
     try:
-        clean_github = extract_github_username(github_username)
+        clean_github = _normalize_github_target(github_username)
         clean_leetcode = extract_leetcode_username(leetcode_url) or (leetcode_url or "").strip()
 
         pre_extracted_resume, pre_resume_error, resume_context = await _prepare_resume_context(resume)
@@ -1164,7 +1183,7 @@ async def analyze_profile_stream(
     if force_refresh:
         logger.info("Forced streaming profile refresh requested; bypassing persisted analysis results.")
 
-    clean_github = extract_github_username(github_username)
+    clean_github = _normalize_github_target(github_username)
     clean_leetcode = extract_leetcode_username(leetcode_url) or (leetcode_url or "").strip()
 
     # Read uploaded files before entering StreamingResponse so Starlette never closes them mid-stream.

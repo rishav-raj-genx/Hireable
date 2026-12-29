@@ -492,6 +492,15 @@ def _evaluate_demo_url(repository: object) -> tuple[str | None, bool, str]:
     return sanitized, True, "present"
 
 
+def _is_rate_limit_exception(exc: BaseException) -> bool:
+    if isinstance(exc, RateLimitExceededException):
+        return True
+    status_code = getattr(exc, "status", None)
+    if status_code in (403, 429):
+        return True
+    return "rate limit" in str(exc).lower()
+
+
 def _aggregate_check_status(
     repositories: list[dict[str, object]],
     status_key: str,
@@ -504,7 +513,7 @@ def _aggregate_check_status(
     statuses: list[str] = []
     for repo in repositories:
         raw_status = repo.get(status_key)
-        if isinstance(raw_status, str) and raw_status in ("present", "missing", "uninspected"):
+        if isinstance(raw_status, str) and raw_status in ("present", "missing", "uninspected", "empty"):
             statuses.append(raw_status)
         else:
             statuses.append("present" if bool(repo.get(bool_key)) else "missing")
@@ -512,7 +521,9 @@ def _aggregate_check_status(
         return "present"
     if "uninspected" in statuses:
         return "uninspected"
-    return "missing"
+    if "missing" in statuses:
+        return "missing"
+    return "empty"
 
 
 def _aggregate_demo_url_status(
@@ -663,7 +674,7 @@ def _clone_repo_result(
     cloned["description"] = description
     cloned["language"] = language
     cloned["is_fork"] = is_fork
-    cloned["is_pinned"] = bool((pinned_names and repo_name_str in pinned_names) or entry.has_pinned_topic or stars >= 3)
+    cloned["is_pinned"] = bool((pinned_names and repo_name_str in pinned_names) or entry.has_pinned_topic)
 
     pushed_dt = _parse_iso_datetime(entry.pushed_at)
     if pushed_dt is not None:
@@ -754,6 +765,8 @@ def _inspect_repository_with_meta(
     inspection_errors: list[str] = []
     readme_text = ""
     had_fetch_error = False
+    repo_rate_limited = False
+    is_empty_repo = False
     contents_digest: str | None = None
     head_sha: str | None = None
     structure_failed = False
@@ -767,10 +780,17 @@ def _inspect_repository_with_meta(
         readme_length = len(readme_text)
     except UnknownObjectException:
         readme_status = "missing"
-    except GithubException as exc:
-        readme_status = "uninspected"
-        had_fetch_error = True
-        inspection_errors.append(f"README check failed: {getattr(exc, 'status', 'error')}")
+    except (RateLimitExceededException, GithubException) as exc:
+        status_code = getattr(exc, "status", None)
+        if status_code == 409:
+            is_empty_repo = True
+            readme_status = "empty"
+        else:
+            if _is_rate_limit_exception(exc):
+                repo_rate_limited = True
+            readme_status = "uninspected"
+            had_fetch_error = True
+            inspection_errors.append(f"README check failed: {status_code or 'error'}")
     except Exception as exc:
         readme_status = "uninspected"
         had_fetch_error = True
@@ -792,18 +812,29 @@ def _inspect_repository_with_meta(
                 top_level_directories.append(item_name)
             else:
                 top_level_files.append(item_name)
-    except GithubException as exc:
-        structure_failed = True
-        had_fetch_error = True
-        inspection_errors.append(f"Structure check failed: {getattr(exc, 'status', 'error')}")
+    except (RateLimitExceededException, GithubException) as exc:
+        status_code = getattr(exc, "status", None)
+        if status_code == 409:
+            is_empty_repo = True
+            contents_digest = _compute_contents_digest([])
+        else:
+            if _is_rate_limit_exception(exc):
+                repo_rate_limited = True
+            structure_failed = True
+            had_fetch_error = True
+            inspection_errors.append(f"Structure check failed: {status_code or 'error'}")
     except Exception as exc:
         structure_failed = True
         had_fetch_error = True
         inspection_errors.append(f"Structure check failed: {type(exc).__name__}")
 
+    if is_empty_repo and not has_readme and readme_status == "missing":
+        readme_status = "empty"
+
     sub_contents_cache: dict[str, list[object]] = {}
 
     def _get_dir_contents(path: str) -> tuple[list[object] | None, str | None]:
+        nonlocal repo_rate_limited
         if path in sub_contents_cache:
             return sub_contents_cache[path], None
         try:
@@ -815,8 +846,13 @@ def _inspect_repository_with_meta(
             sub_contents_cache[path] = []
             return [], None
         except (RateLimitExceededException, GithubException) as exc:
-            status = getattr(exc, "status", "error")
-            return None, str(status)
+            status = getattr(exc, "status", None)
+            if status == 409:
+                sub_contents_cache[path] = []
+                return [], None
+            if _is_rate_limit_exception(exc):
+                repo_rate_limited = True
+            return None, str(status or "error")
         except Exception as exc:
             return None, type(exc).__name__
 
@@ -825,8 +861,13 @@ def _inspect_repository_with_meta(
     lower_to_dir = {name.lower(): name for name in top_level_directories}
 
     has_tests = False
-    tests_status = "uninspected" if structure_failed else "missing"
-    if not structure_failed:
+    if structure_failed:
+        tests_status = "uninspected"
+    elif is_empty_repo:
+        tests_status = "empty"
+    else:
+        tests_status = "missing"
+    if not structure_failed and not is_empty_repo:
         if (normalized_directories & TEST_DIRECTORIES) or any(
             _is_test_filename(name) for name in top_level_files
         ):
@@ -911,7 +952,6 @@ def _inspect_repository_with_meta(
     is_pinned = bool(
         (pinned_names and repo_name in pinned_names)
         or has_pinned_topic
-        or stars >= 3
     )
 
     # 2. Recent Commit Activity Check (last 90 days)
@@ -1001,6 +1041,8 @@ def _inspect_repository_with_meta(
                 commits_checked = True
                 commits_inspected = 0
             else:
+                if _is_rate_limit_exception(exc):
+                    repo_rate_limited = True
                 commits_failed = True
                 had_fetch_error = True
                 inspection_errors.append(f"Commit check failed: {status_code or 'error'}")
@@ -1013,6 +1055,8 @@ def _inspect_repository_with_meta(
         personal_contribution_status = "uninspected"
     elif has_personal_contribution:
         personal_contribution_status = "present"
+    elif is_empty_repo and commits_inspected == 0:
+        personal_contribution_status = "empty"
     elif commits_inspected == 0 or commits_with_author_login == commits_inspected:
         personal_contribution_status = "missing"
     else:
@@ -1027,6 +1071,9 @@ def _inspect_repository_with_meta(
     if readme_status == "uninspected":
         has_architecture_diagram = False
         diagram_status = "uninspected"
+    elif is_empty_repo and not has_readme:
+        has_architecture_diagram = False
+        diagram_status = "empty"
     else:
         has_architecture_diagram = _has_architecture_diagram(readme_text) if has_readme else False
         diagram_status = "present" if has_architecture_diagram else "missing"
@@ -1059,8 +1106,13 @@ def _inspect_repository_with_meta(
     has_license = any("license" in f.lower() for f in top_level_files)
 
     has_ci = False
-    ci_status = "uninspected" if structure_failed else "missing"
-    if not structure_failed:
+    if structure_failed:
+        ci_status = "uninspected"
+    elif is_empty_repo:
+        ci_status = "empty"
+    else:
+        ci_status = "missing"
+    if not structure_failed and not is_empty_repo:
         if normalized_files & CI_CONFIG_FILES:
             has_ci = True
             ci_status = "present"
@@ -1208,22 +1260,31 @@ def _inspect_repository_with_meta(
         else:
             code_readability_comments.append("No source directory detected to evaluate code readability.")
 
-    code_quality_score = 0
-    if has_source_dir:
-        code_quality_score += 20
-    if has_manifest:
-        code_quality_score += 20
-    if has_tests:
-        code_quality_score += 20
-    if has_linter:
-        code_quality_score += 15
-    if has_ci:
-        code_quality_score += 10
-    if has_license:
-        code_quality_score += 5
-    if avg_readability >= 70:
-        code_quality_score += 10
-    code_quality_score = min(100, code_quality_score)
+    code_quality_score: int | None
+    if structure_failed or repo_rate_limited:
+        repo_status = "uninspected"
+        code_quality_score = None
+    elif is_empty_repo:
+        repo_status = "empty"
+        code_quality_score = None
+    else:
+        repo_status = "inspected"
+        score_total = 0
+        if has_source_dir:
+            score_total += 20
+        if has_manifest:
+            score_total += 20
+        if has_tests:
+            score_total += 20
+        if has_linter:
+            score_total += 15
+        if has_ci:
+            score_total += 10
+        if has_license:
+            score_total += 5
+        if avg_readability >= 70:
+            score_total += 10
+        code_quality_score = min(100, score_total)
 
     owner = _extract_repo_owner(repository)
     raw_full_name = getattr(repository, "full_name", None)
@@ -1280,6 +1341,9 @@ def _inspect_repository_with_meta(
         "code_readability_comments": code_readability_comments,
         "source_files_analyzed": len(source_files_analyzed),
         "code_quality_score": code_quality_score,
+        "repo_status": repo_status,
+        "is_empty": is_empty_repo,
+        "rate_limited": repo_rate_limited,
         "has_readme": has_readme,
         "readme_status": readme_status,
         "readme_length": readme_length,
@@ -1307,6 +1371,7 @@ def _inspect_repository_with_meta(
         "contents_digest": contents_digest,
         "has_pinned_topic": has_pinned_topic,
         "had_fetch_error": had_fetch_error,
+        "rate_limited": repo_rate_limited,
     }
     return repo_data, meta
 
@@ -1322,9 +1387,12 @@ def _base_github_error_profile(
     username: str,
     reason: str = "GitHub profile not found or invalid username.",
     *,
+    rate_limited: bool = False,
+    score: int | None = 0,
     fetched_at: str | None = None,
     cache_hit: bool = False,
 ) -> dict[str, object]:
+    effective_score: int | None = None if rate_limited else score
     return {
         "username": username,
         "name": None,
@@ -1334,7 +1402,7 @@ def _base_github_error_profile(
         "following": 0,
         "repositories": [],
         "repositories_inspected": 0,
-        "rate_limited": False,
+        "rate_limited": rate_limited,
         "has_pinned_repos": False,
         "has_recent_commit_activity": False,
         "has_committed_secrets": False,
@@ -1348,8 +1416,8 @@ def _base_github_error_profile(
         "personal_contribution_status": "uninspected",
         "has_demo_urls": False,
         "demo_url_status": "uninspected",
-        "average_code_quality_score": 0,
-        "score": 0,
+        "average_code_quality_score": effective_score,
+        "score": effective_score,
         "reason": reason,
         "error": reason,
         "fetched_at": fetched_at or _utc_now_iso(),
@@ -1776,11 +1844,12 @@ def _resolve_repository_with_cache(
     )
     had_fetch_error = bool(meta.get("had_fetch_error", False))
     has_pinned_topic = bool(meta.get("has_pinned_topic", False))
+    repo_rate_limited = bool(meta.get("rate_limited", False))
 
     repo_data["fetched_at"] = now_iso
     repo_data["cache_hit"] = False
 
-    if not had_fetch_error:
+    if not had_fetch_error and not repo_rate_limited:
         entry = _RepoCacheEntry(
             data=copy.deepcopy(repo_data),
             fetched_at=now_iso,
@@ -1796,7 +1865,7 @@ def _resolve_repository_with_cache(
         )
         _lru_set(_REPO_CACHE, repo_key, entry, _REPO_CACHE_MAX_SIZE)
 
-    return repo_data, False, False
+    return repo_data, False, repo_rate_limited
 
 
 def _copy_profile_response(profile: dict[str, object], *, cache_hit: bool, rate_limited: bool | None = None) -> dict[str, object]:
@@ -1807,12 +1876,201 @@ def _copy_profile_response(profile: dict[str, object], *, cache_hit: bool, rate_
     return copied
 
 
+def _build_profile_summary_fields(
+    repositories: list[dict[str, object]],
+    *,
+    rate_limited: bool,
+) -> dict[str, object]:
+    empty_status = "uninspected" if rate_limited else "missing"
+    quality_values = [
+        score
+        for r in repositories
+        if isinstance((score := r.get("code_quality_score")), int) and not isinstance(score, bool)
+    ]
+    avg_code_quality: int | None
+    if quality_values:
+        avg_code_quality = round(sum(quality_values) / len(quality_values))
+    elif repositories:
+        avg_code_quality = None
+    else:
+        avg_code_quality = None if rate_limited else 0
+
+    return {
+        "has_pinned_repos": any(bool(r.get("is_pinned")) for r in repositories),
+        "has_recent_commit_activity": any(bool(r.get("has_recent_activity")) for r in repositories),
+        "has_committed_secrets": any(bool(r.get("has_committed_secrets")) for r in repositories),
+        "has_unit_tests": any(bool(r.get("has_unit_tests")) for r in repositories),
+        "tests_status": _aggregate_check_status(
+            repositories, "tests_status", "has_unit_tests", fallback_empty=empty_status
+        ),
+        "has_ci_cd": any(bool(r.get("has_ci_cd")) for r in repositories),
+        "ci_status": _aggregate_check_status(
+            repositories, "ci_status", "has_ci_cd", fallback_empty=empty_status
+        ),
+        "has_architecture_diagrams": any(bool(r.get("has_architecture_diagram")) for r in repositories),
+        "diagram_status": _aggregate_check_status(
+            repositories, "diagram_status", "has_architecture_diagram", fallback_empty=empty_status
+        ),
+        "has_personal_contributions": any(bool(r.get("has_personal_contribution")) for r in repositories),
+        "personal_contribution_status": _aggregate_check_status(
+            repositories,
+            "personal_contribution_status",
+            "has_personal_contribution",
+            fallback_empty=empty_status,
+        ),
+        "has_demo_urls": any(bool(r.get("has_demo_url")) for r in repositories),
+        "demo_url_status": _aggregate_demo_url_status(repositories, fallback_empty=empty_status),
+        "average_code_quality_score": avg_code_quality,
+    }
+
+
+def _fetch_single_repo_profile(
+    owner_slug: str,
+    repo_slug: str,
+    *,
+    force_refresh: bool,
+    now_utc: datetime,
+    now_ts: float,
+    now_iso: str,
+) -> dict[str, object]:
+    target_label = f"{owner_slug}/{repo_slug}"
+    cache_key = f"repo:{target_label}".lower()
+    cached_profile = _lru_get(_PROFILE_CACHE, cache_key)
+
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    github = Github(auth=Auth.Token(token)) if token else Github()
+    try:
+        try:
+            repository = _get_repo_with_retry(github, target_label)
+        except UnknownObjectException:
+            return _base_github_error_profile(
+                target_label,
+                f"GitHub repository '{target_label}' not found or is private.",
+                fetched_at=now_iso,
+            )
+        except (RateLimitExceededException, GithubException) as exc:
+            status_code = getattr(exc, "status", None)
+            if status_code == 404 or "not found" in str(exc).lower():
+                return _base_github_error_profile(
+                    target_label,
+                    f"GitHub repository '{target_label}' not found or is private.",
+                    fetched_at=now_iso,
+                )
+            is_rate_limit = _is_rate_limit_exception(exc)
+            if cached_profile is not None:
+                return _copy_profile_response(cached_profile, cache_hit=True, rate_limited=is_rate_limit)
+            if is_rate_limit:
+                return _base_github_error_profile(
+                    target_label,
+                    "GitHub API rate limit exceeded.",
+                    rate_limited=True,
+                    fetched_at=now_iso,
+                )
+            return _base_github_error_profile(
+                target_label,
+                f"Link invalid or service unreachable: {exc}",
+                score=None,
+                fetched_at=now_iso,
+            )
+        except Exception as exc:
+            if cached_profile is not None:
+                return _copy_profile_response(cached_profile, cache_hit=True)
+            return _base_github_error_profile(
+                target_label,
+                f"Link invalid or service unreachable: GitHub connection error: {exc}",
+                score=None,
+                fetched_at=now_iso,
+            )
+
+        if bool(getattr(repository, "private", False)):
+            return _base_github_error_profile(
+                target_label,
+                "Only public GitHub repositories can be inspected.",
+                score=None,
+                fetched_at=now_iso,
+            )
+
+        canonical_owner = _extract_repo_owner(repository, owner_slug) or owner_slug
+        try:
+            repo_result, repo_hit, repo_rate_limited = _resolve_repository_with_cache(
+                canonical_owner,
+                repository,
+                set(),
+                now_utc,
+                now_ts,
+                now_iso,
+                force_refresh=force_refresh,
+            )
+        except (RateLimitExceededException, GithubException) as exc:
+            if _is_rate_limit_exception(exc):
+                if cached_profile is not None:
+                    return _copy_profile_response(cached_profile, cache_hit=True, rate_limited=True)
+                return _base_github_error_profile(
+                    target_label,
+                    "GitHub API rate limit exceeded.",
+                    rate_limited=True,
+                    fetched_at=now_iso,
+                )
+            return _base_github_error_profile(
+                target_label,
+                f"Repository inspection failed: {exc}",
+                score=None,
+                fetched_at=now_iso,
+            )
+        except Exception as exc:
+            return _base_github_error_profile(
+                target_label,
+                f"Repository inspection failed: {type(exc).__name__}: {exc}",
+                score=None,
+                fetched_at=now_iso,
+            )
+
+        repositories = [repo_result]
+        summary = _build_profile_summary_fields(repositories, rate_limited=repo_rate_limited)
+        canonical_full_name = _safe_str_or_none(repo_result.get("full_name")) or target_label
+        result: dict[str, object] = {
+            "username": canonical_owner,
+            "target_repository": canonical_full_name,
+            "inspection_mode": "repository",
+            "name": None,
+            "bio": None,
+            "public_repos": 1,
+            "followers": 0,
+            "following": 0,
+            "repositories": repositories,
+            "repositories_inspected": 1,
+            "rate_limited": repo_rate_limited,
+            **summary,
+            "fetched_at": str(repo_result.get("fetched_at") or now_iso) if repo_hit else now_iso,
+            "cache_hit": repo_hit,
+            "repos_cache_hits": 1 if repo_hit else 0,
+            "repos_refreshed": 0 if repo_hit else 1,
+        }
+        if not repo_rate_limited and repo_result.get("repo_status") != "uninspected":
+            _lru_set(_PROFILE_CACHE, cache_key, copy.deepcopy(result), _PROFILE_CACHE_MAX_SIZE)
+        return result
+    finally:
+        github.close()
+
+
 def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, object]:
-    clean_username = extract_github_username(username)
-    normalized_username = clean_username.strip().lower()
     now_utc = datetime.now(timezone.utc)
     now_ts = time.time()
     now_iso = now_utc.isoformat()
+
+    repo_target = parse_github_repo_url(username)
+    if repo_target is not None:
+        return _fetch_single_repo_profile(
+            repo_target[0],
+            repo_target[1],
+            force_refresh=force_refresh,
+            now_utc=now_utc,
+            now_ts=now_ts,
+            now_iso=now_iso,
+        )
+
+    clean_username = extract_github_username(username)
+    normalized_username = clean_username.strip().lower()
     if not normalized_username:
         return _base_github_error_profile(username or "unknown", "GitHub profile not found or invalid username.", fetched_at=now_iso)
 
@@ -1829,22 +2087,39 @@ def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, o
             status_code = getattr(exc, "status", None)
             if status_code == 404 or "not found" in str(exc).lower():
                 return _base_github_error_profile(normalized_username, "GitHub profile not found or invalid username.", fetched_at=now_iso)
-            is_rate_limit = status_code in (403, 429) or "rate limit" in str(exc).lower()
+            is_rate_limit = _is_rate_limit_exception(exc)
             if cached_profile is not None:
                 return _copy_profile_response(cached_profile, cache_hit=True, rate_limited=is_rate_limit)
             if is_rate_limit:
-                return _base_github_error_profile(normalized_username, "GitHub API rate limit exceeded.", fetched_at=now_iso)
-            return _base_github_error_profile(normalized_username, f"Link invalid or service unreachable: {str(exc)}", fetched_at=now_iso)
+                return _base_github_error_profile(
+                    normalized_username,
+                    "GitHub API rate limit exceeded.",
+                    rate_limited=True,
+                    fetched_at=now_iso,
+                )
+            return _base_github_error_profile(
+                normalized_username,
+                f"Link invalid or service unreachable: {str(exc)}",
+                score=None,
+                fetched_at=now_iso,
+            )
         except Exception as exc:
             if cached_profile is not None:
                 return _copy_profile_response(cached_profile, cache_hit=True)
-            return _base_github_error_profile(normalized_username, f"Link invalid or service unreachable: GitHub connection error: {str(exc)}", fetched_at=now_iso)
+            return _base_github_error_profile(
+                normalized_username,
+                f"Link invalid or service unreachable: GitHub connection error: {str(exc)}",
+                score=None,
+                fetched_at=now_iso,
+            )
 
         repositories: list[dict[str, object]] = []
         rate_limited = False
         repo_limit = _repository_limit()
         repos_cache_hits = 0
         repos_refreshed = 0
+        repos_fetch_error: str | None = None
+        repo_inspection_failures: list[str] = []
 
         # Check GraphQL for pinned items if token is available
         pinned_names: set[str] = set()
@@ -1905,53 +2180,43 @@ def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, o
                     if repo_rate_limited:
                         rate_limited = True
                 except (RateLimitExceededException, GithubException) as exc:
-                    if getattr(exc, "status", None) in (403, 429) or "rate limit" in str(exc).lower():
+                    if _is_rate_limit_exception(exc):
                         rate_limited = True
                         break
-                    pass
-                except Exception:
-                    pass
+                    repo_inspection_failures.append(f"Repository check failed: {getattr(exc, 'status', 'error')}")
+                except Exception as exc:
+                    repo_inspection_failures.append(f"Repository check failed: {type(exc).__name__}")
         except (RateLimitExceededException, GithubException) as exc:
-            if getattr(exc, "status", None) in (403, 429) or "rate limit" in str(exc).lower():
+            if _is_rate_limit_exception(exc):
                 rate_limited = True
             elif getattr(exc, "status", None) == 404:
                 return _base_github_error_profile(normalized_username, "GitHub profile not found or invalid username.", fetched_at=now_iso)
-        except Exception:
-            pass
+            else:
+                repos_fetch_error = f"Repository listing failed: {getattr(exc, 'status', 'error')}"
+        except Exception as exc:
+            repos_fetch_error = f"Repository listing failed: {type(exc).__name__}: {exc}"
 
-        if rate_limited and not repositories and cached_profile is not None:
-            return _copy_profile_response(cached_profile, cache_hit=True, rate_limited=True)
+        if rate_limited and not repositories:
+            if cached_profile is not None:
+                return _copy_profile_response(cached_profile, cache_hit=True, rate_limited=True)
+            return _base_github_error_profile(
+                normalized_username,
+                "GitHub API rate limit exceeded.",
+                rate_limited=True,
+                fetched_at=now_iso,
+            )
 
-        has_pinned = any(bool(r.get("is_pinned")) for r in repositories)
-        has_recent = any(bool(r.get("has_recent_activity")) for r in repositories)
-        has_secrets = any(bool(r.get("has_committed_secrets")) for r in repositories)
-        has_unit_tests = any(bool(r.get("has_unit_tests")) for r in repositories)
-        has_ci_cd = any(bool(r.get("has_ci_cd")) for r in repositories)
-        has_architecture = any(bool(r.get("has_architecture_diagram")) for r in repositories)
-        has_personal_contributions = any(bool(r.get("has_personal_contribution")) for r in repositories)
-        has_demo_urls = any(bool(r.get("has_demo_url")) for r in repositories)
-        empty_status = "uninspected" if rate_limited else "missing"
-        tests_status = _aggregate_check_status(
-            repositories, "tests_status", "has_unit_tests", fallback_empty=empty_status
-        )
-        ci_status = _aggregate_check_status(
-            repositories, "ci_status", "has_ci_cd", fallback_empty=empty_status
-        )
-        diagram_status = _aggregate_check_status(
-            repositories, "diagram_status", "has_architecture_diagram", fallback_empty=empty_status
-        )
-        personal_contribution_status = _aggregate_check_status(
-            repositories,
-            "personal_contribution_status",
-            "has_personal_contribution",
-            fallback_empty=empty_status,
-        )
-        demo_url_status = _aggregate_demo_url_status(repositories, fallback_empty=empty_status)
-        avg_code_quality = (
-            round(sum(_safe_int(r.get("code_quality_score", 0)) for r in repositories) / len(repositories))
-            if repositories
-            else 0
-        )
+        if not repositories and (repos_fetch_error or repo_inspection_failures):
+            error_detail = repos_fetch_error or repo_inspection_failures[0]
+            return _base_github_error_profile(
+                normalized_username,
+                error_detail,
+                rate_limited=rate_limited,
+                score=None,
+                fetched_at=now_iso,
+            )
+
+        summary = _build_profile_summary_fields(repositories, rate_limited=rate_limited)
 
         if repositories:
             overall_cache_hit = repos_refreshed == 0 and repos_cache_hits == len(repositories)
@@ -1964,6 +2229,8 @@ def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, o
                 overall_fetched_at = now_iso
         elif (
             not rate_limited
+            and not repos_fetch_error
+            and not repo_inspection_failures
             and cached_profile is not None
             and cached_profile.get("repositories") == []
             and cached_profile.get("public_repos") == user.public_repos
@@ -1985,27 +2252,14 @@ def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, o
             "repositories": repositories,
             "repositories_inspected": len(repositories),
             "rate_limited": rate_limited,
-            "has_pinned_repos": has_pinned,
-            "has_recent_commit_activity": has_recent,
-            "has_committed_secrets": has_secrets,
-            "has_unit_tests": has_unit_tests,
-            "tests_status": tests_status,
-            "has_ci_cd": has_ci_cd,
-            "ci_status": ci_status,
-            "has_architecture_diagrams": has_architecture,
-            "diagram_status": diagram_status,
-            "has_personal_contributions": has_personal_contributions,
-            "personal_contribution_status": personal_contribution_status,
-            "has_demo_urls": has_demo_urls,
-            "demo_url_status": demo_url_status,
-            "average_code_quality_score": avg_code_quality,
+            **summary,
             "fetched_at": overall_fetched_at,
             "cache_hit": overall_cache_hit,
             "repos_cache_hits": repos_cache_hits,
             "repos_refreshed": repos_refreshed,
         }
 
-        if not rate_limited:
+        if not rate_limited and not repos_fetch_error and not repo_inspection_failures:
             _lru_set(_PROFILE_CACHE, normalized_username, copy.deepcopy(result), _PROFILE_CACHE_MAX_SIZE)
         return result
     finally:

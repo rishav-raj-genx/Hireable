@@ -860,6 +860,16 @@ def _build_github_findings_and_fixes(
         top_files = _summarize_entries(structure.get("top_level_files"))
         top_dirs = _summarize_entries(structure.get("top_level_directories"))
 
+        if repo.get("is_empty") or repo.get("repo_status") == "empty":
+            findings.append(ReviewFinding(
+                path=f"{repo_name}/",
+                evidence=f"{repo_name} is an empty Git repository (HTTP 409; no files to inspect).",
+                why_it_matters=f"Empty repositories do not provide verifiable work samples for {role_label} reviews.",
+                fix=f"Push project code, README.md, tests, and CI config to {repo_name}/ (or remove it from your showcase).",
+                retest=retest_gh,
+            ))
+            continue
+
         readme_err = _repo_inspection_error(repo, "README check failed")
         if readme_err:
             readme_uninspected_repos.append((repo_name, readme_err))
@@ -927,9 +937,10 @@ def _build_github_findings_and_fixes(
             and int(repo.get("commits_inspected", 0) or 0) > 0
         ):
             inspected_count = int(repo.get("commits_inspected", 0) or 0)
+            fork_prefix = f"{repo_name} is a fork and " if repo.get("is_fork") else ""
             findings.append(ReviewFinding(
                 path=f"{repo_name}/",
-                evidence=f"0 of {inspected_count} inspected recent commits in {repo_name} had author.login matching {username}.",
+                evidence=f"{fork_prefix}0 of {inspected_count} inspected recent commits in {repo_name} had author.login matching {username}.",
                 why_it_matters=f"Verified personal contributions help {role_label} reviewers confirm hands-on ownership of {repo_name}.",
                 fix=f"Link your git email to GitHub and showcase repositories where your commits carry author.login={username}.",
                 retest=retest_gh,
@@ -1027,7 +1038,7 @@ def _build_github_findings_and_fixes(
                 retest=retest_gh,
             ))
 
-        if not has_readme_any and not repo.get("has_readme") and not readme_err:
+        if not has_readme_any and not repo.get("has_readme") and not readme_err and not repo.get("is_empty") and repo.get("repo_status") != "empty":
             findings.append(ReviewFinding(
                 path=f"{repo_name}/README.md",
                 evidence=f"README.md missing at repository root of {repo_name} (top_level_files={top_files}).",
@@ -1151,7 +1162,7 @@ def _build_github_findings_and_fixes(
         fixes.append("Pin your top 2-3 flagship repositories to your GitHub profile overview.")
         findings.append(ReviewFinding(
             path=profile_path,
-            evidence=f"0 pinned repositories detected among {len(dict_repos)} inspected repo(s) (requires pinned GraphQL item, 'pinned' topic, or >=3 stars).",
+            evidence=f"0 pinned repositories detected among {len(dict_repos)} inspected repo(s) (requires pinned GraphQL item or 'pinned' topic).",
             why_it_matters=f"Pinned repositories direct {role_label} screeners immediately to your strongest work instead of older forks or sandboxes.",
             fix=pin_fix,
             retest=retest_gh,
@@ -1203,6 +1214,9 @@ def evaluate_github(
     non_code = _is_non_code_portfolio(repositories, target_role=target_role)
     username = str(github_data.get("username") or "profile").strip()
     retest_gh = f"Push changes to GitHub and re-run GET /review/github/{username} (or click Re-Evaluate Profile)."
+
+    if not repositories and bool(github_data.get("rate_limited")):
+        raise ReviewBackendError(str(github_data.get("reason") or "GitHub API rate limit exceeded."))
 
     prompt = ChatPromptTemplate.from_messages(
         [
@@ -1311,6 +1325,8 @@ Return only the GithubReview schema.""",
         for repo in repositories:
             if not isinstance(repo, dict):
                 continue
+            if repo.get("is_empty") or repo.get("repo_status") == "empty":
+                continue
             r_score = 15.0
             structure = repo.get("structure", {}) if isinstance(repo.get("structure"), dict) else {}
             if repo.get("has_readme") and int(repo.get("readme_length", 0) or 0) > 150:
@@ -1330,9 +1346,13 @@ Return only the GithubReview schema.""",
                 has_diagram_any = True
             if repo.get("description"):
                 r_score += 5.0
-            if repo.get("is_fork"):
-                r_score *= 0.5
-            repo_scores.append(min(100.0, r_score))
+            is_unmodified_fork = (
+                bool(repo.get("is_fork"))
+                and repo.get("personal_contribution_status") == "missing"
+                and int(repo.get("commits_inspected", 0) or 0) > 0
+            )
+            if not is_unmodified_fork:
+                repo_scores.append(min(100.0, r_score))
 
         findings, fixes, has_secrets = _build_github_findings_and_fixes(
             github_data,
@@ -1355,7 +1375,7 @@ Return only the GithubReview schema.""",
         if not non_code and not (has_tests_any and has_ci_any and has_diagram_any):
             avg_score = min(avg_score, 50)
 
-        quality_score = int(github_data.get("average_code_quality_score", 50) or 0)
+        quality_score = int(github_data.get("average_code_quality_score") or 0)
 
         return GithubReview(
             score=avg_score,
