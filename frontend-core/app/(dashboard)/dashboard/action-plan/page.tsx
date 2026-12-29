@@ -148,18 +148,29 @@ export default function ActionPlanPage() {
     if (!user?.id) return;
     setLoading(true);
     try {
+      const cachedReview = useProfileStore.getState().review;
+      const checksPromise = supabase
+        .from('project_live_checks')
+        .select('*')
+        .eq('student_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(8);
+
+      if (cachedReview?.result) {
+        const checksRes = await checksPromise;
+        if (checksRes.data) {
+          setLiveChecks(checksRes.data as LiveCheckItem[]);
+        }
+        return;
+      }
+
       const [reviewRes, checksRes] = await Promise.all([
         supabase
           .from('candidate_profile_reviews')
           .select('*')
           .eq('student_id', user.id)
           .maybeSingle(),
-        supabase
-          .from('project_live_checks')
-          .select('*')
-          .eq('student_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(8),
+        checksPromise,
       ]);
 
       if (reviewRes.data && reviewRes.data.result) {
@@ -206,7 +217,7 @@ export default function ActionPlanPage() {
   const leetcode = activeResult?.leetcode_review;
   const githubScore = typeof github?.score === 'number' && github.score > 0
     ? github.score
-    : (activeResult?.scores?.github ?? readiness?.breakdown?.github?.rawScore ?? (profile?.githubUsername ? 70 : 0));
+    : (activeResult?.scores?.github ?? readiness?.breakdown?.github?.rawScore ?? 0);
   const leetcodeScore = typeof leetcode?.score === 'number'
     ? leetcode.score
     : (activeResult?.scores?.leetcode ?? readiness?.breakdown?.leetcode?.rawScore ?? readiness?.breakdown?.coding_practice?.rawScore ?? 0);
@@ -269,7 +280,6 @@ export default function ActionPlanPage() {
         } else {
           toast.success('Screening criteria re-evaluated!');
         }
-        await fetchDetailedData();
       } else {
         const errorMsg = useProfileStore.getState().error;
         toast.error(errorMsg || 'Profile re-evaluation failed. Check the analysis service and try again.');
