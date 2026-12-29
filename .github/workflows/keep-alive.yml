@@ -13,9 +13,9 @@ jobs:
       - name: Ping Profile Review API
         run: |
           echo "Pinging Profile Review API..."
-          curl -s -o /dev/null -w "Status Code: %{http_code}\n" https://profile-review-api.onrender.com/health
+          curl -f -s -o /dev/null -w "Status Code: %{http_code}\n" https://profile-review-api.onrender.com/health
 
       - name: Ping Mock Interview Service
         run: |
           echo "Pinging Mock Interview Service..."
-          curl -s -o /dev/null -w "Status Code: %{http_code}\n" https://mock-interview-service-dxs9.onrender.com/health
+          curl -f -s -o /dev/null -w "Status Code: %{http_code}\n" https://mock-interview-service-dxs9.onrender.com/health
