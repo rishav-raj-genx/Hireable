@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   BriefcaseBusiness,
   Building2,
+  CalendarClock,
   CheckCircle2,
   Clock3,
   Loader2,
@@ -15,18 +16,33 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Wallet,
   Wifi,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/shared/empty-state';
+import { JobFilterBar, JobPagination } from '@/components/jobs/JobFilterBar';
 import { TrackedApplyLink } from '@/components/jobs/TrackedApplyLink';
 import {
-  filterDiscoveredJobsForTargetRole,
   normalizeDiscoveredJobs,
   personalizeAndRankDiscoveredJobs,
 } from '@/lib/discovered-jobs';
-import { extractRoleTerms, titleMatchesRoleTerms } from '@/lib/job-matching';
+import {
+  applyJobFiltersAndSort,
+  countActiveJobFilters,
+  DEFAULT_JOB_FILTER_STATE,
+  discoveredJobToFilterable,
+  formatCompensationLabel,
+  formatDeadlineLabel,
+  formatFacetLabel,
+  JOB_FILTER_PARAM_KEYS,
+  jobFilterStatesEqual,
+  parseJobFilterState,
+  resolveEffectiveWorkMode,
+  writeJobFilterStateToParams,
+  type JobFilterState,
+} from '@/lib/job-filters';
 import { cn } from '@/lib/utils';
 import type { DiscoveredJob } from '@/types';
 
@@ -35,7 +51,7 @@ export interface CandidateMatchProfile {
   skills: string[];
 }
 
-export interface JobFeedFilters {
+export interface JobFeedFilters extends Partial<JobFilterState> {
   role: string;
   city: string;
   source: string;
@@ -45,40 +61,23 @@ interface JobsFeedClientProps {
   profile: CandidateMatchProfile | null;
   initialJobs: DiscoveredJob[];
   initialError: string | null;
-  initialFilters?: JobFeedFilters;
+  initialFilters?: Partial<JobFilterState>;
 }
 
-const EMPTY_FILTERS: JobFeedFilters = { role: '', city: '', source: '' };
+function mergeWithDefaults(partial?: Partial<JobFilterState>): JobFilterState {
+  if (!partial) return DEFAULT_JOB_FILTER_STATE;
+  return {
+    ...DEFAULT_JOB_FILTER_STATE,
+    ...partial,
+  };
+}
 
 export function filterJobsByFeedFilters(jobs: DiscoveredJob[], filters: JobFeedFilters): DiscoveredJob[] {
-  const roleQuery = filters.role.trim();
-  const cityQuery = filters.city.trim().toLowerCase();
-  const sourceQuery = filters.source.trim().toLowerCase();
-  const roleTerms = roleQuery ? extractRoleTerms(roleQuery) : [];
-
-  return jobs.filter((job) => {
-    if (roleQuery) {
-      const normalizedTitle = job.title.toLowerCase();
-      const matchesTitle = roleTerms.length > 0
-        ? titleMatchesRoleTerms(job.title, roleTerms)
-        : normalizedTitle.includes(roleQuery.toLowerCase());
-      if (!matchesTitle) return false;
-    }
-
-    if (cityQuery) {
-      const locationMatches = job.location.toLowerCase().includes(cityQuery);
-      const remoteMatches = cityQuery === 'remote' && job.is_remote;
-      if (!locationMatches && !remoteMatches) return false;
-    }
-
-    if (sourceQuery) {
-      const sourceMatches = job.source.toLowerCase().includes(sourceQuery);
-      const msotMatches = sourceQuery === 'msot' && job.is_msot_post;
-      if (!sourceMatches && !msotMatches) return false;
-    }
-
-    return true;
-  });
+  return applyJobFiltersAndSort(
+    jobs,
+    discoveredJobToFilterable,
+    mergeWithDefaults(filters),
+  ).filteredItems;
 }
 
 interface JobCardProps {
@@ -205,6 +204,10 @@ function JobCard({ job }: JobCardProps) {
   const location = job.is_remote
     ? job.location ? `Remote · ${job.location}` : 'Remote'
     : job.location || 'Location not specified';
+  const filterable = discoveredJobToFilterable(job);
+  const workMode = resolveEffectiveWorkMode(filterable);
+  const compensationLabel = formatCompensationLabel(filterable);
+  const deadlineInfo = formatDeadlineLabel(job.application_deadline ?? null);
 
   return (
     <article className={cn(
@@ -264,7 +267,46 @@ function JobCard({ job }: JobCardProps) {
             <Clock3 className="h-3.5 w-3.5 text-stone-400" aria-hidden="true" />
             {formatPostedAt(job.posted_at)}
           </span>
+          <span className="inline-flex items-center gap-1.5">
+            <Wallet className="h-3.5 w-3.5 text-stone-400" aria-hidden="true" />
+            {compensationLabel}
+          </span>
+          {deadlineInfo && (
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5',
+                deadlineInfo.expired ? 'text-amber-300' : 'text-stone-400',
+              )}
+            >
+              <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+              {deadlineInfo.label}
+            </span>
+          )}
         </div>
+        {(workMode || job.remote_eligibility || job.field || job.experience_level) && (
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {workMode && (
+              <span className="rounded-md border border-stone-800 bg-stone-900/70 px-2 py-0.5 text-[10px] font-medium text-stone-300">
+                {formatFacetLabel(workMode)}
+              </span>
+            )}
+            {job.remote_eligibility && (
+              <span className="rounded-md border border-stone-800 bg-stone-900/70 px-2 py-0.5 text-[10px] text-stone-400">
+                Eligible: {job.remote_eligibility}
+              </span>
+            )}
+            {job.field && (
+              <span className="rounded-md border border-stone-800 bg-stone-900/70 px-2 py-0.5 text-[10px] text-stone-400">
+                {formatFacetLabel(job.field)}
+              </span>
+            )}
+            {job.experience_level && (
+              <span className="rounded-md border border-stone-800 bg-stone-900/70 px-2 py-0.5 text-[10px] text-stone-400">
+                {formatFacetLabel(job.experience_level)}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="mt-5 flex flex-wrap gap-1.5" aria-label="Required skills">
@@ -328,10 +370,10 @@ export function JobsFeedClient({
   profile,
   initialJobs,
   initialError,
-  initialFilters = EMPTY_FILTERS,
+  initialFilters,
 }: JobsFeedClientProps) {
   const [jobs, setJobs] = useState<DiscoveredJob[]>(initialJobs);
-  const [filters, setFilters] = useState<JobFeedFilters>(initialFilters);
+  const [filters, setFilters] = useState<JobFilterState>(() => mergeWithDefaults(initialFilters));
   const [isDiscovering, setIsDiscovering] = useState<boolean>(initialJobs.length === 0);
   const [loadError, setLoadError] = useState<string | null>(initialError);
   const autoTriggeredRef = useRef<boolean>(false);
@@ -342,51 +384,67 @@ export function JobsFeedClient({
   const searchKey = searchParams.toString();
 
   useEffect(() => {
-    const currentParams = new URLSearchParams(searchKey);
-    const nextRole = (currentParams.get('role') ?? '').trim();
-    const nextCity = (currentParams.get('city') ?? '').trim();
-    const nextSource = (currentParams.get('source') ?? '').trim();
-    setFilters((current) => (
-      current.role === nextRole && current.city === nextCity && current.source === nextSource
-        ? current
-        : { role: nextRole, city: nextCity, source: nextSource }
-    ));
+    const nextFilters = parseJobFilterState(new URLSearchParams(searchKey));
+    setFilters((current) => (jobFilterStatesEqual(current, nextFilters) ? current : nextFilters));
   }, [searchKey]);
 
-  const updateFilter = useCallback((key: keyof JobFeedFilters, value: string) => {
-    setFilters((current) => ({ ...current, [key]: value }));
+  const replaceUrlWithFilters = useCallback((nextState: JobFilterState) => {
+    const params = writeJobFilterStateToParams(new URLSearchParams(searchParams.toString()), nextState);
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [pathname, router, searchParams]);
+
+  const updateFilter = useCallback(<K extends keyof JobFilterState>(key: K, value: JobFilterState[K]) => {
+    setFilters((current) => {
+      const next: JobFilterState = {
+        ...current,
+        [key]: value,
+        page: key === 'page' ? (value as number) : 1,
+      };
+      replaceUrlWithFilters(next);
+      return next;
+    });
+  }, [replaceUrlWithFilters]);
+
+  const clearFilters = useCallback(() => {
+    setFilters(DEFAULT_JOB_FILTER_STATE);
     const params = new URLSearchParams(searchParams.toString());
-    const trimmed = value.trim();
-    if (trimmed) {
-      params.set(key, trimmed);
-    } else {
+    for (const key of JOB_FILTER_PARAM_KEYS) {
       params.delete(key);
     }
     const query = params.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }, [pathname, router, searchParams]);
 
-  const clearFilters = useCallback(() => {
-    setFilters(EMPTY_FILTERS);
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete('role');
-    params.delete('city');
-    params.delete('source');
-    const query = params.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  }, [pathname, router, searchParams]);
-
-  const hasActiveFilters = Boolean(filters.role.trim() || filters.city.trim() || filters.source.trim());
-  const visibleJobs = useMemo(
-    () => (hasActiveFilters ? filterJobsByFeedFilters(jobs, filters) : jobs),
-    [filters, hasActiveFilters, jobs],
+  const availableFilterables = useMemo(
+    () => jobs.map(discoveredJobToFilterable),
+    [jobs],
   );
+
+  const queryResult = useMemo(
+    () => applyJobFiltersAndSort(jobs, discoveredJobToFilterable, filters),
+    [filters, jobs],
+  );
+
+  const activeFilterCount = countActiveJobFilters(filters);
+  const hasActiveFilters = activeFilterCount > 0;
+  const visibleJobs = queryResult.items;
 
   const triggerDiscover = useCallback(async () => {
     setIsDiscovering(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/jobs/discover', { method: 'POST' });
+      const queryOverride = filters.q.trim() || filters.role.trim();
+      const cityOverride = filters.city.trim();
+      const bodyPayload: Record<string, unknown> = { max_results: 100 };
+      if (queryOverride) bodyPayload.query = queryOverride;
+      if (cityOverride) bodyPayload.locations = [cityOverride];
+
+      const res = await fetch('/api/jobs/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
       if (!res.ok) {
         const errorData = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(errorData?.error || 'Failed to discover jobs.');
@@ -394,21 +452,17 @@ export function JobsFeedClient({
       const data = (await res.json()) as { jobs?: unknown[] };
       if (data && Array.isArray(data.jobs) && data.jobs.length > 0) {
         const normalized = normalizeDiscoveredJobs(data.jobs);
-        const roleFiltered = hasActiveFilters
-          ? normalized
-          : filterDiscoveredJobsForTargetRole(normalized, profile?.targetRole ?? '');
-        const jobsToRank = roleFiltered.length > 0 ? roleFiltered : normalized;
-        const ranked = personalizeAndRankDiscoveredJobs(jobsToRank, profile?.skills ?? []);
-        setJobs(ranked.length > 0 ? ranked : jobsToRank);
+        const ranked = personalizeAndRankDiscoveredJobs(normalized, profile?.skills ?? []);
+        setJobs(ranked.length > 0 ? ranked : normalized);
         router.refresh();
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Job discovery is updating.';
+      const msg = err instanceof Error ? err.message : 'Job discovery failed.';
       setLoadError(msg);
     } finally {
       setIsDiscovering(false);
     }
-  }, [hasActiveFilters, profile?.skills, profile?.targetRole, router]);
+  }, [filters.city, filters.q, filters.role, profile?.skills, router]);
 
   useEffect(() => {
     const hasDiscoveredJobs = jobs.some((j) => !j.is_msot_post);
@@ -429,52 +483,20 @@ export function JobsFeedClient({
 
   return (
     <>
-      <div className="mt-6 grid gap-3 rounded-2xl border border-stone-800 bg-[#28201E] p-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end">
-        <label className="block text-xs text-stone-400">
-          <span className="font-mono text-[10px] uppercase tracking-wider">Role</span>
-          <input
-            type="text"
-            value={filters.role}
-            onChange={(event) => updateFilter('role', event.target.value)}
-            placeholder="e.g. Frontend, Data Analyst"
-            aria-label="Filter jobs by role"
-            className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-xs text-stone-100 placeholder:text-stone-400 focus:border-[#D93829] focus:outline-none"
-          />
-        </label>
-        <label className="block text-xs text-stone-400">
-          <span className="font-mono text-[10px] uppercase tracking-wider">City</span>
-          <input
-            type="text"
-            value={filters.city}
-            onChange={(event) => updateFilter('city', event.target.value)}
-            placeholder="e.g. Bengaluru, Remote"
-            aria-label="Filter jobs by city"
-            className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-xs text-stone-100 placeholder:text-stone-400 focus:border-[#D93829] focus:outline-none"
-          />
-        </label>
-        <label className="block text-xs text-stone-400">
-          <span className="font-mono text-[10px] uppercase tracking-wider">Source</span>
-          <input
-            type="text"
-            value={filters.source}
-            onChange={(event) => updateFilter('source', event.target.value)}
-            placeholder="e.g. msot, greenhouse"
-            aria-label="Filter jobs by source"
-            className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-xs text-stone-100 placeholder:text-stone-400 focus:border-[#D93829] focus:outline-none"
-          />
-        </label>
-        {hasActiveFilters && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={clearFilters}
-            className="h-9 rounded-lg border-stone-700 bg-stone-900 px-3 text-xs text-stone-200 hover:bg-stone-800"
-          >
-            Clear filters
-          </Button>
-        )}
-      </div>
+      <JobFilterBar
+        filters={filters}
+        availableJobs={availableFilterables}
+        onChange={updateFilter}
+        onClear={clearFilters}
+        validationError={queryResult.validationError}
+        idPrefix="dashboard-jobs"
+      />
+
+      {loadError && jobs.length > 0 && (
+        <p role="alert" className="mt-4 rounded-lg border border-amber-900/40 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-300">
+          {loadError}
+        </p>
+      )}
 
       {isDiscovering && jobs.length === 0 ? (
         <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
@@ -486,15 +508,38 @@ export function JobsFeedClient({
             </p>
           </CardContent>
         </Card>
+      ) : queryResult.validationError ? (
+        <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
+          <CardContent className="py-14">
+            <EmptyState
+              icon={<BriefcaseBusiness className="h-6 w-6 text-stone-400" />}
+              title="Invalid filter criteria"
+              description={queryResult.validationError}
+              action={
+                <Button
+                  type="button"
+                  onClick={clearFilters}
+                  className="rounded-lg bg-[#D93829] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#C22F21]"
+                >
+                  Clear filters
+                </Button>
+              }
+            />
+          </CardContent>
+        </Card>
       ) : visibleJobs.length > 0 ? (
         <section className="mt-6" aria-labelledby="matches-heading">
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-wider text-stone-400">Ranked by relevance</p>
+              <p className="font-mono text-[10px] uppercase tracking-wider text-stone-400">
+                {filters.sort === 'relevance' ? 'Ranked by relevance' : `Sorted by ${formatFacetLabel(filters.sort)}`}
+              </p>
               <h2 id="matches-heading" className="mt-0.5 text-lg font-bold text-stone-100">Best opportunities for you</h2>
             </div>
             <div className="flex items-center gap-3">
-              <p className="font-mono text-xs text-stone-400">{visibleJobs.length} published {visibleJobs.length === 1 ? 'role' : 'roles'}</p>
+              <p className="font-mono text-xs text-stone-400">
+                {queryResult.totalCount} published {queryResult.totalCount === 1 ? 'role' : 'roles'}
+              </p>
               <Button
                 variant="outline"
                 size="sm"
@@ -510,6 +555,13 @@ export function JobsFeedClient({
           <div className="grid gap-5 xl:grid-cols-2">
             {visibleJobs.map((job) => <JobCard key={job.id} job={job} />)}
           </div>
+          <JobPagination
+            page={queryResult.page}
+            pageSize={queryResult.pageSize}
+            totalCount={queryResult.totalCount}
+            totalPages={queryResult.totalPages}
+            onPageChange={(nextPage) => updateFilter('page', nextPage)}
+          />
         </section>
       ) : hasActiveFilters && jobs.length > 0 ? (
         <Card className="mt-6 rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
@@ -517,7 +569,7 @@ export function JobsFeedClient({
             <EmptyState
               icon={<BriefcaseBusiness className="h-6 w-6 text-stone-400" />}
               title="No jobs match the current filters"
-              description="Try adjusting or clearing the role, city, or source filters to view available roles."
+              description={`0 of ${jobs.length} loaded ${jobs.length === 1 ? 'role matches' : 'roles match'} your ${activeFilterCount} active ${activeFilterCount === 1 ? 'filter' : 'filters'}. Adjust or clear filters to see available roles.`}
               action={
                 <Button
                   type="button"
@@ -538,7 +590,7 @@ export function JobsFeedClient({
               title="No jobs available right now"
               description={
                 loadError
-                  ? 'Job feeds are updating in the background. Please refresh in a moment.'
+                  ? `Unable to load job feeds: ${loadError}`
                   : 'The discovery engine is scanning verified ATS feeds and official MSOT postings. Complete your candidate profile to unlock calibrated opportunities.'
               }
               action={

@@ -15,6 +15,14 @@ import { normalizeDiscoveredJobs } from '@/lib/data-adapters';
 import type { JobPosting } from '@/types';
 import { toast } from '@/lib/toast';
 import { isOfficialJob } from '@/lib/jobs';
+import {
+  DEFAULT_JOB_FILTER_STATE,
+  JOB_FILTER_PARAM_KEYS,
+  jobFilterStatesEqual,
+  parseJobFilterState,
+  writeJobFilterStateToParams,
+  type JobFilterState,
+} from '@/lib/job-filters';
 import { matchesJobProfile } from '@/lib/job-matching';
 
 type JobsTab = 'matched' | 'official' | 'tracker';
@@ -30,15 +38,20 @@ function JobsWorkspace() {
   const pathname = usePathname();
   const searchKey = params.toString();
   const [tab, setTab] = useState<JobsTab>(() => parseJobsTab(params.get('tab')));
+  const [filters, setFilters] = useState<JobFilterState>(() => parseJobFilterState(params));
 
   useEffect(() => {
-    const nextTab = parseJobsTab(new URLSearchParams(searchKey).get('tab'));
+    const parsed = new URLSearchParams(searchKey);
+    const nextTab = parseJobsTab(parsed.get('tab'));
+    const nextFilters = parseJobFilterState(parsed);
     setTab((current) => (current === nextTab ? current : nextTab));
+    setFilters((current) => (jobFilterStatesEqual(current, nextFilters) ? current : nextFilters));
   }, [searchKey]);
 
   const selectTab = useCallback((nextTab: JobsTab) => {
     setTab(nextTab);
     const nextParams = new URLSearchParams(params.toString());
+    nextParams.delete('page');
     if (nextTab === 'matched') {
       nextParams.delete('tab');
     } else {
@@ -47,6 +60,25 @@ function JobsWorkspace() {
     const query = nextParams.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }, [params, pathname, router]);
+
+  const handleFiltersChange = useCallback((nextFilters: JobFilterState) => {
+    setFilters(nextFilters);
+    const nextParams = writeJobFilterStateToParams(new URLSearchParams(params.toString()), nextFilters);
+    const query = nextParams.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [params, pathname, router]);
+
+  const handleClearFilters = useCallback(() => {
+    setFilters(DEFAULT_JOB_FILTER_STATE);
+    const nextParams = new URLSearchParams(params.toString());
+    for (const key of JOB_FILTER_PARAM_KEYS) {
+      nextParams.delete(key);
+    }
+    const query = nextParams.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [params, pathname, router]);
+
+  const [allDiscovered, setAllDiscovered] = useState<JobPosting[]>([]);
   const [discoveredMatches, setDiscoveredMatches] = useState<JobPosting[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
@@ -85,7 +117,7 @@ function JobsWorkspace() {
       const response = await fetch('/api/jobs/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force_refresh: shouldForceRefresh }),
+        body: JSON.stringify({ force_refresh: shouldForceRefresh, max_results: 100 }),
       });
       const payload: unknown = await response.json();
       if (!response.ok) {
@@ -96,10 +128,12 @@ function JobsWorkspace() {
         );
       }
       const rawJobs = typeof payload === 'object' && payload !== null && 'jobs' in payload ? payload.jobs : [];
+      const normalizedPublished = normalizeDiscoveredJobs(rawJobs).filter(
+        (job) => job.status === 'published',
+      );
+      setAllDiscovered(normalizedPublished);
       setDiscoveredMatches(
-        normalizeDiscoveredJobs(rawJobs).filter(
-          (job) => job.status === 'published' && matchesJobProfile(job, matchProfile),
-        ),
+        normalizedPublished.filter((job) => matchesJobProfile(job, matchProfile)),
       );
     } catch (error) {
       setDiscoveryError(error instanceof Error ? error.message : 'Discovery unavailable.');
@@ -134,7 +168,22 @@ function JobsWorkspace() {
     }
   };
 
-  const officialJobs = jobs.filter((job) => job.status === 'published' && isOfficialJob(job));
+  const officialJobs = useMemo(
+    () => jobs.filter((job) => job.status === 'published' && isOfficialJob(job)),
+    [jobs],
+  );
+  const allPublishedJobs = useMemo(() => {
+    const byId = new Map<string, JobPosting>();
+    for (const job of allDiscovered) {
+      if (job.status === 'published') byId.set(job.id, job);
+    }
+    for (const job of jobs) {
+      if (job.status === 'published' && !byId.has(job.id)) {
+        byId.set(job.id, job);
+      }
+    }
+    return Array.from(byId.values());
+  }, [allDiscovered, jobs]);
   const fallbackMatched = discoveredMatches.length ? discoveredMatches : storedMatches;
   const tabs: Array<{ id: JobsTab; label: string }> = [
     { id: 'matched', label: 'Matched jobs' },
@@ -188,11 +237,28 @@ function JobsWorkspace() {
       )}
 
       {tab === 'matched' && (
-        <JobBoard jobs={fallbackMatched} onApply={applyAndLog} emptyMessage="No matched jobs are available yet." />
+        <JobBoard
+          jobs={fallbackMatched}
+          allSearchableJobs={allPublishedJobs}
+          filters={filters}
+          onFiltersChange={handleFiltersChange}
+          onClearFilters={handleClearFilters}
+          onApply={applyAndLog}
+          emptyMessage="No matched jobs are available yet."
+          idPrefix="student-matched-jobs"
+        />
       )}
 
       {tab === 'official' && (
-        <JobBoard jobs={officialJobs} onApply={applyAndLog} emptyMessage="No official jobs are currently published." />
+        <JobBoard
+          jobs={officialJobs}
+          filters={filters}
+          onFiltersChange={handleFiltersChange}
+          onClearFilters={handleClearFilters}
+          onApply={applyAndLog}
+          emptyMessage="No official jobs are currently published."
+          idPrefix="student-official-jobs"
+        />
       )}
 
       {tab === 'tracker' && applicationsError && (

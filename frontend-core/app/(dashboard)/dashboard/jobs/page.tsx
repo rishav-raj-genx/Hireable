@@ -13,30 +13,21 @@ import { discoverAndCacheJobs } from '@/lib/jsearch-service';
 import {
   JobsFeedClient,
   type CandidateMatchProfile,
-  type JobFeedFilters,
 } from '@/components/jobs/JobsFeedClient';
+import { parseJobFilterState, type JobFilterState } from '@/lib/job-filters';
 import type { DiscoveredJob } from '@/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 interface JobsPageProps {
-  searchParams?: {
-    role?: string | string[];
-    city?: string | string[];
-    source?: string | string[];
-  };
+  searchParams?: Record<string, string | string[] | undefined>;
 }
 
 interface JobDiscoveryResult {
   profile: CandidateMatchProfile | null;
   jobs: DiscoveredJob[];
   error: string | null;
-}
-
-function readQueryParam(value: string | string[] | undefined): string {
-  const raw = Array.isArray(value) ? value[0] : value;
-  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 function readTargetRole(value: unknown): string {
@@ -51,7 +42,7 @@ function readProfileSkills(value: unknown): string[] {
   return normalizeProfileSkills(record.skills);
 }
 
-async function loadJobDiscovery(initialFilters: JobFeedFilters): Promise<JobDiscoveryResult> {
+async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
   try {
     const supabase = createServerSessionClient();
     const { data: authData } = await supabase.auth.getUser();
@@ -140,15 +131,9 @@ async function loadJobDiscovery(initialFilters: JobFeedFilters): Promise<JobDisc
       }
     }
 
-    const hasExplicitFilters = Boolean(initialFilters.role || initialFilters.city || initialFilters.source);
-    const effectiveJobs = hasExplicitFilters
-      ? normalizedJobs
-      : roleFilteredJobs.length > 0
-        ? roleFilteredJobs
-        : normalizedJobs;
     return {
       profile,
-      jobs: personalizeAndRankDiscoveredJobs(effectiveJobs, profile?.skills ?? []),
+      jobs: personalizeAndRankDiscoveredJobs(normalizedJobs, profile?.skills ?? []),
       error: null,
     };
   } catch {
@@ -161,12 +146,8 @@ async function loadJobDiscovery(initialFilters: JobFeedFilters): Promise<JobDisc
 }
 
 export default async function JobsPage({ searchParams }: JobsPageProps) {
-  const initialFilters: JobFeedFilters = {
-    role: readQueryParam(searchParams?.role),
-    city: readQueryParam(searchParams?.city),
-    source: readQueryParam(searchParams?.source),
-  };
-  const { profile, jobs, error } = await loadJobDiscovery(initialFilters);
+  const initialFilters: JobFilterState = parseJobFilterState(searchParams ?? {});
+  const { profile, jobs, error } = await loadJobDiscovery();
 
   return (
     <div className="relative min-h-screen pb-24">
