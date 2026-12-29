@@ -41,7 +41,9 @@ import {
   normalizeCodingProfileUrl,
   sanitizeUsername,
 } from '@/lib/onboarding';
-import type { ProjectGitHubMetadata, ProjectItem, ProjectUserEdits } from '@/types';
+import { buildProfileMatchKey } from '@/lib/job-freshness';
+import { normalizeUserProfile } from '@/lib/profile-adapters';
+import type { ProjectGitHubMetadata, ProjectItem, ProjectUserEdits, UserProfile } from '@/types';
 import {
   formatFetchedAtLabel,
   formatGitHubActivityLabel,
@@ -840,6 +842,8 @@ export default function ProfilePage() {
     }
 
     let profileSaved = false;
+    const previousMatchKey = buildProfileMatchKey(candidate);
+    let savedProfileFromPatch: UserProfile | null = null;
     const previousResumePath = candidate?.resumePdfPath;
     const previousLinkedinPath = candidate?.linkedinPdfPath;
     const partialWarnings: string[] = [];
@@ -897,10 +901,12 @@ export default function ProfilePage() {
           partial?: boolean;
           warnings?: string[];
           droppedFields?: string[];
+          profile?: unknown;
         } | null;
 
         if (patchRes.ok) {
           updateSuccessful = true;
+          savedProfileFromPatch = normalizeUserProfile(patchBody?.profile);
           const warnings = patchBody?.warnings;
           if (Array.isArray(warnings) && warnings.length > 0) {
             partialWarnings.push(...warnings);
@@ -978,33 +984,71 @@ export default function ProfilePage() {
         }
       }
 
-      // If the student changed their target role, invalidate stale job cache
-      // and trigger a fresh job discovery in the background (fire-and-forget).
-      const previousRole = candidate?.targetRole ?? '';
-      const roleChanged = targetRole.trim() !== previousRole.trim();
-      if (roleChanged) {
-        toast.info(`Target role updated to "${targetRole.trim()}". Refreshing job matches…`);
-        // Fire and forget — don't block the UI on this
+      const currentUserId = currentUser.id;
+      const syncAuthUserProfile = (nextProfile: UserProfile | null) => {
+        if (!nextProfile || nextProfile.id !== currentUserId) return;
+        if (typeof useAuthStore.setState === 'function') {
+          useAuthStore.setState((prev) => ({
+            user: prev.user && prev.user.id === currentUserId ? nextProfile : prev.user,
+          }));
+        }
+      };
+
+      const refreshMatchesInBackground = (message: string) => {
+        toast.info(message);
         void (async () => {
           try {
-            // 1. Flush stale cached jobs for this student
-            await fetch('/api/jobs/invalidate', { method: 'POST' });
-            // 2. Trigger a fresh discovery with the new role (results saved to Supabase)
-            await fetch('/api/jobs/discover', {
+            const invalidateRes = await fetch('/api/jobs/invalidate', { method: 'POST' });
+            if (!invalidateRes.ok) {
+              throw new Error(`Cache invalidation failed (${invalidateRes.status}).`);
+            }
+            const discoverRes = await fetch('/api/jobs/discover', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ force_refresh: true }),
             });
+            if (!discoverRes.ok) {
+              throw new Error(`Job discovery refresh failed (${discoverRes.status}).`);
+            }
           } catch {
-            // Non-blocking — the student can manually refresh from the jobs page
+            toast.warning('Profile saved, but job matches could not be refreshed automatically. Refresh from the Jobs page.');
           }
         })();
+      };
+
+      syncAuthUserProfile(savedProfileFromPatch);
+
+      // Invalidate stale job cache and trigger discovery whenever target role,
+      // skills, or target locations change (both on direct profile save and post-analysis).
+      const postSaveCriteria = {
+        targetRole: savedProfileFromPatch?.targetRole ?? targetRole.trim(),
+        skills: savedProfileFromPatch?.skills ?? candidate?.skills,
+        targetLocations: savedProfileFromPatch?.targetLocations ?? candidate?.targetLocations,
+      };
+      const postSaveMatchKey = buildProfileMatchKey(postSaveCriteria);
+      let lastInvalidatedKey = previousMatchKey;
+      if (postSaveMatchKey !== previousMatchKey) {
+        lastInvalidatedKey = postSaveMatchKey;
+        const roleChanged = (postSaveCriteria.targetRole ?? '').trim() !== (candidate?.targetRole ?? '').trim();
+        refreshMatchesInBackground(
+          roleChanged
+            ? `Target role updated to "${(postSaveCriteria.targetRole ?? '').trim()}". Refreshing job matches…`
+            : 'Match preferences updated. Refreshing job matches…',
+        );
       }
 
       setNewResume(null);
       setNewLinkedIn(null);
-      const currentUserId = currentUser.id;
       const recalculated = await analyze(currentUserId);
+
+      const postAnalyzeProfile = useProfileStore.getState().profile;
+      syncAuthUserProfile(postAnalyzeProfile);
+      if (postAnalyzeProfile) {
+        const postAnalyzeMatchKey = buildProfileMatchKey(postAnalyzeProfile);
+        if (postAnalyzeMatchKey !== lastInvalidatedKey) {
+          refreshMatchesInBackground('Profile skills and match preferences updated. Refreshing job matches…');
+        }
+      }
 
       if (partialWarnings.length > 0) {
         const recalcSuffix = recalculated

@@ -35,6 +35,11 @@ import {
   openExternalPosting,
   type ApplyVisitResult,
 } from '@/lib/applications';
+import {
+  buildProfileMatchKey,
+  isAbortError,
+  resolveJobsCacheFreshness,
+} from '@/lib/job-freshness';
 import { matchesJobProfile } from '@/lib/job-matching';
 
 type JobsTab = 'matched' | 'official' | 'tracker';
@@ -95,8 +100,37 @@ function JobsWorkspace() {
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const autoDiscoveryRequested = useRef(false);
+  const discoverControllerRef = useRef<AbortController | null>(null);
+  const discoverSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const previousMatchKeyRef = useRef<string | null>(null);
   const user = useAuthStore((state) => state.user);
+  const refreshUser = useAuthStore((state) => state.refreshUser);
   const { jobs, matchedJobs: storedMatches, isHydrated, hydrate } = useJobStore();
+  const storedMatchesRef = useRef<JobPosting[]>(storedMatches);
+  storedMatchesRef.current = storedMatches;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      discoverControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof refreshUser !== 'function') return;
+    void refreshUser();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshUser();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [refreshUser]);
   const {
     applications,
     isHydrated: applicationsHydrated,
@@ -172,7 +206,13 @@ function JobsWorkspace() {
     id: user?.id,
     targetRole: user?.targetRole ?? '',
     skills: user?.skills ?? [],
-  }), [user?.id, user?.skills, user?.targetRole]);
+    targetLocations: user?.targetLocations ?? [],
+  }), [user?.id, user?.skills, user?.targetLocations, user?.targetRole]);
+
+  const matchProfileKey = useMemo(
+    () => buildProfileMatchKey(matchProfile),
+    [matchProfile],
+  );
 
   useEffect(() => {
     if (user?.id) {
@@ -185,6 +225,11 @@ function JobsWorkspace() {
   }, [hydrate, hydrateApplications, matchProfile, user?.id]);
 
   const discover = useCallback(async (shouldForceRefresh = false) => {
+    const requestSeq = ++discoverSeqRef.current;
+    discoverControllerRef.current?.abort();
+    const controller = new AbortController();
+    discoverControllerRef.current = controller;
+
     setDiscovering(true);
     setDiscoveryError(null);
     try {
@@ -192,8 +237,15 @@ function JobsWorkspace() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ force_refresh: shouldForceRefresh, max_results: 100 }),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || requestSeq !== discoverSeqRef.current || !isMountedRef.current) {
+        return;
+      }
       const payload: unknown = await response.json();
+      if (controller.signal.aborted || requestSeq !== discoverSeqRef.current || !isMountedRef.current) {
+        return;
+      }
       if (!response.ok) {
         throw new Error(
           typeof payload === 'object' && payload !== null && 'error' in payload
@@ -210,18 +262,35 @@ function JobsWorkspace() {
         normalizedPublished.filter((job) => matchesJobProfile(job, matchProfile)),
       );
     } catch (error) {
+      if (
+        isAbortError(error, controller.signal)
+        || requestSeq !== discoverSeqRef.current
+        || !isMountedRef.current
+      ) {
+        return;
+      }
       setDiscoveryError(error instanceof Error ? error.message : 'Discovery unavailable.');
-      setDiscoveredMatches(storedMatches);
+      setDiscoveredMatches((prev) => (prev.length > 0 ? prev : storedMatchesRef.current));
     } finally {
-      setDiscovering(false);
+      if (requestSeq === discoverSeqRef.current && isMountedRef.current) {
+        setDiscovering(false);
+      }
     }
-  }, [matchProfile, storedMatches]);
+  }, [matchProfile]);
 
   useEffect(() => {
-    if (!isHydrated || autoDiscoveryRequested.current) return;
-    autoDiscoveryRequested.current = true;
-    void discover(false);
-  }, [discover, isHydrated]);
+    if (!isHydrated) return;
+    if (!autoDiscoveryRequested.current) {
+      autoDiscoveryRequested.current = true;
+      previousMatchKeyRef.current = matchProfileKey;
+      void discover(false);
+      return;
+    }
+    if (previousMatchKeyRef.current !== null && previousMatchKeyRef.current !== matchProfileKey) {
+      previousMatchKeyRef.current = matchProfileKey;
+      void discover(true);
+    }
+  }, [discover, isHydrated, matchProfileKey]);
 
   const persistVisit = useCallback(async (job: JobPosting): Promise<ApplyVisitResult> => {
     if (!user || !job.applicationUrl) {
@@ -339,6 +408,14 @@ function JobsWorkspace() {
     return Array.from(byId.values());
   }, [allDiscovered, jobs]);
   const fallbackMatched = discoveredMatches.length ? discoveredMatches : storedMatches;
+  const matchedFreshness = useMemo(
+    () => resolveJobsCacheFreshness(fallbackMatched),
+    [fallbackMatched],
+  );
+  const officialFreshness = useMemo(
+    () => resolveJobsCacheFreshness(officialJobs),
+    [officialJobs],
+  );
   const tabs: Array<{ id: JobsTab; label: string }> = [
     { id: 'matched', label: 'Matched jobs' },
     { id: 'official', label: 'Official opportunities' },
@@ -393,8 +470,57 @@ function JobsWorkspace() {
       </div>
 
       {discoveryError && tab === 'matched' && (
-        <p className="rounded-lg border border-amber-900/40 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-300">
-          Automation unavailable; showing Supabase fallback. {discoveryError}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-900/40 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-300"
+        >
+          <span>
+            Automation unavailable; showing Supabase fallback. {discoveryError}
+            {fallbackMatched.length > 0 && (
+              <>
+                {' '}Cached jobs ({matchedFreshness.lastCheckedAt
+                  ? `last checked ${matchedFreshness.ageLabel}`
+                  : 'check time unavailable'}).
+              </>
+            )}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={discovering}
+            onClick={() => void discover(true)}
+            className="h-7 rounded-md border-amber-800/60 bg-amber-950/50 px-2.5 text-xs text-amber-100 hover:bg-amber-900/50"
+          >
+            <RefreshCw className={`mr-1.5 h-3 w-3 ${discovering ? 'animate-spin' : ''}`} />
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {!discoveryError && tab === 'matched' && fallbackMatched.length > 0 && matchedFreshness.isStale && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-lg border border-amber-900/40 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200"
+        >
+          <span>
+            Cached job listings were last checked {matchedFreshness.ageLabel} and may be out of date.
+          </span>
+        </div>
+      )}
+
+      {tab === 'matched' && fallbackMatched.length > 0 && (
+        <p className="font-mono text-xs text-stone-400" title={matchedFreshness.lastCheckedAt ?? undefined}>
+          {matchedFreshness.lastCheckedAt
+            ? `Last checked ${matchedFreshness.ageLabel}`
+            : 'Check time unavailable'}
+        </p>
+      )}
+
+      {tab === 'official' && officialJobs.length > 0 && (
+        <p className="font-mono text-xs text-stone-400" title={officialFreshness.lastCheckedAt ?? undefined}>
+          {officialFreshness.lastCheckedAt
+            ? `Last checked ${officialFreshness.ageLabel}`
+            : 'Check time unavailable'}
         </p>
       )}
 

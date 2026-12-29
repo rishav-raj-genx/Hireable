@@ -45,6 +45,11 @@ import {
   writeJobFilterStateToParams,
   type JobFilterState,
 } from '@/lib/job-filters';
+import {
+  buildProfileMatchKey,
+  isAbortError,
+  resolveJobsCacheFreshness,
+} from '@/lib/job-freshness';
 import { canonicalSkill } from '@/lib/job-matching';
 import { cn } from '@/lib/utils';
 import type { DiscoveredJob } from '@/types';
@@ -52,6 +57,7 @@ import type { DiscoveredJob } from '@/types';
 export interface CandidateMatchProfile {
   targetRole: string;
   skills: string[];
+  targetLocations?: string[];
 }
 
 export interface JobFeedFilters extends Partial<JobFilterState> {
@@ -413,9 +419,22 @@ export function JobsFeedClient({
   );
   const [loadError, setLoadError] = useState<string | null>(initialError);
   const autoTriggeredRef = useRef<boolean>(false);
+  const discoverControllerRef = useRef<AbortController | null>(null);
+  const discoverSeqRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const hasCatalogRef = useRef<boolean>(allJobs !== undefined);
+  hasCatalogRef.current = catalogJobs !== undefined;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      discoverControllerRef.current?.abort();
+    };
+  }, []);
 
   const searchKey = searchParams.toString();
 
@@ -475,14 +494,27 @@ export function JobsFeedClient({
   );
 
   const visibleJobs = queryResult.items;
+  const cacheFreshness = useMemo(
+    () => resolveJobsCacheFreshness(sourceJobs),
+    [sourceJobs],
+  );
 
-  const triggerDiscover = useCallback(async () => {
+  const triggerDiscover = useCallback(async (forceRefresh = false) => {
+    autoTriggeredRef.current = true;
+    const requestSeq = ++discoverSeqRef.current;
+    discoverControllerRef.current?.abort();
+    const controller = new AbortController();
+    discoverControllerRef.current = controller;
+
     setIsDiscovering(true);
     setLoadError(null);
     try {
       const queryOverride = filters.q.trim() || filters.role.trim();
       const cityOverride = filters.city.trim();
-      const bodyPayload: Record<string, unknown> = { max_results: 100 };
+      const bodyPayload: Record<string, unknown> = {
+        max_results: 100,
+        ...(forceRefresh ? { force_refresh: true } : {}),
+      };
       if (queryOverride) bodyPayload.query = queryOverride;
       if (cityOverride) bodyPayload.locations = [cityOverride];
 
@@ -490,18 +522,25 @@ export function JobsFeedClient({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || requestSeq !== discoverSeqRef.current || !isMountedRef.current) {
+        return;
+      }
       if (!res.ok) {
         const errorData = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(errorData?.error || 'Unable to load job listings right now.');
       }
       const data = (await res.json()) as { jobs?: unknown[] };
+      if (controller.signal.aborted || requestSeq !== discoverSeqRef.current || !isMountedRef.current) {
+        return;
+      }
       if (data && Array.isArray(data.jobs)) {
         const normalized = normalizeDiscoveredJobs(data.jobs);
         const rankedAll = personalizeAndRankDiscoveredJobs(normalized, profile?.skills ?? [], {
           targetRole: profile?.targetRole ?? '',
         });
-        if (catalogJobs !== undefined) {
+        if (hasCatalogRef.current) {
           setCatalogJobs(rankedAll);
         }
         if (queryOverride || hasActiveFilters || browseAll) {
@@ -515,32 +554,49 @@ export function JobsFeedClient({
         router.refresh();
       }
     } catch (err: unknown) {
+      if (
+        isAbortError(err, controller.signal)
+        || requestSeq !== discoverSeqRef.current
+        || !isMountedRef.current
+      ) {
+        return;
+      }
       const msg = err instanceof Error && err.message.trim()
         ? err.message
         : 'Unable to load job listings right now.';
       setLoadError(msg);
     } finally {
-      setIsDiscovering(false);
+      if (requestSeq === discoverSeqRef.current && isMountedRef.current) {
+        setIsDiscovering(false);
+      }
     }
-  }, [browseAll, catalogJobs, filters.city, filters.q, filters.role, hasActiveFilters, profile?.skills, profile?.targetRole, router]);
+  }, [browseAll, filters.city, filters.q, filters.role, hasActiveFilters, profile?.skills, profile?.targetRole, router]);
 
   useEffect(() => {
     const discoveryPool = catalogJobs ?? jobs;
     const hasDiscoveredJobs = discoveryPool.some((j) => !j.is_msot_post);
     if (!hasDiscoveredJobs && !loadError && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
-      void triggerDiscover();
+      void triggerDiscover(false);
     }
   }, [catalogJobs, jobs, loadError, triggerDiscover]);
 
-  const previousRoleRef = useRef(profile?.targetRole);
+  const profileMatchKey = useMemo(
+    () => buildProfileMatchKey({
+      targetRole: profile?.targetRole,
+      skills: profile?.skills,
+      targetLocations: profile?.targetLocations,
+    }),
+    [profile?.skills, profile?.targetLocations, profile?.targetRole],
+  );
+  const previousMatchKeyRef = useRef<string>(profileMatchKey);
   useEffect(() => {
-    if (previousRoleRef.current && previousRoleRef.current !== profile?.targetRole) {
-      previousRoleRef.current = profile?.targetRole;
+    if (previousMatchKeyRef.current !== profileMatchKey) {
+      previousMatchKeyRef.current = profileMatchKey;
       autoTriggeredRef.current = false;
-      void triggerDiscover();
+      void triggerDiscover(true);
     }
-  }, [profile?.targetRole, triggerDiscover]);
+  }, [profileMatchKey, triggerDiscover]);
 
   return (
     <>
@@ -591,18 +647,34 @@ export function JobsFeedClient({
             >
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
-                <span>Failed to refresh job listings: {loadError}</span>
+                <span>
+                  Failed to refresh job listings: {loadError}{' '}
+                  Showing cached jobs ({cacheFreshness.lastCheckedAt
+                    ? `last checked ${cacheFreshness.ageLabel}`
+                    : 'check time unavailable'}).
+                </span>
               </div>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void triggerDiscover()}
+                onClick={() => void triggerDiscover(true)}
                 disabled={isDiscovering}
                 className="h-7 rounded-lg border-red-800/70 bg-red-950/60 px-2.5 text-xs text-red-100 hover:bg-red-900/60"
               >
                 <RefreshCw className={cn('mr-1.5 h-3 w-3', isDiscovering && 'animate-spin')} />
                 Retry
               </Button>
+            </div>
+          )}
+          {!loadError && cacheFreshness.isStale && (
+            <div
+              role="status"
+              className="mb-4 flex items-center gap-2 rounded-xl border border-amber-900/50 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200"
+            >
+              <Clock3 className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>
+                Cached job listings were last checked {cacheFreshness.ageLabel} and may be out of date.
+              </span>
             </div>
           )}
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -612,14 +684,22 @@ export function JobsFeedClient({
               </p>
               <h2 id="matches-heading" className="mt-0.5 text-lg font-bold text-stone-100">Best opportunities for you</h2>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <p
+                className="font-mono text-xs text-stone-400"
+                title={cacheFreshness.lastCheckedAt ?? undefined}
+              >
+                {cacheFreshness.lastCheckedAt
+                  ? `Last checked ${cacheFreshness.ageLabel}`
+                  : 'Check time unavailable'}
+              </p>
               <p className="font-mono text-xs text-stone-400">
                 {queryResult.totalCount} published {queryResult.totalCount === 1 ? 'role' : 'roles'}
               </p>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void triggerDiscover()}
+                onClick={() => void triggerDiscover(true)}
                 disabled={isDiscovering}
                 className="h-8 rounded-lg border-stone-700 bg-stone-800/80 px-2.5 text-xs text-stone-300 hover:bg-stone-700"
               >

@@ -24,6 +24,7 @@ interface AuthState {
   signUp: (email: string, password: string, displayName: string) => Promise<SignUpResult>;
   signOut: () => Promise<void>;
   hydrate: () => void;
+  refreshUser: () => Promise<UserProfile | null>;
   clearError: () => void;
 }
 
@@ -121,6 +122,7 @@ async function resolveOrCreateProfile(authUser: {
 }
 
 let authListenerRegistered = false;
+let profileRefreshSeq = 0;
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
@@ -242,6 +244,34 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  refreshUser: async () => {
+    if (!isSupabaseConfigured) {
+      return get().user;
+    }
+    const seq = ++profileRefreshSeq;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (seq !== profileRefreshSeq) return get().user;
+      if (!session?.user) {
+        set({ user: null, isPreview: true, isGuest: true });
+        return null;
+      }
+      const previousUserId = get().user?.id;
+      if (previousUserId && previousUserId !== session.user.id) {
+        await clearUserBrowserState(previousUserId);
+      }
+      const profile = await resolveOrCreateProfile(session.user);
+      if (seq !== profileRefreshSeq) return get().user;
+      set({ user: profile, isPreview: false, isGuest: false, error: null });
+      return profile;
+    } catch (error: unknown) {
+      if (seq === profileRefreshSeq) {
+        set({ error: getAuthErrorMessage(error, 'session_restore') });
+      }
+      return null;
+    }
+  },
+
   hydrate: () => {
     if (!isSupabaseConfigured) {
       set({ isHydrated: true, isPreview: true, isGuest: true });
@@ -287,17 +317,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       ) {
         window.setTimeout(() => void (async () => {
           const currentUser = get().user;
-          if (currentUser && currentUser.id === session.user.id) {
+          if (event !== 'USER_UPDATED' && currentUser && currentUser.id === session.user.id) {
             set({ isPreview: false, isGuest: false });
             return;
           }
           if (currentUser && currentUser.id !== session.user.id) {
             await clearUserBrowserState(currentUser.id);
           }
+          const seq = ++profileRefreshSeq;
           try {
             const profile = await resolveOrCreateProfile(session.user);
+            if (seq !== profileRefreshSeq) return;
             set({ user: profile, isPreview: false, isGuest: false, error: null });
           } catch (error: unknown) {
+            if (seq !== profileRefreshSeq) return;
             set({ error: getAuthErrorMessage(error, 'session_restore') });
           }
         })(), 0);

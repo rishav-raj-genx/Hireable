@@ -43,6 +43,18 @@ function readProfileSkills(value: unknown): string[] {
   return normalizeProfileSkills(record.skills);
 }
 
+function readTargetLocations(value: unknown): string[] {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.target_locations)) return [];
+  return Array.from(new Set(
+    record.target_locations
+      .filter((loc): loc is string => typeof loc === 'string')
+      .map((loc) => loc.trim())
+      .filter(Boolean),
+  ));
+}
+
 async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
   try {
     const supabase = createServerSessionClient();
@@ -52,7 +64,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
     if (authData.user) {
       const { data: profileData, error: profileError } = await supabase
         .from('profiles')
-        .select('target_role,skills')
+        .select('target_role,skills,target_locations')
         .eq('id', authData.user.id)
         .maybeSingle();
 
@@ -69,6 +81,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       profile = {
         targetRole: readTargetRole(profileValue),
         skills: readProfileSkills(profileValue),
+        targetLocations: readTargetLocations(profileValue),
       };
     }
 
@@ -119,7 +132,9 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
           studentId: authData.user?.id,
           targetRole: profile?.targetRole ?? '',
           skills: profile?.skills ?? [],
-          locations: ['India', 'Remote'],
+          locations: profile?.targetLocations && profile.targetLocations.length > 0
+            ? profile.targetLocations
+            : ['India', 'Remote'],
         });
         if (freshJobs.length > 0) {
           const msotPosts = normalizedJobs.filter((j) => j.is_msot_post);
