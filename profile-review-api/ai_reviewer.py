@@ -69,6 +69,10 @@ class ReviewFinding(BaseModel):
     path: str = Field(
         description="Inspected file, repository, or section path, or 'uninspected' when not checked."
     )
+    quoted_passage: str | None = Field(
+        default=None,
+        description="Exact verbatim excerpt copied from the inspected resume, LinkedIn text, or artifact when available; null if missing or uninspected.",
+    )
     evidence: str = Field(
         description="Concrete observed evidence from the inspected artifact, or why it was uninspected."
     )
@@ -107,7 +111,12 @@ class ReviewResult(BaseModel):
     )
     spelling_grammar_issues: list[str] = Field(default_factory=list)
     specific_fixes: list[str] = Field(default_factory=list)
+    quoted_advice: list[str] = Field(
+        default_factory=list,
+        description="Exact quoted passages from the resume paired with truthful suggested edits.",
+    )
     findings: list[ReviewFinding] = Field(default_factory=list)
+    source: Literal["pdf", "docx", "pasted_text"] | None = None
     fetched_at: str | None = None
     cache_hit: bool = False
 
@@ -143,6 +152,7 @@ class LinkedInReviewResult(BaseModel):
         default_factory=list, description="Specific actionable fixes to improve LinkedIn profile"
     )
     findings: list[ReviewFinding] = Field(default_factory=list)
+    source: Literal["pdf", "docx", "pasted_text"] | None = None
     fetched_at: str | None = None
     cache_hit: bool = False
 
@@ -448,11 +458,78 @@ ATS_CORE_KEYWORDS = {
 }
 
 
+def _extract_verbatim_passage(
+    text: str,
+    pattern: Optional[re.Pattern[str]] = None,
+    *,
+    prefer_body_line: bool = False,
+    max_chars: int = 180,
+) -> str | None:
+    """Return an exact verbatim line excerpt from text matching pattern, or None."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+
+    def _clip(line: str) -> str:
+        return line[:max_chars].rstrip() if len(line) > max_chars else line
+
+    if pattern is not None:
+        for line in lines:
+            if pattern.search(line):
+                return _clip(line)
+        return None
+
+    if prefer_body_line:
+        heading_words = {"experience", "education", "skills", "projects", "summary", "about", "headline"}
+        for line in lines:
+            cleaned = line.rstrip(":").strip().lower()
+            if cleaned in heading_words:
+                continue
+            if line.startswith(("-", "*", "•")) or len(line.split()) >= 4:
+                return _clip(line)
+
+    return _clip(lines[0])
+
+
+def _sanitize_quoted_passages(findings: list[ReviewFinding], source_text: str) -> None:
+    """Clear any quoted_passage that does not appear verbatim in source_text."""
+    normalized_source = re.sub(r"\s+", " ", source_text).strip().lower()
+    for finding in findings:
+        quote = finding.quoted_passage
+        if not quote or not quote.strip():
+            finding.quoted_passage = None
+            continue
+        normalized_quote = re.sub(r"\s+", " ", quote).strip().lower()
+        if not normalized_quote or normalized_quote not in normalized_source:
+            finding.quoted_passage = None
+
+
+def _build_quoted_advice(findings: list[ReviewFinding]) -> list[str]:
+    advice: list[str] = []
+    for finding in findings:
+        if finding.quoted_passage:
+            advice.append(f'"{finding.quoted_passage}" → {finding.fix}')
+    return advice
+
+
+def _find_issue_passage(text: str, issue: str) -> str | None:
+    quoted_terms = re.findall(r"'([^']+)'", issue)
+    for term in quoted_terms:
+        cleaned = term.rstrip(".").strip()
+        if cleaned:
+            match = _extract_verbatim_passage(text, re.compile(re.escape(cleaned), re.IGNORECASE))
+            if match:
+                return match
+    return _extract_verbatim_passage(text, prefer_body_line=True)
+
+
 def _static_resume_review(
     text: str,
     page_count: int,
     layout_geometry: Optional[dict[str, object]] = None,
     target_role: Optional[str] = None,
+    *,
+    is_pasted_text: bool = False,
 ) -> ReviewResult:
     role_label = _normalize_target_role(target_role)
     is_non_eng = _is_non_engineering_role(target_role)
@@ -466,7 +543,7 @@ def _static_resume_review(
         not (character.isprintable() or character in "\n\t") for character in text
     )
 
-    is_one_page = page_count == 1
+    is_one_page = True if is_pasted_text else (page_count == 1)
     is_ats_friendly = len(words) >= 40 and section_matches >= 2 and unusual_character_count == 0
     uses_action_verbs = any(word in ACTION_VERBS for word in words)
 
@@ -498,14 +575,15 @@ def _static_resume_review(
     has_ats_keywords = ats_matches >= 3
 
     # 5. Generic Summary Check
-    has_generic_summary = bool(re.search(
+    generic_summary_re = re.compile(
         r"\b(seeking an entry[- ]level|motivated student|hardworking individual|quick learner|eager to learn|enthusiastic developer)\b",
-        normalized
-    ))
+        re.IGNORECASE,
+    )
+    has_generic_summary = bool(generic_summary_re.search(text))
 
     # 6. Clean Visual Layout & Geometry Check
-    has_narrow_margins = bool(layout_geometry.get("has_narrow_margins")) if layout_geometry else False
-    is_multi_column = bool(layout_geometry.get("is_multi_column")) if layout_geometry else False
+    has_narrow_margins = bool(layout_geometry.get("has_narrow_margins")) if (layout_geometry and not is_pasted_text) else False
+    is_multi_column = bool(layout_geometry.get("is_multi_column")) if (layout_geometry and not is_pasted_text) else False
 
     has_clean_layout = unusual_character_count == 0 and section_matches >= 2 and not has_narrow_margins
     if is_multi_column:
@@ -516,27 +594,43 @@ def _static_resume_review(
     has_language_issues = bool(grammar_and_spelling_issues)
 
     fixes: list[str] = [
-        "[Heuristic Check] Rule-based evaluation used. Visual layout, columns, tables, and complex grammar verified structurally."
+        "[Heuristic Check] Rule-based evaluation used (free to re-check anytime without using interview credits)."
     ]
     findings: list[ReviewFinding] = []
-    retest_resume = "Re-upload the updated resume and run POST /review/resume (or click Re-Evaluate Profile)."
+    retest_resume = "Update your resume file or pasted text and re-run review (free — never uses interview credits)."
 
-    # Ruthless Cap: If bullet points lack quantifiable metrics, cap score at 60/100
-    if not has_metrics:
-        cap_fix = "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Top-tier recruiters reject vague statements like 'improved speed'. Quantify outcomes with numbers, percentages, or measurable impact (e.g., 'Reduced p99 latency by 35% across 10,000 active sessions' or 'Grew qualified leads by 22%')."
-        fixes.insert(0, cap_fix)
+    if is_pasted_text:
         findings.append(ReviewFinding(
-            path="resume:experience",
-            evidence="0 quantifiable metrics (%, x, counts, latency, or currency values) matched in extracted resume text.",
-            why_it_matters=f"{role_label} hiring managers screen for measurable outcomes to distinguish ownership from task lists.",
-            fix="Add at least 2-3 quantified metrics showing scale, delta, or timeframe on your top experience or project bullets.",
+            path="uninspected",
+            quoted_passage=None,
+            evidence="Resume was submitted as pasted plain text; PDF/DOCX page count, columns, and margins were not inspected.",
+            why_it_matters=f"Visual layout and page budget still affect {role_label} ATS screening once exported to PDF.",
+            fix="When ready, export a single-column 1-page PDF and upload it to verify layout geometry (re-checking is free).",
             retest=retest_resume,
         ))
 
-    if not is_one_page:
+    # Ruthless Cap: If bullet points lack quantifiable metrics, cap score at 60/100
+    if not has_metrics:
+        metric_quote = _extract_verbatim_passage(
+            text,
+            re.compile(r"\b(worked on|responsible for|helped|built|made|improved|developed|created|managed)\b", re.IGNORECASE),
+        ) or _extract_verbatim_passage(text, prefer_body_line=True)
+        cap_fix = "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Add your real measurable outcomes without inventing numbers (e.g., '<Action verb> <what you changed>, achieving [your real metric: %, time saved, or user count]')."
+        fixes.insert(0, cap_fix)
+        findings.append(ReviewFinding(
+            path="resume:experience",
+            quoted_passage=metric_quote,
+            evidence="0 quantifiable metrics (%, x, counts, latency, or currency values) matched in resume text.",
+            why_it_matters=f"{role_label} hiring managers screen for measurable outcomes to distinguish ownership from task lists.",
+            fix="Edit bullets to include real scale, delta, or timeframe placeholders (e.g., '[replace with your real % or count]') — do not fabricate metrics.",
+            retest=retest_resume,
+        ))
+
+    if not is_pasted_text and not is_one_page:
         fixes.append(f"Resume is {page_count} pages instead of 1.")
         findings.append(ReviewFinding(
             path="resume:pages",
+            quoted_passage=None,
             evidence=f"PDF/DOCX page_count={page_count} (expected 1 page for early-career candidates).",
             why_it_matters=f"{role_label} recruiters spend seconds on initial scans; multi-page student resumes dilute high-impact bullets.",
             fix=f"Trim lower-signal bullets and whitespace to fit the resume cleanly onto 1 page (currently {page_count} pages).",
@@ -546,6 +640,7 @@ def _static_resume_review(
         fixes.append("Use standard section headings, selectable text, and a single-column ATS-friendly layout.")
         findings.append(ReviewFinding(
             path="resume:layout" if layout_geometry else "uninspected",
+            quoted_passage=None,
             evidence=(
                 f"word_count={len(words)}, standard_headings_matched={section_matches}/4, "
                 f"unusual_chars={unusual_character_count}, is_multi_column={is_multi_column}"
@@ -560,6 +655,7 @@ def _static_resume_review(
         fixes.append("Layout Geometry: Multi-column structure detected. ATS parsers read horizontally across columns, corrupting experience timelines. Convert to a single-column layout.")
         findings.append(ReviewFinding(
             path="resume:layout_geometry",
+            quoted_passage=None,
             evidence="layout_geometry.is_multi_column=True detected during PDF/DOCX block extraction.",
             why_it_matters=f"Multi-column templates scramble reading order in ATS parsers for {role_label} screening.",
             fix="Convert the resume to a single-column flow without side-by-side tables or text boxes.",
@@ -569,21 +665,28 @@ def _static_resume_review(
         fixes.append("Layout Geometry: Document margins are too narrow (<0.25in / 18pt), risking text clipping and parser rejection. Maintain standard 0.5in–1.0in margins.")
         findings.append(ReviewFinding(
             path="resume:layout_geometry",
+            quoted_passage=None,
             evidence="layout_geometry.has_narrow_margins=True (margin < 18pt / 0.25in).",
             why_it_matters="Overly tight margins clip text in PDF previews and ATS renderers.",
             fix="Increase left/right/top/bottom page margins to 0.5in–1.0in (36pt–72pt).",
             retest=retest_resume,
         ))
     if not uses_action_verbs:
+        passive_quote = _extract_verbatim_passage(
+            text,
+            re.compile(r"\b(was responsible|responsible for|responsible of|worked on|helped|assisted|did|tasked with)\b", re.IGNORECASE),
+        ) or _extract_verbatim_passage(text, prefer_body_line=True)
         fixes.append("Start achievement bullets with strong action verbs and quantify outcomes.")
         findings.append(ReviewFinding(
             path="resume:experience",
-            evidence="0 strong action verbs from the review verb list found in extracted resume text.",
+            quoted_passage=passive_quote,
+            evidence="0 strong action verbs from the review verb list found in resume text.",
             why_it_matters=f"Action-led bullets make {role_label} contributions immediately scannable.",
-            fix="Begin each bullet with a concrete past-tense verb (e.g., Built, Led, Reduced, Launched, Automated, Designed).",
+            fix="Rewrite passive openings with a truthful past-tense verb describing what you did (e.g., Built, Led, Reduced, Launched, Automated, Designed).",
             retest=retest_resume,
         ))
     if not has_links:
+        header_quote = _extract_verbatim_passage(text)
         link_fix = (
             "Add prominent clickable portfolio, case-study, or LinkedIn URLs to your contact header."
             if is_non_eng
@@ -592,51 +695,59 @@ def _static_resume_review(
         fixes.append(link_fix)
         findings.append(ReviewFinding(
             path="resume:header",
+            quoted_passage=header_quote,
             evidence=(
-                "No portfolio, case-study, or LinkedIn URL detected in extracted resume text."
+                "No portfolio, case-study, or LinkedIn URL detected in resume text."
                 if is_non_eng
-                else "No github.com, leetcode.com, gitlab.com, or portfolio URL detected in extracted resume text."
+                else "No github.com, leetcode.com, gitlab.com, or portfolio URL detected in resume text."
             ),
             why_it_matters=f"Recruiters reviewing {role_label} candidates expect verifiable external work samples in the header.",
             fix=link_fix,
             retest=retest_resume,
         ))
     if not has_project_stack:
+        project_quote = _extract_verbatim_passage(text, re.compile(r"\bprojects?\b", re.IGNORECASE))
         proj_fix = (
-            "Detail tools used, measurable outcomes, and case-study or live links for each project."
+            "Detail tools used, measurable outcomes, and case-study or live links for each project (use your real results only)."
             if is_non_eng
-            else "Detail technologies used, measurable performance impact, and repository/live demo links for each project."
+            else "Detail technologies used, real measurable impact (placeholders OK while drafting), and repository/live demo links for each project."
         )
         fixes.append(proj_fix)
         findings.append(ReviewFinding(
             path="resume:projects",
+            quoted_passage=project_quote,
             evidence=f"has_project_section={'project' in normalized}, matched_tools={has_tech_keywords}, has_metrics={has_metrics}.",
             why_it_matters=f"Hiring teams for {role_label} roles evaluate applied depth and measurable outcomes in project entries.",
             fix=proj_fix,
             retest=retest_resume,
         ))
     if has_generic_summary:
+        summary_quote = _extract_verbatim_passage(text, generic_summary_re)
         fixes.append("Deducted points for generic summary. Remove clichés like 'hardworking student' or 'seeking an entry-level role' and replace with a targeted technical skills profile.")
         findings.append(ReviewFinding(
             path="resume:summary",
+            quoted_passage=summary_quote,
             evidence="Detected cliché summary phrasing (e.g., 'seeking an entry-level', 'hardworking individual', 'quick learner').",
             why_it_matters=f"Generic openers waste prime top-of-page space without signaling {role_label} fit.",
-            fix=f"Replace the generic summary with 1-2 lines stating your {role_label} focus, core tools, and strongest quantified outcome.",
+            fix=f"Replace that line with 1-2 factual sentences stating your {role_label} focus, actual tools used, and one real project outcome.",
             retest=retest_resume,
         ))
     if not has_ats_keywords and not is_non_eng:
-        fixes.append("Missing core ATS keywords for software engineering. Ensure industry-standard skills (languages, databases, frameworks, CI/CD) are explicitly represented in a Skills section.")
+        skills_quote = _extract_verbatim_passage(text, re.compile(r"\bskills?\b", re.IGNORECASE))
+        fixes.append("Missing core ATS keywords for software engineering. Ensure industry-standard skills (languages, databases, frameworks, CI/CD) you actually use are listed in a Skills section.")
         findings.append(ReviewFinding(
             path="resume:skills",
-            evidence=f"Matched {ats_matches}/3 minimum core technical ATS keywords in extracted resume text.",
+            quoted_passage=skills_quote,
+            evidence=f"Matched {ats_matches}/3 minimum core technical ATS keywords in resume text.",
             why_it_matters=f"ATS keyword matching filters {role_label} resumes missing core stack terminology.",
-            fix="Add an explicit Skills section listing the languages, frameworks, databases, and tooling used in your experience and projects.",
+            fix="Add an explicit Skills section listing only languages, frameworks, databases, and tooling you have genuinely used.",
             retest=retest_resume,
         ))
     if not has_clean_layout and not has_narrow_margins:
         fixes.append("Improve visual hierarchy with clear section dividers, consistent font sizes, and uncluttered margins.")
         findings.append(ReviewFinding(
             path="resume:layout" if layout_geometry else "uninspected",
+            quoted_passage=None,
             evidence=(
                 f"unusual_chars={unusual_character_count}, standard_headings_matched={section_matches}/4."
                 if layout_geometry
@@ -650,6 +761,7 @@ def _static_resume_review(
         fixes.append(issue)
         findings.append(ReviewFinding(
             path="resume:body",
+            quoted_passage=_find_issue_passage(text, issue),
             evidence=issue,
             why_it_matters=f"Spelling and grammar slips reduce credibility for detail-oriented {role_label} roles.",
             fix=issue,
@@ -681,9 +793,12 @@ def _static_resume_review(
     if not has_metrics:
         final_score = min(final_score, 60)
 
+    _sanitize_quoted_passages(findings, text)
+    quoted_advice = _build_quoted_advice(findings)
+
     return ReviewResult(
         score=final_score,
-        page_count=page_count,
+        page_count=0 if is_pasted_text else page_count,
         is_one_page=is_one_page,
         is_ats_friendly=is_ats_friendly,
         uses_action_verbs=uses_action_verbs,
@@ -695,7 +810,9 @@ def _static_resume_review(
         has_ats_keywords=has_ats_keywords,
         spelling_grammar_issues=grammar_and_spelling_issues,
         specific_fixes=fixes,
+        quoted_advice=quoted_advice,
         findings=findings,
+        source="pasted_text" if is_pasted_text else None,
     )
 
 
@@ -704,6 +821,8 @@ def evaluate_text(
     page_count: int,
     layout_geometry: Optional[dict[str, object]] = None,
     target_role: Optional[str] = None,
+    *,
+    is_pasted_text: bool = False,
 ) -> ReviewResult:
     role_label = _normalize_target_role(target_role)
     static_review = _static_resume_review(
@@ -711,6 +830,7 @@ def evaluate_text(
         page_count,
         layout_geometry=layout_geometry,
         target_role=target_role,
+        is_pasted_text=is_pasted_text,
     )
     if get_provider_sequence() == ["static"]:
         return static_review
@@ -725,17 +845,18 @@ Evaluate the candidate's resume strictly against top-tier engineering standards:
    - Bullet points MUST contain quantifiable metrics (e.g., "Increased speed by 20%", "Decreased p99 latency by 35%", "Scaled throughput to 10k RPS").
    - If bullet points lack quantifiable metrics or rely on generic statements (e.g. "Made it faster", "Helped team"), YOU MUST CAP THE SCORE AT 60/100 and set has_quantifiable_metrics=False.
 2. ATS KEYWORDS & GENERIC SUMMARIES: Deduct 15-20 points for generic introductory summaries or missing ATS technical keywords. Set has_ats_keywords.
-3. PAGE COUNT: Must be exactly one page for early career/students. Cap at 75 if > 1 page.
+3. PAGE COUNT: Must be exactly one page for early career/students. Cap at 75 if > 1 page (skip page penalty if submitted as pasted plain text with page_count=0).
 4. CODING PROFILE LINKS: Explicitly check for verified GitHub, LeetCode, or portfolio URLs. Set has_coding_profile_links.
 5. PROJECT STACK & IMPACT: Flag basic CRUD apps without clear architecture, tech stack depth, or deployed links. Set has_project_stack_and_impact.
 6. VISUAL LAYOUT & ATS COMPLIANCE: Single-column, no multi-column tables/graphics that break ATS parsers. Set has_clean_visual_layout.
 7. SPELLING & GRAMMAR: Zero tolerance for typos in technical terms or grammar slips.
+8. QUOTED PASSAGES & TRUTHFUL EDITS: For each finding, copy an exact verbatim excerpt from the resume into quoted_passage (null if missing/uninspected). Never invent facts or metrics; use placeholders like [your real metric] when suggesting edits. Remind candidates re-checking is free.
 
-Provide actionable, high-standard recommendations in specific_fixes. Return only the ReviewResult schema.""",
+Provide actionable, high-standard recommendations in specific_fixes, quoted_advice, and findings. Return only the ReviewResult schema.""",
             ),
             (
                 "human",
-                "Verified PDF page_count: {page_count}\nLayout geometry: {layout_geometry}\n\nExtracted resume text:\n{resume_text}",
+                "Verified PDF page_count: {page_count}\nInput source: {source_type}\nLayout geometry: {layout_geometry}\n\nExtracted resume text:\n{resume_text}",
             ),
         ]
     )
@@ -746,6 +867,7 @@ Provide actionable, high-standard recommendations in specific_fixes. Return only
             ReviewResult,
             {
                 "page_count": page_count,
+                "source_type": "pasted_text" if is_pasted_text else "file",
                 "resume_text": text,
                 "layout_geometry": str(layout_geometry or {}),
             },
@@ -753,13 +875,15 @@ Provide actionable, high-standard recommendations in specific_fixes. Return only
     except ReviewBackendError:
         return static_review
 
-    review.page_count = page_count
-    review.is_one_page = page_count == 1
-    page_fix = f"Resume is {page_count} pages instead of 1."
-    if not review.is_one_page and page_fix not in review.specific_fixes:
-        review.specific_fixes.insert(0, page_fix)
-    if not review.is_one_page:
-        review.score = min(review.score, 75)
+    review.page_count = 0 if is_pasted_text else page_count
+    review.is_one_page = True if is_pasted_text else (page_count == 1)
+    review.source = "pasted_text" if is_pasted_text else review.source
+    if not is_pasted_text:
+        page_fix = f"Resume is {page_count} pages instead of 1."
+        if not review.is_one_page and page_fix not in review.specific_fixes:
+            review.specific_fixes.insert(0, page_fix)
+        if not review.is_one_page:
+            review.score = min(review.score, 75)
 
     if layout_geometry:
         if layout_geometry.get("has_narrow_margins"):
@@ -799,11 +923,14 @@ Provide actionable, high-standard recommendations in specific_fixes. Return only
                     fix,
                     default_path="resume:body",
                     target_role=role_label,
-                    retest="Re-upload the updated resume and run POST /review/resume.",
+                    retest="Update your resume file or pasted text and re-run review (free — never uses interview credits).",
                 )
                 for fix in review.specific_fixes
                 if not fix.startswith("[Heuristic Check]")
             ]
+    _sanitize_quoted_passages(review.findings, text)
+    if not review.quoted_advice:
+        review.quoted_advice = _build_quoted_advice(review.findings)
 
     return review
 
@@ -1403,7 +1530,7 @@ def evaluate_linkedin_text(
     has_photo_hint = bool(re.search(r"\b(photo|picture|headshot|avatar|image|profile photo)\b", normalized))
     has_custom_url = bool(re.search(r"linkedin\.com/in/[a-zA-Z0-9_-]{3,}", normalized)) and not bool(re.search(r"-[0-9a-f]{8,}\b", normalized))
     has_engagement = bool(re.search(r"\b(recommendation|endorsed|post|article|activity|featured|network|mentoring|volunteer|community)\b", normalized))
-    retest_li = "Re-export your LinkedIn PDF and run POST /review/linkedin (or click Re-Evaluate Profile)."
+    retest_li = "Update your LinkedIn PDF or pasted text and re-run review (free — never uses interview credits)."
 
     prompt = ChatPromptTemplate.from_messages(
         [
@@ -1417,10 +1544,11 @@ Evaluate the candidate's LinkedIn profile ruthlessly against industry standards:
 4. RESUME COPY-PASTE & NETWORK ENGAGEMENT (MANDATORY CAP AT 70):
    - If the profile is merely a copy-paste of the resume without network engagement markers (such as peer recommendations, featured articles/posts, open-source project showcases, or community activity), YOU MUST CAP THE SCORE AT 70/100. Set is_copy_paste_of_resume=True and has_engagement_markers=False.
 5. READY-TO-PASTE REWRITES:
-   - Output exact, fully written, ready-to-paste text:
+   - Output exact, truthful rewrite templates grounded in the candidate's actual text (never invent fake metrics; use [your real metric] placeholders where numbers are missing):
      * "Ready-to-Paste Headline: <complete professional headline with target role and keywords>"
-     * "Ready-to-Paste About Section: <complete 1-2 paragraph professional summary ready to copy into LinkedIn>"
-     * "Ready-to-Paste Experience Bullet: <exact rewritten bullet with strong action verb and quantified metric>"
+     * "Ready-to-Paste About Section: <complete 1-2 paragraph professional summary ready to edit and copy into LinkedIn>"
+     * "Ready-to-Paste Experience Bullet: <exact rewritten bullet with strong action verb and [your real metric] placeholder>"
+6. QUOTED PASSAGES: Copy exact verbatim excerpts from linkedin_text into finding.quoted_passage (null if missing/uninspected).
 
 Return only the LinkedInReviewResult schema.""",
             ),
@@ -1454,6 +1582,7 @@ Return only the LinkedInReviewResult schema.""",
                 )
                 for fix in review.specific_fixes
             ]
+        _sanitize_quoted_passages(review.findings, text)
         return review
     except ReviewBackendError:
         fixes: list[str] = []
@@ -1512,6 +1641,10 @@ Return only the LinkedInReviewResult schema.""",
             fixes.append(cap_fix)
             findings.append(ReviewFinding(
                 path="linkedin:activity",
+                quoted_passage=_extract_verbatim_passage(
+                    text,
+                    re.compile(r"\b(about|experience|headline)\b", re.IGNORECASE),
+                ) or _extract_verbatim_passage(text, prefer_body_line=True),
                 evidence=f"is_copy_paste_of_resume={is_copy_paste}, engagement_markers_found={has_engagement}.",
                 why_it_matters=f"{role_label} recruiters look for external validation (recommendations, featured work, posts) beyond duplicated resume bullets.",
                 fix="Add at least 1-2 featured work items, request a peer/mentor recommendation, and publish a short post summarizing a recent project outcome.",
@@ -1523,7 +1656,11 @@ Return only the LinkedInReviewResult schema.""",
             fixes.append(url_fix)
             findings.append(ReviewFinding(
                 path="linkedin:profile_url",
-                evidence="No clean linkedin.com/in/<slug> vanity URL (without trailing random hex suffix) found in extracted text.",
+                quoted_passage=_extract_verbatim_passage(
+                    text,
+                    re.compile(r"linkedin\.com/in/", re.IGNORECASE),
+                ),
+                evidence="No clean linkedin.com/in/<slug> vanity URL (without trailing random hex suffix) found in profile text.",
                 why_it_matters="Clean URLs improve readability and trust on resumes and email signatures.",
                 fix=url_fix,
                 retest=retest_li,
@@ -1534,16 +1671,18 @@ Return only the LinkedInReviewResult schema.""",
             fixes.append(photo_fix)
             findings.append(ReviewFinding(
                 path="uninspected",
-                evidence="No photo/headshot hint appeared in extracted text; PDF image streams were not visually inspected.",
+                quoted_passage=None,
+                evidence="No photo/headshot hint appeared in profile text; images were not visually inspected.",
                 why_it_matters=f"Recruiters searching for {role_label} candidates engage far more with profiles that include a clear photo.",
                 fix="Confirm a professional headshot is set on your public LinkedIn profile.",
                 retest=retest_li,
             ))
 
+        _sanitize_quoted_passages(findings, text)
         rewrites: list[str] = [
-            "Ready-to-Paste Headline: Full-Stack Software Engineer | TypeScript, React, Next.js & Python | Building Cloud-Native Products",
-            "Ready-to-Paste About Section: Software Engineer dedicated to architecting resilient, user-focused web applications. Proficient in modern frontend ecosystems, RESTful microservices, and relational database design. Eager to solve complex challenges in fast-paced engineering teams.",
-            "Ready-to-Paste Experience Bullet: Engineered full-stack features using Next.js and PostgreSQL, decreasing API latency by 35% and supporting over 10,000 active sessions.",
+            f"Ready-to-Paste Headline: {role_label} | [Your top 2-3 verified tools/skills] | [Your focus area]",
+            f"Ready-to-Paste About Section: {role_label} building projects with [your actual tech stack/tools]. Recent highlight: [describe 1 real project and your actual outcome — do not invent metrics].",
+            "Ready-to-Paste Experience Bullet: [Strong action verb] [system or feature you actually built] using [your real stack], achieving [your real metric or outcome].",
         ]
 
         return LinkedInReviewResult(

@@ -13,7 +13,7 @@ type UnknownRecord = Record<string, unknown>;
 export const PROFILE_SELECT_COLUMNS = [
   'id', 'email', 'display_name', 'role', 'created_at', 'target_role', 'target_locations',
   'skills', 'github_username', 'github_handle', 'leetcode_url', 'coding_profile_url',
-  'resume_pdf_path', 'linkedin_pdf_path', 'linkedin_url',
+  'resume_pdf_path', 'resume_text', 'linkedin_pdf_path', 'linkedin_url',
   'linkedin_text', 'projects', 'onboarding_completed_at', 'updated_at',
 ].join(',');
 
@@ -105,6 +105,8 @@ export function normalizeUserProfile(value: unknown): UserProfile | null {
     skills: readStringArray(value.skills),
     githubUsername: readString(value.github_username) || readString(value.github_handle) || undefined,
     resumePdfPath: readString(value.resume_pdf_path) || readString(value.resume_path) || undefined,
+    resumeText: readString(value.resume_text) || undefined,
+    resume_text: readString(value.resume_text) || null,
     linkedinPdfPath: readString(value.linkedin_pdf_path) || readString(value.linkedin_path) || undefined,
     linkedinUrl: readString(value.linkedin_url) || undefined,
     linkedinText: readString(value.linkedin_text) || undefined,

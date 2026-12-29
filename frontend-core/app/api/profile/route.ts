@@ -9,6 +9,7 @@ export const runtime = 'nodejs';
 const OPTIONAL_SCHEMA_COLUMNS = [
   'leetcode_url',
   'coding_profile_url',
+  'resume_text',
   'linkedin_text',
   'linkedin_url',
 ] as const;
@@ -129,6 +130,12 @@ function sanitizeProfilePayload(body: Record<string, unknown>): SanitizeResult {
       return { payload, validationError: normalized.error };
     }
     payload.coding_profile_url = normalized.url;
+  }
+
+  if (typeof body.resumeText === 'string') {
+    payload.resume_text = body.resumeText.trim() || null;
+  } else if (typeof body.resume_text === 'string') {
+    payload.resume_text = body.resume_text.trim() || null;
   }
 
   if (typeof body.linkedinText === 'string') {

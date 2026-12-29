@@ -40,7 +40,8 @@ async function fetchProfile(userId: string): Promise<UserProfile | null> {
       error.code === '42703' ||
       error.code === 'PGRST204' ||
       errorMsg.includes('does not exist') ||
-      errorMsg.includes('linkedin_text');
+      errorMsg.includes('linkedin_text') ||
+      errorMsg.includes('resume_text');
 
     if (isColumnMissing) {
       const { data: fallbackData, error: fallbackError } = await supabase

@@ -45,6 +45,18 @@ logger = logging.getLogger("profile_review_api")
 logging.basicConfig(level=logging.INFO)
 
 MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024
+MAX_PASTED_TEXT_CHARS = 100_000
+MIN_PASTED_RESUME_CHARS = 20
+
+
+def _detect_document_source(filename: str) -> str:
+    return "docx" if filename.lower().endswith(".docx") else "pdf"
+
+
+def _normalize_pasted_text(raw: str | None) -> str:
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip()
 
 
 def _normalize_github_target(url_or_username: str | None) -> str:
@@ -406,32 +418,103 @@ def _uninspected_finding(reason: str, target_role: str | None, retest: str) -> R
 @app.post("/review-resume", response_model=ReviewResult, include_in_schema=False)
 @app.post("/review/resume", response_model=ReviewResult)
 async def review_resume(
-    file: Annotated[UploadFile, File()],
+    file: Annotated[UploadFile | None, File()] = None,
+    resume_text: Annotated[str | None, Form()] = None,
     target_role: Annotated[str | None, Form()] = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> ReviewResult:
-    extracted = await extract_pdf_text(file)
+    cleaned_text = _normalize_pasted_text(resume_text)
+    if file is not None and getattr(file, "filename", None):
+        try:
+            extracted = await extract_pdf_text(file)
+            if extracted.text.strip():
+                review = evaluate_text(
+                    extracted.text,
+                    extracted.page_count,
+                    layout_geometry=extracted.layout_geometry,
+                    target_role=target_role,
+                )
+                review.source = "docx" if (file.filename or "").lower().endswith(".docx") else "pdf"
+                review.fetched_at = extracted.fetched_at
+                review.cache_hit = extracted.cache_hit
+                return review
+            if not cleaned_text:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Resume document is empty or unreadable. Upload a text-based PDF/DOCX or paste resume text.",
+                )
+        except HTTPException:
+            if not cleaned_text:
+                raise
+
+    if not cleaned_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide a resume PDF/DOCX file or pasted resume text.",
+        )
+    if len(cleaned_text) > MAX_PASTED_TEXT_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Pasted resume text exceeds the {MAX_PASTED_TEXT_CHARS:,} character limit.",
+        )
+    if len(cleaned_text) < MIN_PASTED_RESUME_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Pasted resume text is too short to evaluate (minimum {MIN_PASTED_RESUME_CHARS} characters).",
+        )
     review = evaluate_text(
-        extracted.text,
-        extracted.page_count,
-        layout_geometry=extracted.layout_geometry,
+        cleaned_text,
+        0,
+        layout_geometry=None,
         target_role=target_role,
+        is_pasted_text=True,
     )
-    review.fetched_at = extracted.fetched_at
-    review.cache_hit = extracted.cache_hit
+    review.source = "pasted_text"
+    review.fetched_at = _utc_now_iso()
+    review.cache_hit = False
     return review
 
 
 @app.post("/review/linkedin", response_model=LinkedInReviewResult)
 async def review_linkedin(
-    file: Annotated[UploadFile, File()],
+    file: Annotated[UploadFile | None, File()] = None,
+    linkedin_text: Annotated[str | None, Form()] = None,
     target_role: Annotated[str | None, Form()] = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> LinkedInReviewResult:
-    extracted = await extract_pdf_text(file)
-    review = evaluate_linkedin_text(extracted.text, target_role=target_role)
-    review.fetched_at = extracted.fetched_at
-    review.cache_hit = extracted.cache_hit
+    cleaned_text = _normalize_pasted_text(linkedin_text)
+    if file is not None and getattr(file, "filename", None):
+        try:
+            extracted = await extract_pdf_text(file)
+            if extracted.text.strip():
+                review = evaluate_linkedin_text(extracted.text, target_role=target_role)
+                review.source = "docx" if (file.filename or "").lower().endswith(".docx") else "pdf"
+                review.fetched_at = extracted.fetched_at
+                review.cache_hit = extracted.cache_hit
+                return review
+            if not cleaned_text:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="LinkedIn document is empty or unreadable. Upload a text-based PDF or paste LinkedIn text.",
+                )
+        except HTTPException:
+            if not cleaned_text:
+                raise
+
+    if not cleaned_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide a LinkedIn PDF file or pasted LinkedIn text.",
+        )
+    if len(cleaned_text) > MAX_PASTED_TEXT_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Pasted LinkedIn text exceeds the {MAX_PASTED_TEXT_CHARS:,} character limit.",
+        )
+    review = evaluate_linkedin_text(cleaned_text, target_role=target_role)
+    review.source = "pasted_text"
+    review.fetched_at = _utc_now_iso()
+    review.cache_hit = False
     return review
 
 
@@ -575,7 +658,7 @@ async def _evaluate_resume_pillar(
                 uses_action_verbs=False,
                 has_spelling_or_grammar_issues=False,
                 has_clean_visual_layout=False,
-                specific_fixes=["No resume document uploaded. Upload a PDF or DOCX resume to evaluate your resume score."],
+                specific_fixes=["No resume document uploaded. Upload a PDF or DOCX resume, or paste plain resume text (free to re-check anytime)."],
             ),
             "No resume document provided.",
             "",
@@ -595,7 +678,7 @@ async def _evaluate_resume_pillar(
                     uses_action_verbs=False,
                     has_spelling_or_grammar_issues=False,
                     has_clean_visual_layout=False,
-                    specific_fixes=["Resume document is empty or unreadable. Please upload a valid text-based PDF or DOCX."],
+                    specific_fixes=["Resume document is empty or unreadable. Upload a valid text-based PDF/DOCX or paste resume text."],
                     fetched_at=extracted.fetched_at,
                     cache_hit=extracted.cache_hit,
                 ),
@@ -609,6 +692,7 @@ async def _evaluate_resume_pillar(
             extracted.page_count,
             layout_geometry=extracted.layout_geometry,
         )
+        review.source = "docx" if _detect_document_source(resume.filename or "") == "docx" else "pdf"
         review.fetched_at = extracted.fetched_at
         review.cache_hit = extracted.cache_hit
         return review, None, extracted.text
@@ -760,27 +844,53 @@ async def _evaluate_leetcode_pillar(
 async def _evaluate_linkedin_pillar(
     linkedin_pdf: UploadFile | None,
     resume_context: str = "",
+    linkedin_text: str | None = None,
 ) -> tuple[LinkedInReviewResult | None, str | None]:
-    """Evaluates LinkedIn pillar concurrently with graceful degradation."""
-    if linkedin_pdf is None or not getattr(linkedin_pdf, "filename", None):
+    """Evaluates LinkedIn PDF or pasted linkedin_text concurrently with graceful degradation."""
+    cleaned_text = _normalize_pasted_text(linkedin_text)
+    has_file = linkedin_pdf is not None and bool(getattr(linkedin_pdf, "filename", None))
+    if not has_file and not cleaned_text:
         return None, None
 
+    if has_file and linkedin_pdf is not None:
+        try:
+            extracted = await extract_pdf_text(linkedin_pdf)
+            if extracted.text.strip():
+                review = await asyncio.to_thread(
+                    evaluate_linkedin_text,
+                    extracted.text,
+                    resume_context=resume_context,
+                )
+                review.source = "docx" if _detect_document_source(linkedin_pdf.filename or "") == "docx" else "pdf"
+                review.fetched_at = extracted.fetched_at
+                review.cache_hit = extracted.cache_hit
+                return review, None
+            if not cleaned_text:
+                return None, "LinkedIn document is empty or unreadable."
+        except HTTPException as exc:
+            err = str(exc.detail)
+            logger.warning("LinkedIn document analysis failed: %s", err)
+            if not cleaned_text:
+                return None, err
+        except Exception as exc:
+            logger.error("Unexpected LinkedIn analysis error: %s", exc, exc_info=True)
+            if not cleaned_text:
+                return None, "Link invalid or service unreachable"
+
+    if len(cleaned_text) > MAX_PASTED_TEXT_CHARS:
+        return None, f"Pasted LinkedIn text exceeds the {MAX_PASTED_TEXT_CHARS:,} character limit."
     try:
-        extracted = await extract_pdf_text(linkedin_pdf)
         review = await asyncio.to_thread(
             evaluate_linkedin_text,
-            extracted.text,
+            cleaned_text,
             resume_context=resume_context,
         )
-        review.fetched_at = extracted.fetched_at
-        review.cache_hit = extracted.cache_hit
+        review.source = "pasted_text"
+        review.fetched_at = _utc_now_iso()
+        review.cache_hit = False
         return review, None
-    except HTTPException as exc:
-        err = str(exc.detail)
-        logger.warning("LinkedIn document analysis failed: %s", err)
-        return None, err
     except Exception as exc:
-        logger.error("Unexpected LinkedIn analysis error: %s", exc, exc_info=True)
+        logger.error("Unexpected LinkedIn text analysis error: %s", exc, exc_info=True)
         return None, "Link invalid or service unreachable"
 
 
@@ -789,33 +899,57 @@ async def _evaluate_linkedin_bytes_pillar(
     linkedin_filename: str,
     linkedin_pre_error: str | None,
     resume_context: str = "",
+    linkedin_text: str | None = None,
 ) -> tuple[LinkedInReviewResult | None, str | None]:
-    """Evaluates pre-read LinkedIn bytes inside a background task."""
-    if linkedin_pre_error is not None:
+    """Evaluates pre-read LinkedIn bytes or pasted linkedin_text inside a background task."""
+    cleaned_text = _normalize_pasted_text(linkedin_text)
+    if linkedin_pre_error is not None and not cleaned_text:
         logger.warning("LinkedIn document validation failed: %s", linkedin_pre_error)
         return None, linkedin_pre_error
-    if linkedin_bytes is None:
-        return None, None
+    if linkedin_bytes is not None:
+        try:
+            filetype = "docx" if linkedin_filename.endswith(".docx") else "pdf"
+            extracted_text, _, _, _, fetched_at, cache_hit = await asyncio.to_thread(
+                _extract_document_cached, linkedin_bytes, linkedin_filename, filetype
+            )
+            if extracted_text.strip():
+                review = await asyncio.to_thread(
+                    evaluate_linkedin_text,
+                    extracted_text,
+                    resume_context=resume_context,
+                )
+                review.source = "docx" if filetype == "docx" else "pdf"
+                review.fetched_at = fetched_at
+                review.cache_hit = cache_hit
+                return review, None
+            if not cleaned_text:
+                return None, "LinkedIn document is empty or unreadable."
+        except HTTPException as exc:
+            err = str(exc.detail)
+            logger.warning("LinkedIn document analysis failed: %s", err)
+            if not cleaned_text:
+                return None, err
+        except Exception as exc:
+            logger.error("Unexpected LinkedIn analysis error: %s", exc, exc_info=True)
+            if not cleaned_text:
+                return None, "Link invalid or service unreachable"
 
+    if not cleaned_text:
+        return None, None
+    if len(cleaned_text) > MAX_PASTED_TEXT_CHARS:
+        return None, f"Pasted LinkedIn text exceeds the {MAX_PASTED_TEXT_CHARS:,} character limit."
     try:
-        filetype = "docx" if linkedin_filename.endswith(".docx") else "pdf"
-        extracted_text, _, _, _, fetched_at, cache_hit = await asyncio.to_thread(
-            _extract_document_cached, linkedin_bytes, linkedin_filename, filetype
-        )
         review = await asyncio.to_thread(
             evaluate_linkedin_text,
-            extracted_text,
+            cleaned_text,
             resume_context=resume_context,
         )
-        review.fetched_at = fetched_at
-        review.cache_hit = cache_hit
+        review.source = "pasted_text"
+        review.fetched_at = _utc_now_iso()
+        review.cache_hit = False
         return review, None
-    except HTTPException as exc:
-        err = str(exc.detail)
-        logger.warning("LinkedIn document analysis failed: %s", err)
-        return None, err
     except Exception as exc:
-        logger.error("Unexpected LinkedIn analysis error: %s", exc, exc_info=True)
+        logger.error("Unexpected LinkedIn text analysis error: %s", exc, exc_info=True)
         return None, "Link invalid or service unreachable"
 
 
@@ -878,40 +1012,22 @@ async def _run_resume_evaluation(
     resume: UploadFile | None,
     pre_extracted_resume: ExtractedPdf | None,
     pre_resume_error: str | None,
+    *,
+    resume_text: str | None = None,
+    resume_filename: str = "",
+    target_role: str | None = None,
 ) -> tuple[ReviewResult, str | None, str]:
-    if pre_resume_error is not None:
-        return (
-            _failed_resume_review(f"Resume could not be fully parsed: {pre_resume_error}"),
-            pre_resume_error,
-            "",
-        )
-    if pre_extracted_resume is not None:
-        if not pre_extracted_resume.text.strip():
-            return (
-                ReviewResult(
-                    score=0,
-                    page_count=pre_extracted_resume.page_count,
-                    is_one_page=pre_extracted_resume.page_count == 1,
-                    is_ats_friendly=False,
-                    uses_action_verbs=False,
-                    has_spelling_or_grammar_issues=False,
-                    has_clean_visual_layout=False,
-                    specific_fixes=[
-                        "Resume document is empty or unreadable. Please upload a valid text-based PDF or DOCX."
-                    ],
-                    fetched_at=pre_extracted_resume.fetched_at,
-                    cache_hit=pre_extracted_resume.cache_hit,
-                ),
-                "Resume document is empty or unreadable.",
-                "",
-            )
+    cleaned_text = _normalize_pasted_text(resume_text)
+    if pre_extracted_resume is not None and pre_extracted_resume.text.strip():
         try:
             review = await asyncio.to_thread(
                 evaluate_text,
                 pre_extracted_resume.text,
                 pre_extracted_resume.page_count,
                 layout_geometry=pre_extracted_resume.layout_geometry,
+                target_role=target_role,
             )
+            review.source = "docx" if _detect_document_source(resume_filename) == "docx" else "pdf"
             review.fetched_at = pre_extracted_resume.fetched_at
             review.cache_hit = pre_extracted_resume.cache_hit
             return review, None, pre_extracted_resume.text
@@ -933,6 +1049,61 @@ async def _run_resume_evaluation(
                 str(exc),
                 pre_extracted_resume.text,
             )
+
+    if cleaned_text:
+        if len(cleaned_text) > MAX_PASTED_TEXT_CHARS:
+            err = f"Pasted resume text exceeds the {MAX_PASTED_TEXT_CHARS:,} character limit."
+            return _failed_resume_review(err, target_role=target_role), err, ""
+        if len(cleaned_text) < MIN_PASTED_RESUME_CHARS:
+            err = f"Pasted resume text is too short to evaluate (minimum {MIN_PASTED_RESUME_CHARS} characters)."
+            failed = _failed_resume_review(err, target_role=target_role)
+            failed.source = "pasted_text"
+            return failed, err, ""
+        try:
+            review = await asyncio.to_thread(
+                evaluate_text,
+                cleaned_text,
+                0,
+                layout_geometry=None,
+                target_role=target_role,
+                is_pasted_text=True,
+            )
+            review.source = "pasted_text"
+            review.fetched_at = _utc_now_iso()
+            review.cache_hit = False
+            return review, None, cleaned_text
+        except Exception as exc:
+            logger.warning("Pasted resume evaluation encountered an issue: %s", exc)
+            err = f"Resume evaluation encountered an issue: {exc}"
+            failed = _failed_resume_review(err, target_role=target_role)
+            failed.source = "pasted_text"
+            return failed, err, ""
+
+    if pre_resume_error is not None:
+        return (
+            _failed_resume_review(f"Resume could not be fully parsed: {pre_resume_error}", target_role=target_role),
+            pre_resume_error,
+            "",
+        )
+    if pre_extracted_resume is not None:
+        return (
+            ReviewResult(
+                score=0,
+                page_count=pre_extracted_resume.page_count,
+                is_one_page=pre_extracted_resume.page_count == 1,
+                is_ats_friendly=False,
+                uses_action_verbs=False,
+                has_spelling_or_grammar_issues=False,
+                has_clean_visual_layout=False,
+                specific_fixes=[
+                    "Resume document is empty or unreadable. Upload a valid text-based PDF/DOCX or paste resume text."
+                ],
+                fetched_at=pre_extracted_resume.fetched_at,
+                cache_hit=pre_extracted_resume.cache_hit,
+            ),
+            "Resume document is empty or unreadable.",
+            "",
+        )
     return await _evaluate_resume_pillar(resume)
 
 
@@ -1103,8 +1274,10 @@ def _ndjson_line(payload: dict[str, object]) -> bytes:
 async def analyze_profile(
     resume: Annotated[UploadFile | None, File()] = None,
     resume_path: Annotated[str | None, Form()] = None,
+    resume_text: Annotated[str | None, Form()] = None,
     github_username: Annotated[str | None, Form()] = "",
     linkedin_pdf: Annotated[UploadFile | None, File()] = None,
+    linkedin_text: Annotated[str | None, Form()] = None,
     leetcode_url: Annotated[str | None, Form()] = None,
     force_refresh: Annotated[bool, Form()] = False,
     target_role: Annotated[str | None, Form()] = None,
@@ -1117,8 +1290,12 @@ async def analyze_profile(
     try:
         clean_github = _normalize_github_target(github_username)
         clean_leetcode = extract_leetcode_username(leetcode_url) or (leetcode_url or "").strip()
+        cleaned_resume_text = _normalize_pasted_text(resume_text)
+        cleaned_linkedin_text = _normalize_pasted_text(linkedin_text)
 
         pre_extracted_resume, pre_resume_error, resume_context = await _prepare_resume_context(resume)
+        if not resume_context.strip() and len(cleaned_resume_text) >= MIN_PASTED_RESUME_CHARS:
+            resume_context = cleaned_resume_text
 
         # Run independent pillars in parallel
         github_coro = (
@@ -1127,10 +1304,21 @@ async def analyze_profile(
             else _evaluate_github_pillar(clean_github, force_refresh)
         )
         results = await asyncio.gather(
-            _run_resume_evaluation(resume, pre_extracted_resume, pre_resume_error),
+            _run_resume_evaluation(
+                resume,
+                pre_extracted_resume,
+                pre_resume_error,
+                resume_text=cleaned_resume_text or None,
+                resume_filename=(resume.filename or "") if resume is not None else "",
+                target_role=target_role,
+            ),
             github_coro,
             _evaluate_leetcode_pillar(clean_leetcode),
-            _evaluate_linkedin_pillar(linkedin_pdf, resume_context=resume_context),
+            _evaluate_linkedin_pillar(
+                linkedin_pdf,
+                resume_context=resume_context,
+                linkedin_text=cleaned_linkedin_text or None,
+            ),
             return_exceptions=True,
         )
 
@@ -1172,8 +1360,10 @@ async def analyze_profile_stream(
     request: Request,
     resume: Annotated[UploadFile | None, File()] = None,
     resume_path: Annotated[str | None, Form()] = None,
+    resume_text: Annotated[str | None, Form()] = None,
     github_username: Annotated[str | None, Form()] = "",
     linkedin_pdf: Annotated[UploadFile | None, File()] = None,
+    linkedin_text: Annotated[str | None, Form()] = None,
     leetcode_url: Annotated[str | None, Form()] = None,
     force_refresh: Annotated[bool, Form()] = False,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
@@ -1185,15 +1375,21 @@ async def analyze_profile_stream(
 
     clean_github = _normalize_github_target(github_username)
     clean_leetcode = extract_leetcode_username(leetcode_url) or (leetcode_url or "").strip()
+    cleaned_resume_text = _normalize_pasted_text(resume_text)
+    cleaned_linkedin_text = _normalize_pasted_text(linkedin_text)
 
     # Read uploaded files before entering StreamingResponse so Starlette never closes them mid-stream.
     pre_extracted_resume, pre_resume_error, resume_context = await _prepare_resume_context(resume)
+    if not resume_context.strip() and len(cleaned_resume_text) >= MIN_PASTED_RESUME_CHARS:
+        resume_context = cleaned_resume_text
     has_resume_upload = resume is not None and bool(getattr(resume, "filename", None))
+    has_resume_text = bool(cleaned_resume_text)
 
     linkedin_bytes: bytes | None = None
     linkedin_filename = ""
     linkedin_pre_error: str | None = None
     has_linkedin_upload = linkedin_pdf is not None and bool(getattr(linkedin_pdf, "filename", None))
+    has_linkedin_text = bool(cleaned_linkedin_text)
     if has_linkedin_upload and linkedin_pdf is not None:
         try:
             linkedin_bytes, linkedin_filename = await _read_upload_bytes(linkedin_pdf)
@@ -1207,7 +1403,7 @@ async def analyze_profile_stream(
             "resume": "running",
             "github": "running" if clean_github else "skipped",
             "leetcode": "running" if clean_leetcode else "skipped",
-            "linkedin": "running" if has_linkedin_upload else "skipped",
+            "linkedin": "running" if (has_linkedin_upload or has_linkedin_text) else "skipped",
         }
         yield _ndjson_line({
             "type": "started",
@@ -1215,7 +1411,7 @@ async def analyze_profile_stream(
         })
 
         resume_review = _failed_resume_review("No resume document provided.")
-        resume_error: str | None = None if has_resume_upload else "No resume document provided."
+        resume_error: str | None = None if (has_resume_upload or has_resume_text) else "No resume document provided."
         github_review: GithubReview | None = None
         github_error: str | None = None
         leetcode_review: LeetCodeReview | None = None
@@ -1240,13 +1436,15 @@ async def analyze_profile_stream(
                     resume if not has_resume_upload else None,
                     pre_extracted_resume,
                     pre_resume_error,
+                    resume_text=cleaned_resume_text or None,
+                    resume_filename=(resume.filename or "") if resume is not None else "",
                 ),
             )
             if clean_github:
                 _launch("github", _evaluate_github_pillar(clean_github, force_refresh))
             if clean_leetcode:
                 _launch("leetcode", _evaluate_leetcode_pillar(clean_leetcode))
-            if has_linkedin_upload:
+            if has_linkedin_upload or has_linkedin_text:
                 _launch(
                     "linkedin",
                     _evaluate_linkedin_bytes_pillar(
@@ -1254,6 +1452,7 @@ async def analyze_profile_stream(
                         linkedin_filename,
                         linkedin_pre_error,
                         resume_context=resume_context,
+                        linkedin_text=cleaned_linkedin_text or None,
                     ),
                 )
 

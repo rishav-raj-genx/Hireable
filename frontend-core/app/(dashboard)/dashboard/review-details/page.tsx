@@ -40,7 +40,9 @@ interface RawReviewResult {
     has_spelling_or_grammar_issues?: boolean;
     spelling_grammar_issues?: string[];
     specific_fixes?: string[];
+    quoted_advice?: string[];
     findings?: ReviewFinding[];
+    source?: 'pdf' | 'docx' | 'pasted_text' | null;
     has_github_link?: boolean;
     has_leetcode_link?: boolean;
     has_project_links?: boolean;
@@ -62,7 +64,9 @@ interface RawReviewResult {
     has_photo?: boolean;
     photo_detected?: boolean;
     suggested_rewrites?: string[];
+    specific_fixes?: string[];
     findings?: ReviewFinding[];
+    source?: 'pdf' | 'docx' | 'pasted_text' | null;
     headline_critique?: string;
   };
   scores?: Record<string, number>;
@@ -170,7 +174,7 @@ export default function ReviewDetailsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-start sm:items-end gap-1">
           <Button
             onClick={() => void handleReanalyze()}
             disabled={isAnalyzing || loading}
@@ -180,6 +184,9 @@ export default function ReviewDetailsPage() {
             <RefreshCw className={`h-3.5 w-3.5 ${isAnalyzing ? 'animate-spin text-red-400' : ''}`} />
             {isAnalyzing ? 'Analyzing...' : 'Re-run Analysis'}
           </Button>
+          <span className="text-[11px] text-stone-400">
+            Free to re-run — never uses interview credits.
+          </span>
         </div>
       </div>
 
@@ -201,9 +208,16 @@ export default function ReviewDetailsPage() {
                     <FileText className="h-4 w-4" />
                   </span>
                   <div>
-                    <CardTitle className="text-sm font-bold text-stone-100">Resume Granular Audit</CardTitle>
+                    <CardTitle className="flex flex-wrap items-center gap-2 text-sm font-bold text-stone-100">
+                      Resume Granular Audit
+                      {resume?.source && (
+                        <Badge variant="outline" className="border-stone-700 bg-stone-950 font-mono text-[10px] text-stone-300">
+                          {resume.source === 'pasted_text' ? 'Pasted text' : resume.source.toUpperCase()}
+                        </Badge>
+                      )}
+                    </CardTitle>
                     <CardDescription className="text-xs text-stone-400">
-                      ATS structure, page budget, action verbs, and spelling/grammar evaluation
+                      ATS structure, page budget, quoted passages with truthful edits, and spelling/grammar evaluation
                     </CardDescription>
                   </div>
                 </div>
@@ -236,7 +250,11 @@ export default function ReviewDetailsPage() {
                 <div className="rounded-xl border border-stone-800 bg-stone-900/60 p-3 space-y-1">
                   <span className="text-[10px] font-mono uppercase tracking-wider text-stone-400">Page Count Budget</span>
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    {resume?.is_one_page ? (
+                    {resume?.source === 'pasted_text' || resume?.page_count === 0 ? (
+                      <span className="text-stone-300 flex items-center gap-1">
+                        <AlertTriangle className="h-3.5 w-3.5 text-amber-400" /> Not inspected (pasted text)
+                      </span>
+                    ) : resume?.is_one_page ? (
                       <span className="text-orange-400 flex items-center gap-1">
                         <CheckCircle2 className="h-3.5 w-3.5" /> Pass ({resume.page_count || 1} page)
                       </span>
@@ -307,6 +325,9 @@ export default function ReviewDetailsPage() {
                   />
                 </div>
               )}
+              <p className="text-[11px] text-stone-400">
+                Suggested edits keep your facts truthful — replace placeholders like <code className="font-mono text-stone-300">[your real metric]</code> with your actual numbers, then re-run analysis for free anytime.
+              </p>
             </CardContent>
           </Card>
 
@@ -466,6 +487,20 @@ export default function ReviewDetailsPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Structured Findings & Fixes */}
+              {Boolean(linkedin?.findings?.length || linkedin?.specific_fixes?.length) && (
+                <div className="space-y-2 pt-2">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                    LinkedIn Findings &amp; Quoted Feedback
+                  </span>
+                  <ReviewFindingsList
+                    findings={linkedin?.findings}
+                    fallbackFixes={linkedin?.specific_fixes}
+                    variant="compact"
+                  />
+                </div>
+              )}
 
               {/* Ready-to-Paste Rewrites List */}
               <div className="space-y-3 pt-2">

@@ -17,6 +17,9 @@ export function ReviewFindingsList({
       <div className="space-y-2.5">
         {findings.map((finding, idx) => {
           const isUninspected = finding.path.trim().toLowerCase() === 'uninspected';
+          const quotedPassage = typeof finding.quoted_passage === 'string' && finding.quoted_passage.trim()
+            ? finding.quoted_passage.trim()
+            : null;
           return (
             <div
               key={`${finding.path}-${idx}`}
@@ -36,6 +39,14 @@ export function ReviewFindingsList({
                   {isUninspected ? 'uninspected' : finding.path}
                 </code>
               </div>
+              {quotedPassage && (
+                <blockquote className="rounded-lg border-l-2 border-orange-500/70 bg-stone-950/70 px-3 py-1.5 font-mono text-[11px] text-stone-200">
+                  <span className="mr-1.5 font-sans text-[10px] font-semibold uppercase tracking-wider text-orange-400">
+                    Quoted:
+                  </span>
+                  &ldquo;{quotedPassage}&rdquo;
+                </blockquote>
+              )}
               <p className="text-stone-300">
                 <span className="font-semibold text-stone-400">Evidence: </span>
                 {finding.evidence}

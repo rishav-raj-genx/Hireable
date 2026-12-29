@@ -817,6 +817,8 @@ function buildAnalysisFormData(
   effectiveLeetcodeUrl: string,
   forceRefresh: boolean,
   docs: DownloadedDocuments,
+  effectiveResumeText = '',
+  effectiveLinkedinText = '',
 ): FormData {
   const form = new FormData();
   form.append('github_username', effectiveGithubUsername);
@@ -826,8 +828,14 @@ function buildAnalysisFormData(
     const isResumeDocx = docs.validResumePath ? docs.validResumePath.toLowerCase().endsWith('.docx') : false;
     form.append('resume', docs.resumeBlob, isResumeDocx ? 'resume.docx' : 'resume.pdf');
   }
+  if (effectiveResumeText.trim()) {
+    form.append('resume_text', effectiveResumeText.trim());
+  }
   if (docs.linkedinDownloadData) {
     form.append('linkedin_pdf', docs.linkedinDownloadData, 'linkedin.pdf');
+  }
+  if (effectiveLinkedinText.trim()) {
+    form.append('linkedin_text', effectiveLinkedinText.trim());
   }
   return form;
 }
@@ -1087,7 +1095,9 @@ interface StreamAnalyzeContext {
   profile: NonNullable<ReturnType<typeof normalizeUserProfile>>;
   rawProfile: Record<string, unknown>;
   effectiveResumePath: string | undefined;
+  effectiveResumeText: string;
   effectiveLinkedinPath: string | undefined;
+  effectiveLinkedinText: string;
   effectiveGithubUsername: string;
   effectiveLeetcodeUrl: string;
   hasNonLeetcodeCodingUrl: boolean;
@@ -1116,7 +1126,9 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
     profile,
     rawProfile,
     effectiveResumePath,
+    effectiveResumeText,
     effectiveLinkedinPath,
+    effectiveLinkedinText,
     effectiveGithubUsername,
     effectiveLeetcodeUrl,
     hasNonLeetcodeCodingUrl,
@@ -1177,8 +1189,8 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
                 : 'No LeetCode profile linked',
           ),
           linkedin: createIdlePillarState(
-            effectiveLinkedinPath ? 'queued' : 'skipped',
-            effectiveLinkedinPath ? null : 'No LinkedIn PDF uploaded',
+            effectiveLinkedinPath || effectiveLinkedinText ? 'queued' : 'skipped',
+            effectiveLinkedinPath || effectiveLinkedinText ? null : 'No LinkedIn PDF or text provided',
           ),
           projects: createIdlePillarState('queued', 'Waiting for resume analysis'),
           mock_interview: createIdlePillarState('queued'),
@@ -1240,7 +1252,14 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
 
         const baseUrl = getProfileReviewBaseUrl();
         const streamUrl = `${baseUrl}/analyze-profile/stream`;
-        const form = buildAnalysisFormData(effectiveGithubUsername, effectiveLeetcodeUrl, forceRefresh, docs);
+        const form = buildAnalysisFormData(
+          effectiveGithubUsername,
+          effectiveLeetcodeUrl,
+          forceRefresh,
+          docs,
+          effectiveResumeText,
+          effectiveLinkedinText,
+        );
 
         const timeoutId = setTimeout(() => upstreamController.abort(), 60_000);
         let upstreamResponse: Response | null = null;
@@ -1271,7 +1290,14 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
             usedFallback = true;
             const fallbackPayload = await serviceRequest(`${baseUrl}/analyze-profile`, {
               method: 'POST',
-              body: buildAnalysisFormData(effectiveGithubUsername, effectiveLeetcodeUrl, forceRefresh, docs),
+              body: buildAnalysisFormData(
+                effectiveGithubUsername,
+                effectiveLeetcodeUrl,
+                forceRefresh,
+                docs,
+                effectiveResumeText,
+                effectiveLinkedinText,
+              ),
               timeoutMs: 60_000,
               maxRetries: 1,
             });
@@ -1315,7 +1341,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
             emitFallbackPillar('resume', resumeReview, resumeError, true);
             emitFallbackPillar('github', githubReview, githubError, Boolean(effectiveGithubUsername));
             emitFallbackPillar('leetcode', leetcodeReview, leetcodeError, Boolean(effectiveLeetcodeUrl));
-            emitFallbackPillar('linkedin', linkedinReview, linkedinError, Boolean(effectiveLinkedinPath));
+            emitFallbackPillar('linkedin', linkedinReview, linkedinError, Boolean(effectiveLinkedinPath || effectiveLinkedinText));
           } else if (!upstreamResponse.ok) {
             const errorPayload: unknown = await upstreamResponse.json().catch(() => null);
             const authErr = readUpstreamAuthError(streamUrl, upstreamResponse.status, errorPayload);
@@ -1406,7 +1432,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
 
                   if (pillarKey === 'resume') {
                     resumeReview = upstreamData;
-                    if (docs.resumeAnalysisError && !docs.resumeBlob) {
+                    if (docs.resumeAnalysisError && !docs.resumeBlob && !effectiveResumeText) {
                       errMsg = docs.resumeAnalysisError;
                       status = 'error';
                     }
@@ -1419,7 +1445,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
                     leetcodeError = errMsg;
                   } else if (pillarKey === 'linkedin') {
                     linkedinReview = upstreamData;
-                    if (docs.linkedinAnalysisError && !docs.linkedinDownloadData) {
+                    if (docs.linkedinAnalysisError && !docs.linkedinDownloadData && !effectiveLinkedinText) {
                       errMsg = docs.linkedinAnalysisError;
                       status = 'error';
                     }
@@ -1502,17 +1528,17 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
         linkedinError = linkedinError ?? readReviewError(linkedinReview);
         leetcodeError = leetcodeError ?? readReviewError(leetcodeReview);
 
-        if (!resumeReview && !resumeError && effectiveResumePath) {
+        if (!resumeReview && !resumeError && (effectiveResumePath || effectiveResumeText)) {
           resumeError = 'Resume analysis is unavailable.';
         }
         if (!githubReview && !githubError && effectiveGithubUsername) {
           githubError = 'GitHub profile analysis is unavailable.';
         }
         if (!linkedinReview && !linkedinError) {
-          if (effectiveLinkedinPath) {
-            linkedinError = 'LinkedIn PDF analysis is unavailable.';
-          } else if (profile.linkedinUrl || profile.linkedinText) {
-            linkedinError = 'LinkedIn URL or pasted text cannot be automatically verified; upload a LinkedIn PDF for review.';
+          if (effectiveLinkedinPath || effectiveLinkedinText) {
+            linkedinError = 'LinkedIn profile analysis is unavailable; upload a LinkedIn PDF or edit pasted LinkedIn text and retry.';
+          } else if (profile.linkedinUrl) {
+            linkedinError = 'LinkedIn URL cannot be automatically verified; upload a LinkedIn PDF or paste LinkedIn text for review.';
           }
         }
 
@@ -1530,12 +1556,18 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
         const nextTimestamps: PillarTimestamps = { ...priorTimestamps };
         const preservedPillars: PreservedPillarsMap = {};
 
-        const preserveResume = typeof newResumeScore !== 'number' && Boolean(effectiveResumePath) && currentScores.resume > 0;
+        const preserveResume =
+          typeof newResumeScore !== 'number' &&
+          Boolean(effectiveResumePath || effectiveResumeText) &&
+          currentScores.resume > 0;
         const preserveGithub =
           (typeof newGithubScore !== 'number' || (Boolean(githubError) && newGithubScore <= 0)) &&
           Boolean(effectiveGithubUsername) &&
           currentScores.github > 0;
-        const preserveLinkedin = typeof newLinkedinScore !== 'number' && Boolean(effectiveLinkedinPath) && currentScores.linkedin > 0;
+        const preserveLinkedin =
+          typeof newLinkedinScore !== 'number' &&
+          Boolean(effectiveLinkedinPath || effectiveLinkedinText) &&
+          currentScores.linkedin > 0;
 
         if (typeof newResumeScore === 'number') {
           nextTimestamps.resume = completedAt;
@@ -1960,14 +1992,30 @@ export async function POST(request?: Request): Promise<NextResponse> {
       }
     }
 
-    // Resolve effective document paths and usernames
+    // Resolve effective document paths, pasted text fallbacks, and usernames
     const effectiveResumePath = (typeof bodyData?.resumePath === 'string' && bodyData.resumePath)
       ? bodyData.resumePath
       : profile.resumePdfPath;
 
+    const effectiveResumeText = (
+      typeof bodyData?.resumeText === 'string'
+        ? bodyData.resumeText
+        : typeof bodyData?.resume_text === 'string'
+          ? bodyData.resume_text
+          : (profile.resumeText ?? '')
+    ).trim();
+
     const effectiveLinkedinPath = (typeof bodyData?.linkedinPath === 'string' && bodyData.linkedinPath)
       ? bodyData.linkedinPath
       : profile.linkedinPdfPath;
+
+    const effectiveLinkedinText = (
+      typeof bodyData?.linkedinText === 'string'
+        ? bodyData.linkedinText
+        : typeof bodyData?.linkedin_text === 'string'
+          ? bodyData.linkedin_text
+          : (profile.linkedinText ?? '')
+    ).trim();
 
     const rawGithub = (typeof bodyData?.githubUsername === 'string' && bodyData.githubUsername)
       ? bodyData.githubUsername
@@ -1996,7 +2044,9 @@ export async function POST(request?: Request): Promise<NextResponse> {
         profile,
         rawProfile: rawProfile as Record<string, unknown>,
         effectiveResumePath,
+        effectiveResumeText,
         effectiveLinkedinPath,
+        effectiveLinkedinText,
         effectiveGithubUsername,
         effectiveLeetcodeUrl,
         hasNonLeetcodeCodingUrl,
@@ -2027,13 +2077,20 @@ export async function POST(request?: Request): Promise<NextResponse> {
     // Attempt AI scoring service invocation (with or without resumeBlob)
     let review: unknown = null;
     try {
-      const form = buildAnalysisFormData(effectiveGithubUsername, effectiveLeetcodeUrl, forceRefresh, {
-        validResumePath,
-        resumeBlob,
-        resumeAnalysisError: initialResumeError,
-        linkedinDownloadData,
-        linkedinAnalysisError,
-      });
+      const form = buildAnalysisFormData(
+        effectiveGithubUsername,
+        effectiveLeetcodeUrl,
+        forceRefresh,
+        {
+          validResumePath,
+          resumeBlob,
+          resumeAnalysisError: initialResumeError,
+          linkedinDownloadData,
+          linkedinAnalysisError,
+        },
+        effectiveResumeText,
+        effectiveLinkedinText,
+      );
       review = await serviceRequest(`${getProfileReviewBaseUrl()}/analyze-profile`, {
         method: 'POST',
         body: form,
@@ -2055,21 +2112,21 @@ export async function POST(request?: Request): Promise<NextResponse> {
     let githubReview = isRecord(safeReview.github_review) ? safeReview.github_review : null;
     let linkedinReview = isRecord(safeReview.linkedin_review) ? safeReview.linkedin_review : null;
     const resumeAnalysisError =
-      initialResumeError && !resumeBlob
+      initialResumeError && !resumeBlob && !effectiveResumeText
         ? initialResumeError
         : typeof safeReview.resume_error === 'string' && safeReview.resume_error.trim()
           ? safeReview.resume_error
-          : (readReviewError(resumeReview) ?? initialResumeError);
+          : (readReviewError(resumeReview) ?? (effectiveResumeText ? null : initialResumeError));
     let githubAnalysisError =
       typeof safeReview.github_error === 'string' && safeReview.github_error.trim()
         ? safeReview.github_error
         : readReviewError(githubReview);
     linkedinAnalysisError =
-      initialLinkedinError && !linkedinDownloadData
+      initialLinkedinError && !linkedinDownloadData && !effectiveLinkedinText
         ? initialLinkedinError
         : typeof safeReview.linkedin_error === 'string' && safeReview.linkedin_error.trim()
           ? safeReview.linkedin_error
-          : (readReviewError(linkedinReview) ?? linkedinAnalysisError);
+          : (readReviewError(linkedinReview) ?? (effectiveLinkedinText ? null : linkedinAnalysisError));
     const rawLeetcodeReview = isRecord(safeReview.leetcode_review) ? safeReview.leetcode_review : null;
     const upstreamLeetcodeError =
       typeof safeReview.leetcode_error === 'string' && safeReview.leetcode_error.trim()
@@ -2272,7 +2329,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
 
     const resumeError =
       resumeAnalysisError ??
-      (!resumeReview && effectiveResumePath ? 'Resume analysis is unavailable.' : null);
+      (!resumeReview && (effectiveResumePath || effectiveResumeText) ? 'Resume analysis is unavailable.' : null);
     githubReview = githubFallback.review;
     githubAnalysisError =
       githubFallback.error ??
@@ -2282,10 +2339,10 @@ export async function POST(request?: Request): Promise<NextResponse> {
     linkedinAnalysisError =
       linkedinFallback.error ??
       readReviewError(linkedinReview) ??
-      (!linkedinReview && effectiveLinkedinPath
-        ? 'LinkedIn PDF analysis is unavailable.'
-        : !linkedinReview && (profile.linkedinUrl || profile.linkedinText)
-          ? 'LinkedIn URL or pasted text cannot be automatically verified; upload a LinkedIn PDF for review.'
+      (!linkedinReview && (effectiveLinkedinPath || effectiveLinkedinText)
+        ? 'LinkedIn profile analysis is unavailable; upload a LinkedIn PDF or edit pasted LinkedIn text and retry.'
+        : !linkedinReview && profile.linkedinUrl
+          ? 'LinkedIn URL cannot be automatically verified; upload a LinkedIn PDF or paste LinkedIn text for review.'
           : null);
     const leetcodeError = codingPractice.review
       ? null
@@ -2306,12 +2363,18 @@ export async function POST(request?: Request): Promise<NextResponse> {
     const nextTimestamps: PillarTimestamps = { ...priorTimestamps };
     const preservedPillars: PreservedPillarsMap = {};
 
-    const preserveResume = typeof newResumeScore !== 'number' && Boolean(effectiveResumePath) && currentScores.resume > 0;
+    const preserveResume =
+      typeof newResumeScore !== 'number' &&
+      Boolean(effectiveResumePath || effectiveResumeText) &&
+      currentScores.resume > 0;
     const preserveGithub =
       (typeof newGithubScore !== 'number' || newGithubScore <= 0) &&
       Boolean(effectiveGithubUsername) &&
       currentScores.github > 0;
-    const preserveLinkedin = typeof newLinkedinScore !== 'number' && Boolean(effectiveLinkedinPath) && currentScores.linkedin > 0;
+    const preserveLinkedin =
+      typeof newLinkedinScore !== 'number' &&
+      Boolean(effectiveLinkedinPath || effectiveLinkedinText) &&
+      currentScores.linkedin > 0;
 
     if (typeof newResumeScore === 'number') {
       nextTimestamps.resume = completedAt;

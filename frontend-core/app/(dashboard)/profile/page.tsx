@@ -64,6 +64,7 @@ function isDocxFile(file: File): boolean {
 const OPTIONAL_PROFILE_COLUMNS = [
   'leetcode_url',
   'coding_profile_url',
+  'resume_text',
   'linkedin_url',
   'linkedin_text',
 ] as const;
@@ -139,6 +140,7 @@ export default function ProfilePage() {
   const [leetcodeUrl, setLeetcodeUrl] = useState('');
   const [linkedinUrl, setLinkedinUrl] = useState('');
   const [linkedinText, setLinkedinText] = useState('');
+  const [resumeText, setResumeText] = useState('');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -148,7 +150,7 @@ export default function ProfilePage() {
   const [isDraggingLinkedin, setIsDraggingLinkedin] = useState(false);
 
   // Modals & Inline Editors for "Manage Data"
-  const [editingField, setEditingField] = useState<'github' | 'leetcode' | 'linkedinUrl' | 'linkedinText' | null>(null);
+  const [editingField, setEditingField] = useState<'github' | 'leetcode' | 'linkedinUrl' | 'linkedinText' | 'resumeText' | null>(null);
   const [fieldValueDraft, setFieldValueDraft] = useState('');
 
   // Project Modal State
@@ -206,6 +208,7 @@ export default function ProfilePage() {
       setLeetcodeUrl(candidate.leetcodeUrl || '');
       setLinkedinUrl(candidate.linkedinUrl || '');
       setLinkedinText(candidate.linkedinText || '');
+      setResumeText(candidate.resumeText || '');
       setProjects(candidate.projects || []);
     }
   }, [candidate]);
@@ -316,12 +319,13 @@ export default function ProfilePage() {
   };
 
   // Field Edit / Delete Handlers
-  const openFieldEditor = (field: 'github' | 'leetcode' | 'linkedinUrl' | 'linkedinText') => {
+  const openFieldEditor = (field: 'github' | 'leetcode' | 'linkedinUrl' | 'linkedinText' | 'resumeText') => {
     setEditingField(field);
     if (field === 'github') setFieldValueDraft(github);
     else if (field === 'leetcode') setFieldValueDraft(leetcodeUrl);
     else if (field === 'linkedinUrl') setFieldValueDraft(linkedinUrl);
     else if (field === 'linkedinText') setFieldValueDraft(linkedinText);
+    else if (field === 'resumeText') setFieldValueDraft(resumeText);
   };
 
   const saveFieldEditor = async () => {
@@ -352,6 +356,10 @@ export default function ProfilePage() {
         dbColumn = 'linkedin_text';
         cleanVal = cleanVal || null;
         setLinkedinText(cleanVal || '');
+      } else if (editingField === 'resumeText') {
+        dbColumn = 'resume_text';
+        cleanVal = cleanVal || null;
+        setResumeText(cleanVal || '');
       }
 
       const { error } = await supabase
@@ -385,7 +393,7 @@ export default function ProfilePage() {
     }
   };
 
-  const handleDeleteField = async (field: 'github' | 'leetcode' | 'linkedinUrl' | 'linkedinText') => {
+  const handleDeleteField = async (field: 'github' | 'leetcode' | 'linkedinUrl' | 'linkedinText' | 'resumeText') => {
     if (!user) return;
     try {
       const dbColumn =
@@ -395,7 +403,9 @@ export default function ProfilePage() {
             ? 'leetcode_url'
             : field === 'linkedinUrl'
               ? 'linkedin_url'
-              : 'linkedin_text';
+              : field === 'resumeText'
+                ? 'resume_text'
+                : 'linkedin_text';
 
       const { error } = await supabase
         .from('profiles')
@@ -411,6 +421,7 @@ export default function ProfilePage() {
       else if (field === 'leetcode') setLeetcodeUrl('');
       else if (field === 'linkedinUrl') setLinkedinUrl('');
       else if (field === 'linkedinText') setLinkedinText('');
+      else if (field === 'resumeText') setResumeText('');
 
       const recalculated = await analyze(user.id);
       if (recalculated) {
@@ -875,6 +886,7 @@ export default function ProfilePage() {
             leetcodeUrl: normalizedCodingProfile.url,
             linkedinUrl: linkedinUrl.trim() || null,
             linkedinText: linkedinText.trim() || null,
+            resumeText: resumeText.trim() || null,
             projects: projects.length > 0 ? projects : null,
             resumePath,
             linkedinPath,
@@ -918,6 +930,7 @@ export default function ProfilePage() {
           leetcode_url: normalizedCodingProfile.url,
           linkedin_url: linkedinUrl.trim() || null,
           linkedin_text: linkedinText.trim() || null,
+          resume_text: resumeText.trim() || null,
           projects: projects.length > 0 ? projects : null,
           resume_pdf_path: resumePath,
           linkedin_pdf_path: linkedinPath,
@@ -1220,7 +1233,7 @@ export default function ProfilePage() {
             Document Ingestion & Proof of Work
           </h2>
           <p className="mt-1 text-xs text-stone-400">
-            Re-uploading new versions immediately recalculates your placement readiness score.
+            Upload files or paste plain text if your PDF is scanned/unreadable. Re-running profile review is always free and never uses interview credits.
           </p>
 
           <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
@@ -1370,6 +1383,43 @@ export default function ProfilePage() {
               </div>
             </div>
           </div>
+          <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
+            <div>
+              <label htmlFor="profile-resume-text" className="mb-1.5 block text-xs font-semibold text-stone-300">
+                Pasted Resume Text (fallback if PDF/DOCX is unreadable or unavailable)
+              </label>
+              <textarea
+                id="profile-resume-text"
+                name="resumeText"
+                value={resumeText}
+                onChange={(e) => setResumeText(e.target.value)}
+                rows={4}
+                placeholder="Paste your resume text here (Experience, Projects, Skills, Education)..."
+                className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
+              />
+              <p className="mt-1 text-[11px] text-stone-400">
+                Used automatically when no readable PDF/DOCX file is present. Layout/page-count checks are skipped for pasted text.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="profile-linkedin-text" className="mb-1.5 block text-xs font-semibold text-stone-300">
+                Pasted LinkedIn Profile Text (evaluated directly if no PDF uploaded)
+              </label>
+              <textarea
+                id="profile-linkedin-text"
+                name="linkedinText"
+                value={linkedinText}
+                onChange={(e) => setLinkedinText(e.target.value)}
+                rows={4}
+                placeholder="Paste your LinkedIn Headline, About section, Experience, and Skills..."
+                className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
+              />
+              <p className="mt-1 text-[11px] text-stone-400">
+                Evaluated directly on every free re-check when no LinkedIn PDF export is available.
+              </p>
+            </div>
+          </div>
         </div>
 
         {/* Submit Button */}
@@ -1459,6 +1509,40 @@ export default function ProfilePage() {
                 type="button"
                 disabled={!candidate?.linkedinPdfPath}
                 onClick={() => void handleDeleteDocument('linkedin')}
+                className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/20 transition-all px-3 py-1.5 rounded-md flex items-center gap-2 text-xs font-medium disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Active Resume Pasted Text */}
+          <div className="rounded-xl border border-stone-800 bg-stone-900/80 p-4 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-stone-200">Pasted Resume Text</span>
+                <span className={resumeText ? 'text-orange-400 bg-orange-500/10 border border-orange-500/20 px-2 py-1 rounded-md text-xs font-medium uppercase tracking-wider' : 'text-stone-400 bg-stone-900/80 border border-stone-800 px-2 py-1 rounded-md text-xs font-medium uppercase tracking-wider'}>
+                  {resumeText ? 'Present' : 'Empty'}
+                </span>
+              </div>
+              <p className="mt-2 line-clamp-2 text-xs text-stone-400">
+                {resumeText || 'No pasted resume text saved (optional fallback for scanned PDFs).'}
+              </p>
+            </div>
+            <div className="mt-4 flex items-center justify-end gap-2 border-t border-stone-800/80 pt-3">
+              <button
+                type="button"
+                onClick={() => openFieldEditor('resumeText')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-stone-800 px-3 py-1.5 text-xs font-medium text-stone-200 transition-colors hover:bg-stone-700"
+              >
+                <Edit3 className="h-3 w-3" />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                disabled={!resumeText}
+                onClick={() => void handleDeleteField('resumeText')}
                 className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/20 transition-all px-3 py-1.5 rounded-md flex items-center gap-2 text-xs font-medium disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -1822,7 +1906,9 @@ export default function ProfilePage() {
                     ? 'Edit LeetCode Profile URL'
                     : editingField === 'linkedinUrl'
                       ? 'Edit LinkedIn Profile URL'
-                      : 'Edit Extracted / Bio Text'}
+                      : editingField === 'resumeText'
+                        ? 'Edit Pasted Resume Text'
+                        : 'Edit Extracted / Bio Text'}
               </h3>
               <button
                 type="button"
@@ -1834,15 +1920,19 @@ export default function ProfilePage() {
             </div>
 
             <div className="mt-4">
-              {editingField === 'linkedinText' ? (
+              {editingField === 'linkedinText' || editingField === 'resumeText' ? (
                 <textarea
                   id="profile-field-editor-textarea"
                   name="fieldValue"
-                  aria-label="LinkedIn bio and experience"
+                  aria-label={editingField === 'resumeText' ? 'Pasted resume text' : 'LinkedIn bio and experience'}
                   value={fieldValueDraft}
                   onChange={(e) => setFieldValueDraft(e.target.value)}
-                  rows={5}
-                  placeholder="Paste or edit bio and experience bullets..."
+                  rows={editingField === 'resumeText' ? 8 : 5}
+                  placeholder={
+                    editingField === 'resumeText'
+                      ? 'Paste or edit plain resume text...'
+                      : 'Paste or edit bio and experience bullets...'
+                  }
                   className="w-full rounded-xl border border-stone-800 bg-stone-950 px-3.5 py-2.5 text-xs text-stone-100 placeholder:text-stone-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
                 />
               ) : (

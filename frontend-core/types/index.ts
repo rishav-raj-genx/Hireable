@@ -66,6 +66,8 @@ export interface UserProfile {
   skills: string[];
   githubUsername?: string;
   resumePdfPath?: string;
+  resumeText?: string;
+  resume_text?: string | null;
   linkedinPdfPath?: string;
   linkedinText?: string;
   linkedinUrl?: string;
@@ -319,11 +321,14 @@ export interface ReadinessScore {
 
 export interface ReviewFinding {
   path: string;
+  quoted_passage?: string | null;
   evidence: string;
   why_it_matters: string;
   fix: string;
   retest: string;
 }
+
+export type ReviewDocumentSource = 'pdf' | 'docx' | 'pasted_text';
 
 export interface ResumeReviewResult {
   score: number;
@@ -334,7 +339,9 @@ export interface ResumeReviewResult {
   has_spelling_or_grammar_issues: boolean;
   spelling_grammar_issues: string[];
   specific_fixes: string[];
+  quoted_advice?: string[];
   findings?: ReviewFinding[];
+  source?: ReviewDocumentSource | null;
 }
 
 export interface GithubReviewResult {
@@ -349,6 +356,7 @@ export interface LinkedInReviewResult {
   skills_relevant: boolean;
   suggested_rewrites: string[];
   findings?: ReviewFinding[];
+  source?: ReviewDocumentSource | null;
 }
 
 export interface CandidateProfileReview {
