@@ -1,6 +1,26 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { ArrowLeft, ExternalLink, FileCheck2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Download, ExternalLink, FileCheck2, FileWarning } from 'lucide-react';
+import { AdminRetryButton } from '@/components/admin/AdminRetryButton';
+import { hasAdminRole } from '@/lib/admin-dashboard';
+import {
+  ADMIN_STUDENT_INTERVIEW_COLUMNS,
+  ADMIN_STUDENT_PROFILE_COLUMNS,
+  formatScoreValue,
+  isSafeFilterStudentId,
+  normalizeAccessStatus,
+  normalizeInterviewSummary,
+  normalizeProfileReview,
+  normalizeReadinessSummary,
+  normalizeStudentProfile,
+  resolveStudentDocument,
+  type StudentAccessStatus,
+  type StudentDocumentStatus,
+  type StudentInterviewSummary,
+  type StudentProfileReviewSummary,
+  type StudentProfileView,
+  type StudentReadinessSummary,
+} from '@/lib/admin-students';
 import { createServerSessionClient } from '@/lib/supabase-session-server';
 import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 
@@ -11,128 +31,22 @@ interface AdminStudentProfilePageProps {
   params: { studentId: string };
 }
 
-interface StudentProject {
-  id: string;
-  title: string;
-  description: string;
-  repositoryUrl: string | null;
-  liveUrl: string | null;
+interface StudentDetailData {
+  profile: StudentProfileView;
+  profileReview: StudentProfileReviewSummary | null;
+  profileReviewError: string | null;
+  readiness: StudentReadinessSummary | null;
+  readinessError: string | null;
+  interviews: StudentInterviewSummary;
+  interviewsError: string | null;
+  accessStatus: StudentAccessStatus;
+  documents: StudentDocumentStatus[];
 }
 
-interface StudentProfileView {
-  id: string;
-  displayName: string;
-  email: string;
-  targetRole: string;
-  targetLocations: string[];
-  skills: string[];
-  githubUrl: string | null;
-  linkedinUrl: string | null;
-  linkedinText: string;
-  leetcodeUrl: string | null;
-  codingProfileUrl: string | null;
-  projects: StudentProject[];
-  scores: Array<{ label: string; score: number }>;
-  hasResume: boolean;
-  hasLinkedinDocument: boolean;
-  onboardingCompletedAt: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-type UnknownRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function readString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function readStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (item): item is string => typeof item === 'string' && item.trim().length > 0,
-  );
-}
-
-function readHttpUrl(value: unknown): string | null {
-  const candidate = readString(value);
-  if (!candidate) return null;
-  try {
-    const url = new URL(candidate);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
-function profileUrl(value: unknown, prefix: string): string | null {
-  const candidate = readString(value);
-  if (!candidate) return null;
-  return readHttpUrl(candidate) ?? `${prefix}${encodeURIComponent(candidate.replace(/^@/, ''))}`;
-}
-
-function normalizeProjects(value: unknown): StudentProject[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item, index): StudentProject[] => {
-    if (!isRecord(item)) return [];
-    const description = readString(item.description);
-    const title = readString(item.title) || readString(item.name) || `Project ${index + 1}`;
-    const repositoryUrl = readHttpUrl(
-      item.repositoryUrl ?? item.repoUrl ?? item.githubUrl ?? item.repository_url,
-    );
-    const liveUrl = readHttpUrl(item.liveUrl ?? item.live_url);
-    if (!description && !repositoryUrl && !liveUrl) return [];
-    return [{
-      id: readString(item.id) || `project-${index}`,
-      title,
-      description,
-      repositoryUrl,
-      liveUrl,
-    }];
-  });
-}
-
-function normalizeScores(value: unknown): Array<{ label: string; score: number }> {
-  if (!isRecord(value)) return [];
-  return Object.entries(value).flatMap(([label, rawScore]) => {
-    const score = typeof rawScore === 'number' ? rawScore : Number(rawScore);
-    if (!Number.isFinite(score)) return [];
-    return [{
-      label: label.replace(/_/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase()),
-      score: Math.min(100, Math.max(0, score)),
-    }];
-  });
-}
-
-function normalizeProfile(value: unknown): StudentProfileView | null {
-  if (!isRecord(value)) return null;
-  const id = readString(value.id);
-  if (!id) return null;
-  const githubIdentity = value.github_handle ?? value.github_username;
-  return {
-    id,
-    displayName: readString(value.name) || readString(value.display_name) || 'Unnamed student',
-    email: readString(value.email),
-    targetRole: readString(value.target_role) || 'Not specified',
-    targetLocations: readStringArray(value.target_locations),
-    skills: readStringArray(value.skills),
-    githubUrl: profileUrl(githubIdentity, 'https://github.com/'),
-    linkedinUrl: readHttpUrl(value.linkedin_url),
-    linkedinText: readString(value.linkedin_text),
-    leetcodeUrl: readHttpUrl(value.leetcode_url),
-    codingProfileUrl: readHttpUrl(value.coding_profile_url),
-    projects: normalizeProjects(value.projects),
-    scores: normalizeScores(value.scores),
-    hasResume: Boolean(readString(value.resume_pdf_path)),
-    hasLinkedinDocument: Boolean(readString(value.linkedin_pdf_path)),
-    onboardingCompletedAt: readString(value.onboarding_completed_at),
-    createdAt: readString(value.created_at),
-    updatedAt: readString(value.updated_at),
-  };
-}
+type LoadStudentResult =
+  | { kind: 'ok'; data: StudentDetailData }
+  | { kind: 'not_found' }
+  | { kind: 'error'; message: string };
 
 function formatDate(value: string): string {
   if (!value) return 'Not available';
@@ -141,7 +55,33 @@ function formatDate(value: string): string {
   return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-async function loadStudentProfile(studentId: string): Promise<StudentProfileView> {
+function formatReviewStatus(status: StudentProfileReviewSummary['status']): string {
+  if (!status) return 'Not started';
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function documentStatusText(doc: StudentDocumentStatus): string {
+  switch (doc.status) {
+    case 'available':
+      return 'Verified in storage';
+    case 'missing':
+      return 'Missing from storage';
+    case 'invalid_path':
+      return 'Invalid storage path';
+    case 'error':
+      return 'Verification failed';
+    default:
+      return 'Not provided';
+  }
+}
+
+function documentStatusClass(status: StudentDocumentStatus['status']): string {
+  if (status === 'available') return 'text-emerald-400';
+  if (status === 'missing' || status === 'invalid_path' || status === 'error') return 'text-amber-300';
+  return 'text-stone-400';
+}
+
+async function loadStudentDetail(studentId: string): Promise<LoadStudentResult> {
   const sessionClient = createServerSessionClient();
   const { data: authData, error: authError } = await sessionClient.auth.getUser();
   if (authError || !authData.user) {
@@ -154,44 +94,128 @@ async function loadStudentProfile(studentId: string): Promise<StudentProfileView
     .eq('id', authData.user.id)
     .maybeSingle();
   const adminProfileValue: unknown = adminProfile;
-  if (profileError || !isRecord(adminProfileValue) || adminProfileValue.role !== 'admin') {
+  if (profileError || !hasAdminRole(adminProfileValue)) {
     redirect('/dashboard');
   }
 
-  const serviceClient = createSupabaseServiceClient();
-  const { data, error } = await serviceClient
-    .from('profiles')
-    .select([
-      'id',
-      'email',
-      'display_name',
-      'name',
-      'role',
-      'target_role',
-      'target_locations',
-      'skills',
-      'github_username',
-      'github_handle',
-      'linkedin_url',
-      'linkedin_text',
-      'leetcode_url',
-      'coding_profile_url',
-      'projects',
-      'scores',
-      'resume_pdf_path',
-      'linkedin_pdf_path',
-      'onboarding_completed_at',
-      'created_at',
-      'updated_at',
-    ].join(','))
-    .eq('id', studentId)
-    .eq('role', 'student')
-    .maybeSingle();
+  try {
+    const serviceClient = createSupabaseServiceClient();
+    const { data, error } = await serviceClient
+      .from('profiles')
+      .select(ADMIN_STUDENT_PROFILE_COLUMNS)
+      .eq('id', studentId)
+      .eq('role', 'student')
+      .maybeSingle();
 
-  if (error) throw new Error('Student profile could not be loaded.');
-  const normalized = normalizeProfile(data);
-  if (!normalized) notFound();
-  return normalized;
+    if (error) {
+      if (error.code === '22P02') {
+        return { kind: 'not_found' };
+      }
+      console.error('Admin Student Profile Fetch Error:', error);
+      return { kind: 'error', message: 'Student profile could not be loaded.' };
+    }
+
+    const profile = normalizeStudentProfile(data);
+    if (!profile) {
+      return { kind: 'not_found' };
+    }
+
+    const safeStudentId = isSafeFilterStudentId(profile.id) ? profile.id : null;
+
+    const [reviewRes, readinessRes, interviewsRes, resumeDoc, linkedinDoc] = await Promise.all([
+      (async (): Promise<{ review: StudentProfileReviewSummary | null; error: string | null }> => {
+        try {
+          const { data: reviewData, error: reviewError } = await serviceClient
+            .from('candidate_profile_reviews')
+            .select('student_id,status,result,error_message,started_at,completed_at,updated_at')
+            .eq('student_id', profile.id)
+            .maybeSingle();
+          if (reviewError) {
+            console.error('Admin Student Review Fetch Error:', reviewError);
+            return { review: null, error: 'Profile review status could not be loaded.' };
+          }
+          return { review: normalizeProfileReview(reviewData), error: null };
+        } catch (err: unknown) {
+          console.error('Admin Student Review Fetch Error:', err);
+          return { review: null, error: 'Profile review status could not be loaded.' };
+        }
+      })(),
+      (async (): Promise<{ readiness: StudentReadinessSummary | null; error: string | null }> => {
+        try {
+          const { data: readinessData, error: readinessError } = await serviceClient
+            .from('readiness_scores')
+            .select('student_id,total_score,readiness_level,breakdown,raw_inputs,algorithm_version,updated_at')
+            .eq('student_id', profile.id)
+            .maybeSingle();
+          if (readinessError) {
+            console.error('Admin Student Readiness Fetch Error:', readinessError);
+            return { readiness: null, error: 'Readiness summary could not be loaded.' };
+          }
+          return { readiness: normalizeReadinessSummary(readinessData), error: null };
+        } catch (err: unknown) {
+          console.error('Admin Student Readiness Fetch Error:', err);
+          return { readiness: null, error: 'Readiness summary could not be loaded.' };
+        }
+      })(),
+      (async (): Promise<{ summary: StudentInterviewSummary; error: string | null }> => {
+        if (!safeStudentId) {
+          return {
+            summary: normalizeInterviewSummary([]),
+            error: 'Interview history could not be queried for this student identifier.',
+          };
+        }
+        try {
+          const { data: sessionsData, error: sessionsError } = await serviceClient
+            .from('interview_sessions')
+            .select(ADMIN_STUDENT_INTERVIEW_COLUMNS)
+            .or(`student_id.eq.${safeStudentId},user_id.eq.${safeStudentId}`)
+            .order('completed_at', { ascending: false, nullsFirst: false })
+            .order('created_at', { ascending: false });
+          if (sessionsError) {
+            console.error('Admin Student Interviews Fetch Error:', sessionsError);
+            return {
+              summary: normalizeInterviewSummary([]),
+              error: 'Interview status could not be loaded.',
+            };
+          }
+          return { summary: normalizeInterviewSummary(sessionsData), error: null };
+        } catch (err: unknown) {
+          console.error('Admin Student Interviews Fetch Error:', err);
+          return {
+            summary: normalizeInterviewSummary([]),
+            error: 'Interview status could not be loaded.',
+          };
+        }
+      })(),
+      resolveStudentDocument(profile.resumePdfPath, profile.id, 'Resume', serviceClient.storage),
+      resolveStudentDocument(
+        profile.linkedinPdfPath,
+        profile.id,
+        'LinkedIn document',
+        serviceClient.storage,
+      ),
+    ]);
+
+    const accessStatus = normalizeAccessStatus(profile, interviewsRes.summary, interviewsRes.error);
+
+    return {
+      kind: 'ok',
+      data: {
+        profile,
+        profileReview: reviewRes.review,
+        profileReviewError: reviewRes.error,
+        readiness: readinessRes.readiness,
+        readinessError: readinessRes.error,
+        interviews: interviewsRes.summary,
+        interviewsError: interviewsRes.error,
+        accessStatus,
+        documents: [resumeDoc, linkedinDoc],
+      },
+    };
+  } catch (err: unknown) {
+    console.error('Admin Student Profile Load Error:', err);
+    return { kind: 'error', message: 'Student profile could not be loaded.' };
+  }
 }
 
 function ExternalProfileLink({ href, label }: { href: string; label: string }) {
@@ -208,14 +232,86 @@ function ExternalProfileLink({ href, label }: { href: string; label: string }) {
   );
 }
 
+function SectionError({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="mt-3 rounded-lg border border-red-900/50 bg-red-950/30 px-3 py-2 text-xs text-red-300 break-words"
+    >
+      {message}
+    </div>
+  );
+}
+
 export default async function AdminStudentProfilePage({ params }: AdminStudentProfilePageProps) {
-  const profile = await loadStudentProfile(params.studentId);
+  const result = await loadStudentDetail(params.studentId);
+  if (result.kind === 'not_found') {
+    notFound();
+  }
+
+  if (result.kind === 'error') {
+    return (
+      <div className="space-y-6 pb-16">
+        <Link
+          href="/admin-interviews"
+          className="inline-flex items-center gap-2 text-sm font-medium text-stone-400 transition hover:text-orange-300"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Back to viva reviews
+        </Link>
+
+        <section
+          role="alert"
+          className="rounded-2xl border border-red-900/50 bg-stone-900 p-6 shadow-md shadow-black/40 sm:p-8"
+        >
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-300">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 space-y-2">
+              <p className="font-mono text-xs uppercase tracking-wider text-red-300">Load error</p>
+              <h1 className="text-xl font-semibold text-stone-100">{result.message}</h1>
+              <p className="text-sm text-stone-400">
+                A database error prevented loading this student record. Retry the request or return to viva reviews.
+              </p>
+            </div>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <AdminRetryButton />
+            <Link
+              href="/admin-interviews"
+              className="inline-flex items-center rounded-lg border border-stone-700 bg-stone-950 px-4 py-2 text-xs font-medium text-stone-200 transition hover:border-orange-500/50 hover:text-orange-300"
+            >
+              Back to viva reviews
+            </Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const {
+    profile,
+    profileReview,
+    profileReviewError,
+    readiness,
+    readinessError,
+    interviews,
+    interviewsError,
+    accessStatus,
+    documents,
+  } = result.data;
+
   const profileLinks = [
     profile.githubUrl ? { href: profile.githubUrl, label: 'GitHub' } : null,
     profile.linkedinUrl ? { href: profile.linkedinUrl, label: 'LinkedIn' } : null,
     profile.leetcodeUrl ? { href: profile.leetcodeUrl, label: 'LeetCode' } : null,
     profile.codingProfileUrl ? { href: profile.codingProfileUrl, label: 'Coding profile' } : null,
   ].filter((link): link is { href: string; label: string } => link !== null);
+
+  const hasEducationOrExperience = Boolean(
+    profileReview && (profileReview.education.length > 0 || profileReview.experience.length > 0),
+  );
 
   return (
     <div className="space-y-6 pb-16">
@@ -228,9 +324,9 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
       </Link>
 
       <section className="rounded-2xl border border-stone-800 bg-stone-900 p-6 shadow-md shadow-black/40 sm:p-8">
-        <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Student profile</p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-stone-100">{profile.displayName}</h1>
-        <p className="mt-2 text-sm text-stone-400">{profile.email || profile.id}</p>
+        <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Student profile · Read-only</p>
+        <h1 className="mt-2 break-words text-3xl font-bold tracking-tight text-stone-100">{profile.displayName}</h1>
+        <p className="mt-2 break-words text-sm text-stone-400">{profile.email || profile.id}</p>
         <div className="mt-5 flex flex-wrap gap-2">
           {profileLinks.map((link) => (
             <ExternalProfileLink key={link.label} href={link.href} label={link.label} />
@@ -241,21 +337,177 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
         </div>
       </section>
 
+      <section aria-label="Read-only statuses" className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <article className="min-w-0 rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+          <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Profile status</p>
+          {profileReviewError ? (
+            <SectionError message={profileReviewError} />
+          ) : (
+            <dl className="mt-3 space-y-2 text-xs">
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Onboarding</dt>
+                <dd className="text-right font-medium text-stone-200">
+                  {profile.onboardingCompletedAt ? 'Completed' : 'Incomplete'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Review status</dt>
+                <dd className="text-right font-medium text-stone-200">
+                  {formatReviewStatus(profileReview?.status ?? null)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Review updated</dt>
+                <dd className="break-words text-right text-stone-300">
+                  {formatDate(profileReview?.completedAt || profileReview?.updatedAt || '')}
+                </dd>
+              </div>
+              {profileReview?.errorMessage && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200 break-words">
+                  {profileReview.errorMessage}
+                </p>
+              )}
+            </dl>
+          )}
+        </article>
+
+        <article className="min-w-0 rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+          <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Readiness status</p>
+          {readinessError ? (
+            <SectionError message={readinessError} />
+          ) : readiness ? (
+            <dl className="mt-3 space-y-2 text-xs">
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Total score</dt>
+                <dd className="font-mono font-semibold text-stone-100">
+                  {formatScoreValue(readiness.totalScore)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Level</dt>
+                <dd className="break-words text-right text-stone-200">
+                  {readiness.readinessLevel || 'Not assessed'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">State</dt>
+                <dd className="text-right text-stone-300">
+                  {readiness.isProvisional === true
+                    ? 'Provisional'
+                    : readiness.isProvisional === false
+                      ? 'Complete'
+                      : 'Unknown'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Version</dt>
+                <dd className="font-mono text-right text-stone-300">
+                  {readiness.algorithmVersion || 'Not available'}
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="mt-3 text-xs text-stone-400">No readiness record calculated yet.</p>
+          )}
+        </article>
+
+        <article className="min-w-0 rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+          <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Interview status</p>
+          {interviewsError ? (
+            <SectionError message={interviewsError} />
+          ) : (
+            <dl className="mt-3 space-y-2 text-xs">
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Completed / total</dt>
+                <dd className="font-mono font-semibold text-stone-100">
+                  {interviews.completedSessions} / {interviews.totalSessions}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Countable logical</dt>
+                <dd className="font-mono text-stone-200">{interviews.countableLogicalInterviews}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Last score</dt>
+                <dd className="font-mono font-semibold text-stone-100">
+                  {interviews.lastCompleted
+                    ? formatScoreValue(interviews.lastCompleted.effectiveScore, 'Not scored')
+                    : 'No completed interviews'}
+                </dd>
+              </div>
+              {interviews.lastCompleted?.adminScore !== null && interviews.lastCompleted && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-stone-400">Original AI</dt>
+                  <dd className="font-mono text-stone-300">
+                    {formatScoreValue(interviews.lastCompleted.aiScore, 'Not scored')}
+                  </dd>
+                </div>
+              )}
+              <div className="flex justify-between gap-3">
+                <dt className="text-stone-400">Last completed</dt>
+                <dd className="break-words text-right text-stone-300">
+                  {formatDate(interviews.lastCompletedAt)}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </article>
+
+        <article className="min-w-0 rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+          <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Access status</p>
+          <dl className="mt-3 space-y-2 text-xs">
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Role</dt>
+              <dd className="break-words text-right font-medium capitalize text-stone-200">
+                {accessStatus.role}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Plan</dt>
+              <dd className="text-right font-medium text-stone-200">
+                {accessStatus.tier === 'premium' ? 'Premium' : 'Free'}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Stored credits</dt>
+              <dd className="font-mono text-right text-stone-300">
+                {accessStatus.rawCredits === null ? 'Not set' : String(accessStatus.rawCredits)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-stone-400">Remaining free</dt>
+              <dd className="font-mono text-right text-stone-100">
+                {accessStatus.creditsStatus === 'unlimited'
+                  ? 'Unlimited (Premium)'
+                  : accessStatus.creditsStatus === 'unavailable'
+                    ? 'Unavailable'
+                    : accessStatus.creditsStatus === 'not_set'
+                      ? 'Not set'
+                      : String(accessStatus.effectiveFreeCredits)}
+              </dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
       <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
             <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Placement target</p>
-            <h2 className="mt-2 text-xl font-semibold text-stone-100">{profile.targetRole}</h2>
+            <h2 className="mt-2 break-words text-xl font-semibold text-stone-100">{profile.targetRole}</h2>
             <div className="mt-4 flex flex-wrap gap-2">
               {profile.skills.map((skill) => (
-                <span key={skill} className="rounded-full border border-stone-700 bg-stone-950 px-2.5 py-1 text-xs text-stone-300">
+                <span
+                  key={skill}
+                  className="max-w-full break-words rounded-full border border-stone-700 bg-stone-950 px-2.5 py-1 text-xs text-stone-300"
+                >
                   {skill}
                 </span>
               ))}
               {profile.skills.length === 0 && <p className="text-xs text-stone-400">No skills provided.</p>}
             </div>
             {profile.targetLocations.length > 0 && (
-              <p className="mt-4 text-xs text-stone-400">
+              <p className="mt-4 break-words text-xs text-stone-400">
                 Preferred locations: {profile.targetLocations.join(', ')}
               </p>
             )}
@@ -265,66 +517,213 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
             <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Projects</p>
             <div className="mt-4 space-y-3">
               {profile.projects.map((project) => (
-                <article key={project.id} className="rounded-lg border border-stone-800 bg-stone-950/60 p-4">
-                  <h3 className="text-sm font-semibold text-stone-100">{project.title}</h3>
+                <article key={project.id} className="min-w-0 rounded-lg border border-stone-800 bg-stone-950/60 p-4">
+                  <h3 className="break-words text-sm font-semibold text-stone-100">{project.title}</h3>
                   {project.description && (
-                    <p className="mt-2 text-xs leading-relaxed text-stone-400">{project.description}</p>
+                    <p className="mt-2 break-words text-xs leading-relaxed text-stone-400">{project.description}</p>
                   )}
-                  <div className="mt-3 flex flex-wrap gap-3 text-xs">
-                    {project.repositoryUrl && (
-                      <a className="text-orange-400 hover:text-orange-300" href={project.repositoryUrl} target="_blank" rel="noreferrer">
-                        Repository
-                      </a>
-                    )}
-                    {project.liveUrl && (
-                      <a className="text-orange-400 hover:text-orange-300" href={project.liveUrl} target="_blank" rel="noreferrer">
-                        Live project
-                      </a>
-                    )}
-                  </div>
+                  {(project.repositoryUrl || project.liveUrl) && (
+                    <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                      {project.repositoryUrl && (
+                        <a className="break-all text-orange-400 hover:text-orange-300" href={project.repositoryUrl} target="_blank" rel="noreferrer">
+                          Repository
+                        </a>
+                      )}
+                      {project.liveUrl && (
+                        <a className="break-all text-orange-400 hover:text-orange-300" href={project.liveUrl} target="_blank" rel="noreferrer">
+                          Live project
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </article>
               ))}
               {profile.projects.length === 0 && <p className="text-xs text-stone-400">No projects provided.</p>}
             </div>
           </section>
 
+          <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+            <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Co-curricular</p>
+            {profile.coCurricular ? (
+              <dl className="mt-4 space-y-2.5 text-xs">
+                {profile.coCurricular.score !== null && (
+                  <div className="flex items-center justify-between gap-4 rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2">
+                    <dt className="text-stone-300">Score</dt>
+                    <dd className="font-mono font-semibold text-stone-100">
+                      {formatScoreValue(profile.coCurricular.score)}
+                    </dd>
+                  </div>
+                )}
+                {profile.coCurricular.fields.map((field) => (
+                  <div
+                    key={field.key}
+                    className="flex justify-between gap-4 rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2"
+                  >
+                    <dt className="shrink-0 text-stone-400">{field.label}</dt>
+                    <dd className="break-words text-right text-stone-200">{field.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="mt-3 text-xs text-stone-400">No co-curricular details provided.</p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+            <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Education &amp; experience</p>
+            {profileReviewError ? (
+              <SectionError message={profileReviewError} />
+            ) : hasEducationOrExperience && profileReview ? (
+              <div className="mt-4 space-y-4">
+                {profileReview.education.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">Education</h3>
+                    {profileReview.education.map((entry, idx) => (
+                      <div key={`edu-${idx}`} className="rounded-lg border border-stone-800 bg-stone-950/60 p-3">
+                        <p className="break-words text-xs font-medium text-stone-100">{entry.title}</p>
+                        {entry.detail && <p className="mt-1 break-words text-xs text-stone-400">{entry.detail}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {profileReview.experience.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">Experience</h3>
+                    {profileReview.experience.map((entry, idx) => (
+                      <div key={`exp-${idx}`} className="rounded-lg border border-stone-800 bg-stone-950/60 p-3">
+                        <p className="break-words text-xs font-medium text-stone-100">{entry.title}</p>
+                        {entry.detail && <p className="mt-1 break-words text-xs text-stone-400">{entry.detail}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-stone-400">
+                No education or experience records stored on this profile.
+              </p>
+            )}
+          </section>
+
           {profile.linkedinText && (
             <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
               <p className="font-mono text-xs uppercase tracking-wider text-orange-400">LinkedIn profile text</p>
-              <p className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-stone-300">{profile.linkedinText}</p>
+              <p className="mt-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-300">
+                {profile.linkedinText}
+              </p>
             </section>
           )}
         </div>
 
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
-            <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Readiness scores</p>
+            <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Readiness breakdown</p>
+            {readinessError ? (
+              <SectionError message={readinessError} />
+            ) : readiness ? (
+              <div className="mt-4 space-y-3">
+                {readiness.missingComponents.length > 0 && (
+                  <p className="break-words rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                    Missing components: {readiness.missingComponents.join(', ')}
+                  </p>
+                )}
+                {readiness.breakdown.length > 0 ? (
+                  readiness.breakdown.map((entry) => (
+                    <div
+                      key={entry.key}
+                      className="rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 break-words text-xs text-stone-300">{entry.label}</span>
+                        <span className="shrink-0 font-mono text-sm font-bold text-stone-100">
+                          {formatScoreValue(entry.score)}
+                        </span>
+                      </div>
+                      {(entry.preserved || entry.error || entry.lastSucceededAt) && (
+                        <p className="mt-1 break-words text-[11px] text-stone-400">
+                          {entry.preserved ? 'Preserved from previous run' : ''}
+                          {entry.error ? `${entry.preserved ? ' · ' : ''}${entry.error}` : ''}
+                          {entry.lastSucceededAt
+                            ? `${entry.preserved || entry.error ? ' · ' : ''}Updated ${formatDate(entry.lastSucceededAt)}`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-stone-400">No readiness breakdown entries available.</p>
+                )}
+                <p className="text-[11px] text-stone-400">
+                  Readiness updated: {formatDate(readiness.updatedAt)}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-stone-400">No readiness breakdown available.</p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
+            <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Profile snapshot scores</p>
             <div className="mt-4 space-y-3">
               {profile.scores.map((score) => (
-                <div key={score.label} className="flex items-center justify-between rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2.5">
-                  <span className="text-xs text-stone-300">{score.label}</span>
-                  <span className="font-mono text-sm font-bold text-stone-100">{Math.round(score.score)}/100</span>
+                <div
+                  key={score.key}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2.5"
+                >
+                  <span className="min-w-0 break-words text-xs text-stone-300">{score.label}</span>
+                  <span
+                    className={`shrink-0 font-mono text-sm font-bold ${
+                      score.score === null ? 'text-stone-400' : 'text-stone-100'
+                    }`}
+                  >
+                    {formatScoreValue(score.score)}
+                  </span>
                 </div>
               ))}
-              {profile.scores.length === 0 && <p className="text-xs text-stone-400">No readiness scores available.</p>}
+              {profile.scores.length === 0 && (
+                <p className="text-xs text-stone-400">No profile snapshot scores available.</p>
+              )}
             </div>
           </section>
 
           <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
             <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Documents</p>
             <div className="mt-4 space-y-2.5">
-              {[
-                { label: 'Resume', available: profile.hasResume },
-                { label: 'LinkedIn document', available: profile.hasLinkedinDocument },
-              ].map((document) => (
-                <div key={document.label} className="flex items-center justify-between rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2.5">
-                  <span className="inline-flex items-center gap-2 text-xs text-stone-300">
-                    <FileCheck2 className="h-3.5 w-3.5 text-stone-400" aria-hidden="true" />
-                    {document.label}
-                  </span>
-                  <span className={document.available ? 'text-xs text-orange-400' : 'text-xs text-stone-400'}>
-                    {document.available ? 'Uploaded' : 'Not provided'}
-                  </span>
+              {documents.map((document) => (
+                <div
+                  key={document.label}
+                  className="rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex min-w-0 items-center gap-2 text-xs text-stone-300">
+                      {document.status === 'available' ? (
+                        <FileCheck2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                      ) : (
+                        <FileWarning className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden="true" />
+                      )}
+                      <span className="break-words">{document.label}</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs ${documentStatusClass(document.status)}`}>
+                        {documentStatusText(document)}
+                      </span>
+                      {document.status === 'available' && document.downloadUrl && (
+                        <a
+                          href={document.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Download ${document.label}`}
+                          className="inline-flex items-center gap-1 rounded border border-orange-500/40 bg-orange-500/10 px-2 py-1 text-[11px] font-medium text-orange-200 transition hover:bg-orange-500/20"
+                        >
+                          <Download className="h-3 w-3" aria-hidden="true" />
+                          Download
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  {document.error && (
+                    <p className="mt-1.5 break-words text-[11px] text-amber-300/90">{document.error}</p>
+                  )}
                 </div>
               ))}
             </div>
@@ -333,9 +732,20 @@ export default async function AdminStudentProfilePage({ params }: AdminStudentPr
           <section className="rounded-xl border border-stone-800 bg-stone-900 p-5 shadow-md shadow-black/30">
             <p className="font-mono text-xs uppercase tracking-wider text-orange-400">Profile metadata</p>
             <dl className="mt-4 space-y-3 text-xs">
-              <div className="flex justify-between gap-4"><dt className="text-stone-400">Onboarded</dt><dd className="text-right text-stone-300">{formatDate(profile.onboardingCompletedAt)}</dd></div>
-              <div className="flex justify-between gap-4"><dt className="text-stone-400">Created</dt><dd className="text-right text-stone-300">{formatDate(profile.createdAt)}</dd></div>
-              <div className="flex justify-between gap-4"><dt className="text-stone-400">Updated</dt><dd className="text-right text-stone-300">{formatDate(profile.updatedAt)}</dd></div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-stone-400">Onboarded</dt>
+                <dd className="break-words text-right text-stone-300">
+                  {formatDate(profile.onboardingCompletedAt)}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-stone-400">Created</dt>
+                <dd className="break-words text-right text-stone-300">{formatDate(profile.createdAt)}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-stone-400">Updated</dt>
+                <dd className="break-words text-right text-stone-300">{formatDate(profile.updatedAt)}</dd>
+              </div>
             </dl>
           </section>
         </div>
