@@ -48,11 +48,21 @@ CREATE POLICY "Students can delete own live checks"
   USING (auth.uid()::text = student_id);
 
 -- Mock Interview Results: Allow student to delete their own mock results
-DROP POLICY IF EXISTS "Students can delete own mock results" ON public.mock_interview_results;
-CREATE POLICY "Students can delete own mock results"
-  ON public.mock_interview_results FOR DELETE
-  TO authenticated
-  USING (auth.uid()::text = student_id);
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'mock_interview_results'
+  ) THEN
+    EXECUTE '
+      DROP POLICY IF EXISTS "Students can delete own mock results" ON public.mock_interview_results;
+      CREATE POLICY "Students can delete own mock results"
+        ON public.mock_interview_results FOR DELETE
+        TO authenticated
+        USING (auth.uid()::text = student_id::text);
+    ';
+  END IF;
+END $$;
 
 -- Candidate Profile Reviews: Allow student to delete their own reviews
 DO $$
@@ -66,7 +76,7 @@ BEGIN
       CREATE POLICY "Students can delete own candidate profile reviews"
         ON public.candidate_profile_reviews FOR DELETE
         TO authenticated
-        USING (auth.uid() = user_id OR auth.uid()::text = student_id);
+        USING (auth.uid() = student_id);
     ';
   END IF;
 END $$;
@@ -106,14 +116,20 @@ BEGIN
     DELETE FROM public.readiness_scores WHERE student_id = calling_user_id::text;
     DELETE FROM public.project_live_checks WHERE student_id = calling_user_id::text;
     DELETE FROM public.application_tracker WHERE student_id = calling_user_id::text;
-    DELETE FROM public.mock_interview_results WHERE student_id = calling_user_id::text;
+    IF EXISTS (
+      SELECT 1 FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_name = 'mock_interview_results'
+    ) THEN
+      EXECUTE 'DELETE FROM public.mock_interview_results WHERE student_id::text = $1'
+      USING calling_user_id::text;
+    END IF;
 
     IF EXISTS (
       SELECT 1 FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name = 'candidate_profile_reviews'
     ) THEN
       DELETE FROM public.candidate_profile_reviews
-      WHERE user_id = calling_user_id OR student_id = calling_user_id::text;
+      WHERE student_id = calling_user_id;
     END IF;
 
     DELETE FROM public.interview_sessions

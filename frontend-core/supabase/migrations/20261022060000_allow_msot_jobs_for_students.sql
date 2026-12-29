@@ -9,7 +9,7 @@ CREATE POLICY "Authenticated users can read discovered jobs"
   ON public.discovered_jobs FOR SELECT
   TO authenticated
   USING (
-    (publication_status = 'published' AND (student_id = auth.uid() OR student_id IS NULL OR is_msot_post = true))
+    (publication_status = 'published' AND (student_id::text = auth.uid()::text OR student_id IS NULL OR is_msot_post = true))
     OR public.is_msot_admin()
   );
 

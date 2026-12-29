@@ -13,7 +13,7 @@ CREATE POLICY "Authenticated users can read discovered jobs"
   ON public.discovered_jobs FOR SELECT
   TO authenticated
   USING (
-    (publication_status = 'published' AND (student_id = auth.uid() OR student_id IS NULL))
+    (publication_status = 'published' AND (student_id::text = auth.uid()::text OR student_id IS NULL))
     OR public.is_msot_admin()
   );
 
@@ -21,7 +21,7 @@ DROP POLICY IF EXISTS "Students can manage own discovered jobs" ON public.discov
 CREATE POLICY "Students can manage own discovered jobs"
   ON public.discovered_jobs FOR ALL
   TO authenticated
-  USING (student_id = auth.uid() OR public.is_msot_admin())
-  WITH CHECK (student_id = auth.uid() OR public.is_msot_admin());
+  USING (student_id::text = auth.uid()::text OR public.is_msot_admin())
+  WITH CHECK (student_id::text = auth.uid()::text OR public.is_msot_admin());
 
 NOTIFY pgrst, 'reload schema';

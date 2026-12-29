@@ -29,8 +29,7 @@ CREATE POLICY "Students view published matches and MSOT posts"
     (
       publication_status = 'published'
       AND (
-        student_id = auth.uid()
-        OR student_id::text = auth.uid()::text
+        student_id::text = auth.uid()::text
         OR is_msot_post = true
       )
     )

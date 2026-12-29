@@ -16,7 +16,6 @@ CREATE POLICY "Students can only view their own interviews"
 ON public.interview_sessions FOR SELECT 
 TO authenticated
 USING (
-  auth.uid() = student_id OR
   auth.uid()::text = student_id::text OR
   auth.uid() = user_id
 );
@@ -37,7 +36,6 @@ CREATE POLICY "Students view personal matches and MSOT posts"
 ON public.discovered_jobs FOR SELECT 
 TO authenticated
 USING (
-  student_id = auth.uid() OR 
   student_id::text = auth.uid()::text OR
   is_msot_post = true
 );
