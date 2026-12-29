@@ -18,6 +18,7 @@ from agent.providers import (
     DeepgramSTT,
     DeepgramTTS,
     GroqLLM,
+    HTTPProviderError,
     InterviewLLM,
     SpeechToText,
     TextToSpeech,
@@ -69,6 +70,13 @@ def _is_direct_coding_allowed(
 
 MAX_AUDIO_BASE64_LENGTH = 15 * 1024 * 1024  # 15MB base64 limit (~10MB decoded)
 MAX_TEXT_PAYLOAD_LENGTH = 30_000
+RECOVERABLE_PROVIDER_ERRORS = (
+    HTTPProviderError,
+    RuntimeError,
+    OSError,
+    TimeoutError,
+    ValueError,
+)
 
 
 def create_app(
@@ -262,6 +270,26 @@ def create_app(
         duration_task: asyncio.Task[None] | None = None
         finalization_lock = asyncio.Lock()
         finalized = asyncio.Event()
+        tts_degraded_reason: str | None = None
+
+        async def send_voice_event(event_name: str, text: str) -> None:
+            nonlocal tts_degraded_reason
+            tts_degraded_reason = await _send_voice_event(
+                websocket,
+                event_name,
+                text,
+                text_to_speech,
+                degraded_reason=tts_degraded_reason,
+            )
+
+        async def send_next_question(active_session: InterviewSession) -> None:
+            nonlocal tts_degraded_reason
+            tts_degraded_reason = await _send_next_question(
+                websocket,
+                active_session,
+                text_to_speech,
+                degraded_reason=tts_degraded_reason,
+            )
 
         async def finalize_session(reason: str) -> None:
             nonlocal session
@@ -324,84 +352,32 @@ def create_app(
         try:
             while True:
                 raw_message = await websocket.receive_json()
-                if not isinstance(raw_message, Mapping):
-                    raise TypeError("websocket message must be a JSON object")
-                message = raw_message
-                event = message.get("event")
+                should_finish = False
+                try:
+                    if not isinstance(raw_message, Mapping):
+                        raise TypeError("websocket message must be a JSON object")
+                    message = raw_message
+                    event = message.get("event")
 
-                if finalized.is_set():
-                    return
+                    if finalized.is_set():
+                        return
 
-                if event == "start":
-                    if session is not None:
-                        raise ValueError("session is already in progress; finish before starting a new one")
-                    resume_raw = message.get("resume")
-                    if isinstance(resume_raw, str) and len(resume_raw) > MAX_TEXT_PAYLOAD_LENGTH:
-                        raise ValueError("resume payload exceeds maximum allowed length")
-                    if require_auth:
-                        student_id = authenticate_student(
-                            message.get("auth_token"), message.get("student_id")
-                        )
-                    raw_interview_id = message.get("interview_id")
-                    interview_id = (
-                        raw_interview_id.strip()
-                        if isinstance(raw_interview_id, str) and raw_interview_id.strip()
-                        else None
-                    )
-                    cfg_raw = message.get("session_config")
-                    cfg = SessionConfig.model_validate(cfg_raw) if isinstance(cfg_raw, dict) else None
-                    if cfg is not None:
-                        if cfg.target_duration_minutes not in {15, 20}:
-                            raise ValueError("interview duration must be 15 or 20 minutes")
-                        cfg = cfg.model_copy(
-                            update={"max_duration_minutes": cfg.target_duration_minutes}
-                        )
-                    session = InterviewSession(adapt_resume(resume_raw), scoring_llm, config=cfg)
-                    if interview_id:
-                        active_sessions[interview_id] = (session, student_id)
-                    duration_task = asyncio.create_task(enforce_duration_limit(session))
-                    greeting = session.greeting()
-                    await _send_voice_event(websocket, "greeting", greeting, text_to_speech)
-                    await _send_next_question(websocket, session, text_to_speech)
-
-                elif event == "resume":
-                    if session is not None:
-                        raise ValueError("session is already attached on this socket")
-                    raw_interview_id = message.get("interview_id")
-                    resume_interview_id = (
-                        raw_interview_id.strip()
-                        if isinstance(raw_interview_id, str) and raw_interview_id.strip()
-                        else None
-                    )
-                    if not resume_interview_id:
-                        raise ValueError("interview_id is required to resume a session")
-                    if resume_interview_id in completed_session_ids:
-                        raise ValueError("interview session is already completed and cannot be resumed")
-
-                    if require_auth:
-                        student_id = authenticate_student(
-                            message.get("auth_token"), message.get("student_id")
-                        )
-
-                    checkpoint = active_sessions.get(resume_interview_id)
-                    if checkpoint is not None:
-                        saved_session, owner_id = checkpoint
-                        if require_auth and owner_id and owner_id != student_id:
-                            raise AuthenticationError("cannot resume another student's interview session")
-                        session = saved_session
-                        interview_id = resume_interview_id
-                        if owner_id is not None:
-                            student_id = owner_id
-                    else:
-                        raw_question_number = message.get("question_number")
-                        raw_transcript = message.get("transcript")
-                        if not isinstance(raw_question_number, int) or isinstance(raw_question_number, bool):
-                            raise ValueError("session checkpoint not found; question_number is required to resume")
-                        if not isinstance(raw_transcript, list):
-                            raise ValueError("session checkpoint not found; transcript list is required to resume")
+                    if event == "start":
+                        if session is not None:
+                            raise ValueError("session is already in progress; finish before starting a new one")
                         resume_raw = message.get("resume")
                         if isinstance(resume_raw, str) and len(resume_raw) > MAX_TEXT_PAYLOAD_LENGTH:
                             raise ValueError("resume payload exceeds maximum allowed length")
+                        if require_auth:
+                            student_id = authenticate_student(
+                                message.get("auth_token"), message.get("student_id")
+                            )
+                        raw_interview_id = message.get("interview_id")
+                        interview_id = (
+                            raw_interview_id.strip()
+                            if isinstance(raw_interview_id, str) and raw_interview_id.strip()
+                            else None
+                        )
                         cfg_raw = message.get("session_config")
                         cfg = SessionConfig.model_validate(cfg_raw) if isinstance(cfg_raw, dict) else None
                         if cfg is not None:
@@ -410,91 +386,192 @@ def create_app(
                             cfg = cfg.model_copy(
                                 update={"max_duration_minutes": cfg.target_duration_minutes}
                             )
-                        validated_turns = [
-                            TranscriptTurn.model_validate(item) for item in raw_transcript
-                        ]
-                        raw_elapsed = message.get("elapsed_seconds")
-                        elapsed = (
-                            float(raw_elapsed)
-                            if isinstance(raw_elapsed, (int, float)) and not isinstance(raw_elapsed, bool)
+                        session = InterviewSession(adapt_resume(resume_raw), scoring_llm, config=cfg)
+                        if interview_id:
+                            active_sessions[interview_id] = (session, student_id)
+                        duration_task = asyncio.create_task(enforce_duration_limit(session))
+                        greeting = session.greeting()
+                        await send_voice_event("greeting", greeting)
+                        await send_next_question(session)
+
+                    elif event == "resume":
+                        if session is not None:
+                            raise ValueError("session is already attached on this socket")
+                        raw_interview_id = message.get("interview_id")
+                        resume_interview_id = (
+                            raw_interview_id.strip()
+                            if isinstance(raw_interview_id, str) and raw_interview_id.strip()
                             else None
                         )
-                        restored = InterviewSession(adapt_resume(resume_raw), scoring_llm, config=cfg)
-                        restored.restore_state(
-                            question_number=raw_question_number,
-                            transcript=validated_turns,
-                            elapsed_seconds=elapsed,
-                        )
-                        session = restored
-                        interview_id = resume_interview_id
-                        active_sessions[interview_id] = (session, student_id)
+                        if not resume_interview_id:
+                            raise ValueError("interview_id is required to resume a session")
+                        if resume_interview_id in completed_session_ids:
+                            raise ValueError("interview session is already completed and cannot be resumed")
 
-                    duration_task = asyncio.create_task(enforce_duration_limit(session))
-                    current_q_text = (
-                        session.questions[session.question_number - 1]
-                        if 1 <= session.question_number <= len(session.questions)
-                        else None
-                    )
-                    last_speaker = session.transcript[-1].speaker if session.transcript else None
-                    is_ready_to_finish = not session.has_more_questions and last_speaker == "student"
-                    await websocket.send_json(
-                        {
-                            "event": "resumed",
-                            "interview_id": interview_id,
-                            "question_number": session.question_number,
-                            "total_questions": len(session.questions),
-                            "current_question": current_q_text,
-                            "ready_to_finish": is_ready_to_finish,
-                            "transcript": [
-                                turn.model_dump(mode="json") for turn in session.transcript
-                            ],
-                        }
-                    )
-                    if session.question_number == 0:
-                        await _send_next_question(websocket, session, text_to_speech)
-                    elif is_ready_to_finish:
+                        if require_auth:
+                            student_id = authenticate_student(
+                                message.get("auth_token"), message.get("student_id")
+                            )
+
+                        checkpoint = active_sessions.get(resume_interview_id)
+                        if checkpoint is not None:
+                            saved_session, owner_id = checkpoint
+                            if require_auth and owner_id and owner_id != student_id:
+                                raise AuthenticationError("cannot resume another student's interview session")
+                            session = saved_session
+                            interview_id = resume_interview_id
+                            if owner_id is not None:
+                                student_id = owner_id
+                        else:
+                            raw_question_number = message.get("question_number")
+                            raw_transcript = message.get("transcript")
+                            if not isinstance(raw_question_number, int) or isinstance(raw_question_number, bool):
+                                raise ValueError("session checkpoint not found; question_number is required to resume")
+                            if not isinstance(raw_transcript, list):
+                                raise ValueError("session checkpoint not found; transcript list is required to resume")
+                            resume_raw = message.get("resume")
+                            if isinstance(resume_raw, str) and len(resume_raw) > MAX_TEXT_PAYLOAD_LENGTH:
+                                raise ValueError("resume payload exceeds maximum allowed length")
+                            cfg_raw = message.get("session_config")
+                            cfg = SessionConfig.model_validate(cfg_raw) if isinstance(cfg_raw, dict) else None
+                            if cfg is not None:
+                                if cfg.target_duration_minutes not in {15, 20}:
+                                    raise ValueError("interview duration must be 15 or 20 minutes")
+                                cfg = cfg.model_copy(
+                                    update={"max_duration_minutes": cfg.target_duration_minutes}
+                                )
+                            validated_turns = [
+                                TranscriptTurn.model_validate(item) for item in raw_transcript
+                            ]
+                            raw_elapsed = message.get("elapsed_seconds")
+                            elapsed = (
+                                float(raw_elapsed)
+                                if isinstance(raw_elapsed, (int, float)) and not isinstance(raw_elapsed, bool)
+                                else None
+                            )
+                            restored = InterviewSession(adapt_resume(resume_raw), scoring_llm, config=cfg)
+                            restored.restore_state(
+                                question_number=raw_question_number,
+                                transcript=validated_turns,
+                                elapsed_seconds=elapsed,
+                            )
+                            session = restored
+                            interview_id = resume_interview_id
+                            active_sessions[interview_id] = (session, student_id)
+
+                        duration_task = asyncio.create_task(enforce_duration_limit(session))
+                        current_q_text = (
+                            session.questions[session.question_number - 1]
+                            if 1 <= session.question_number <= len(session.questions)
+                            else None
+                        )
+                        last_speaker = session.transcript[-1].speaker if session.transcript else None
+                        is_ready_to_finish = not session.has_more_questions and last_speaker == "student"
                         await websocket.send_json(
                             {
-                                "event": "ready_to_finish",
-                                "question_count": session.question_number,
+                                "event": "resumed",
+                                "interview_id": interview_id,
+                                "question_number": session.question_number,
+                                "total_questions": len(session.questions),
+                                "current_question": current_q_text,
+                                "ready_to_finish": is_ready_to_finish,
+                                "transcript": [
+                                    turn.model_dump(mode="json") for turn in session.transcript
+                                ],
                             }
                         )
+                        if session.question_number == 0:
+                            await send_next_question(session)
+                        elif is_ready_to_finish:
+                            await websocket.send_json(
+                                {
+                                    "event": "ready_to_finish",
+                                    "question_count": session.question_number,
+                                }
+                            )
 
-                elif event == "answer":
-                    if session is None:
-                        raise ValueError("send a start event before answering")
-                    text = message.get("text")
-                    if not isinstance(text, str):
-                        raise ValueError("answer.text must be a string")
-                    if len(text) > MAX_TEXT_PAYLOAD_LENGTH:
-                        raise ValueError("answer.text exceeds maximum allowed length")
-                    session.accept_answer(text)
-                    await _send_next_question(websocket, session, text_to_speech)
+                    elif event == "answer":
+                        if session is None:
+                            raise ValueError("send a start event before answering")
+                        text = message.get("text")
+                        if not isinstance(text, str):
+                            raise ValueError("answer.text must be a string")
+                        if len(text) > MAX_TEXT_PAYLOAD_LENGTH:
+                            raise ValueError("answer.text exceeds maximum allowed length")
+                        session.accept_answer(text)
+                        await send_next_question(session)
 
-                elif event == "audio_answer":
-                    if session is None:
-                        raise ValueError("send a start event before answering")
-                    audio = _decode_audio(message.get("audio_base64"))
-                    content_type = message.get("content_type", "audio/webm")
-                    if not isinstance(content_type, str):
-                        raise TypeError("content_type must be a string")
-                    text = await asyncio.to_thread(
-                        speech_to_text.transcribe,
-                        audio,
-                        content_type,
+                    elif event == "audio_answer":
+                        if session is None:
+                            raise ValueError("send a start event before answering")
+                        audio = _decode_audio(message.get("audio_base64"))
+                        content_type = message.get("content_type", "audio/webm")
+                        if not isinstance(content_type, str):
+                            raise TypeError("content_type must be a string")
+                        try:
+                            text = await asyncio.to_thread(
+                                speech_to_text.transcribe,
+                                audio,
+                                content_type,
+                            )
+                        except RECOVERABLE_PROVIDER_ERRORS as exc:
+                            detail = str(exc).strip() or "speech-to-text provider failed"
+                            await websocket.send_json(
+                                {
+                                    "event": "error",
+                                    "code": "stt_unavailable",
+                                    "recoverable": True,
+                                    "mode": "text",
+                                    "message": (
+                                        f"Speech-to-text failed ({detail}). "
+                                        "Continue answering in text mode."
+                                    ),
+                                }
+                            )
+                            continue
+                        if not isinstance(text, str) or not text.strip():
+                            await websocket.send_json(
+                                {
+                                    "event": "error",
+                                    "code": "stt_empty_transcript",
+                                    "recoverable": True,
+                                    "mode": "text",
+                                    "message": (
+                                        "Speech-to-text returned an empty transcript. "
+                                        "Retry audio or continue answering in text mode."
+                                    ),
+                                }
+                            )
+                            continue
+                        cleaned_text = text.strip()
+                        session.accept_answer(cleaned_text)
+                        await websocket.send_json({"event": "transcript", "text": cleaned_text})
+                        await send_next_question(session)
+
+                    elif event == "finish":
+                        if session is None:
+                            raise ValueError("send a start event before finishing")
+                        should_finish = True
+
+                    else:
+                        raise ValueError("event must be start, resume, answer, audio_answer, or finish")
+                except AuthenticationError:
+                    raise
+                except (TypeError, ValueError) as exc:
+                    await websocket.send_json(
+                        {
+                            "event": "error",
+                            "recoverable": True,
+                            "message": str(exc),
+                        }
                     )
-                    session.accept_answer(text)
-                    await websocket.send_json({"event": "transcript", "text": text})
-                    await _send_next_question(websocket, session, text_to_speech)
-                elif event == "finish":
-                    if session is None:
-                        raise ValueError("send a start event before finishing")
+                    continue
+
+                if should_finish:
                     await finalize_session("student_requested")
                     return
-                else:
-                    raise ValueError("event must be start, resume, answer, audio_answer, or finish")
         except WebSocketDisconnect:
-            if session is not None and interview_id and session.transcript:
+            if session is not None and interview_id and session.transcript and not finalized.is_set():
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(
                         session_persistence.save_transcript,
@@ -502,9 +579,29 @@ def create_app(
                         session.transcript,
                     )
             return
-        except (AuthenticationError, TypeError, ValueError, RuntimeError, OSError) as exc:
+        except (AuthenticationError, TypeError, ValueError, RuntimeError, OSError, TimeoutError) as exc:
+            if session is not None and interview_id and session.transcript and not finalized.is_set():
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        session_persistence.save_transcript,
+                        interview_id,
+                        session.transcript,
+                    )
+            is_auth_error = isinstance(exc, AuthenticationError)
+            payload: dict[str, object] = {
+                "event": "error",
+                "recoverable": False,
+                "message": str(exc),
+            }
+            if is_auth_error:
+                payload["code"] = "authentication_error"
             with contextlib.suppress(Exception):
-                await websocket.send_json({"event": "error", "message": str(exc)})
+                await websocket.send_json(payload)
+            await _safe_close_websocket(
+                websocket,
+                code=1008 if is_auth_error else 1011,
+                reason="Authentication failed" if is_auth_error else "Interview session error",
+            )
         finally:
             if duration_task and duration_task is not asyncio.current_task():
                 duration_task.cancel()
@@ -535,7 +632,9 @@ async def _send_next_question(
     websocket: WebSocket,
     session: InterviewSession,
     tts: TextToSpeech,
-) -> None:
+    *,
+    degraded_reason: str | None = None,
+) -> str | None:
     if not session.has_more_questions:
         await websocket.send_json(
             {
@@ -543,9 +642,15 @@ async def _send_next_question(
                 "question_count": session.question_number,
             }
         )
-        return
+        return degraded_reason
     question = session.next_question()
-    await _send_voice_event(websocket, "question", question, tts)
+    return await _send_voice_event(
+        websocket,
+        "question",
+        question,
+        tts,
+        degraded_reason=degraded_reason,
+    )
 
 
 async def _send_voice_event(
@@ -553,15 +658,70 @@ async def _send_voice_event(
     event: str,
     text: str,
     tts: TextToSpeech,
-) -> None:
-    audio = await asyncio.to_thread(tts.synthesize, text)
+    *,
+    degraded_reason: str | None = None,
+) -> str | None:
+    if degraded_reason is not None:
+        await websocket.send_json(
+            {
+                "event": event,
+                "text": text,
+                "audio_base64": None,
+                "audio_available": False,
+                "mode": "text",
+                "tts_error": degraded_reason,
+            }
+        )
+        return degraded_reason
+
+    try:
+        audio = await asyncio.to_thread(tts.synthesize, text)
+    except RECOVERABLE_PROVIDER_ERRORS as exc:
+        detail = str(exc).strip() or "Text-to-speech provider failed"
+        await websocket.send_json(
+            {
+                "event": event,
+                "text": text,
+                "audio_base64": None,
+                "audio_available": False,
+                "mode": "text",
+                "tts_error": detail,
+            }
+        )
+        return detail
+
+    if not isinstance(audio, (bytes, bytearray)) or len(audio) == 0:
+        detail = "Text-to-speech returned empty audio"
+        await websocket.send_json(
+            {
+                "event": event,
+                "text": text,
+                "audio_base64": None,
+                "audio_available": False,
+                "mode": "text",
+                "tts_error": detail,
+            }
+        )
+        return detail
+
     await websocket.send_json(
         {
             "event": event,
             "text": text,
-            "audio_base64": base64.b64encode(audio).decode("ascii"),
+            "audio_base64": base64.b64encode(bytes(audio)).decode("ascii"),
         }
     )
+    return None
+
+
+async def _safe_close_websocket(
+    websocket: WebSocket,
+    *,
+    code: int = 1011,
+    reason: str = "Interview session error",
+) -> None:
+    with contextlib.suppress(Exception):
+        await websocket.close(code=code, reason=reason)
 
 
 def _decode_audio(value: object) -> bytes:
