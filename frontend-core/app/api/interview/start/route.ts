@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { AccessToken, AgentDispatchClient, RoomServiceClient } from 'livekit-server-sdk';
 import { randomUUID } from 'crypto';
 
 import { createServerSessionClient } from '@/lib/supabase-session-server';
@@ -404,17 +404,43 @@ export async function POST(request: NextRequest) {
     let token = '';
     if (hasLiveKitConfig) {
       try {
+        const metadataJson = JSON.stringify(roomMetadata);
         roomService = new RoomServiceClient(wsUrl, rawApiKey, rawApiSecret);
         await roomService.createRoom({
           name: roomName,
-          metadata: JSON.stringify(roomMetadata),
+          metadata: metadataJson,
           emptyTimeout: 600,
           maxParticipants: 2,
         }).then(() => {
           roomCreated = true;
         }).catch((err: unknown) => {
-          console.warn('[Interview Start] createRoom non-fatal error:', err);
+          console.warn('[Interview Start] createRoom error:', err);
         });
+
+        if (mode === 'voice' && !roomCreated) {
+          await markSessionErrored();
+          return NextResponse.json(
+            { error: 'Unable to create LiveKit interview room. No credit was deducted.', code: 'ROOM_CREATE_FAILED' },
+            { status: 502 },
+          );
+        }
+
+        if (mode === 'voice') {
+          const agentName = process.env.MOCK_INTERVIEW_AGENT_NAME?.trim() || 'mock-interview';
+          try {
+            const dispatchClient = new AgentDispatchClient(wsUrl, rawApiKey, rawApiSecret);
+            await dispatchClient.createDispatch(roomName, agentName, {
+              metadata: metadataJson,
+            });
+          } catch (dispatchErr: unknown) {
+            console.error('[Interview Start] Worker dispatch error:', dispatchErr);
+            await markSessionErrored();
+            return NextResponse.json(
+              { error: 'LiveKit worker dispatch failed. No credit was deducted.', code: 'WORKER_DISPATCH_FAILED' },
+              { status: 502 },
+            );
+          }
+        }
 
         const at = new AccessToken(rawApiKey, rawApiSecret, {
           identity: `student_${user.id}`,

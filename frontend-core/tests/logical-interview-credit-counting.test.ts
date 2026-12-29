@@ -19,6 +19,7 @@ const hoisted = vi.hoisted(() => ({
   toJwt: vi.fn(),
   createRoom: vi.fn(),
   deleteRoom: vi.fn(),
+  createDispatch: vi.fn(),
 }));
 
 vi.mock('livekit-server-sdk', () => ({
@@ -29,6 +30,9 @@ vi.mock('livekit-server-sdk', () => ({
   RoomServiceClient: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.createRoom = hoisted.createRoom;
     this.deleteRoom = hoisted.deleteRoom;
+  }),
+  AgentDispatchClient: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
+    this.createDispatch = hoisted.createDispatch;
   }),
 }));
 
@@ -113,6 +117,7 @@ describe('Issue #12: consistent counting across start, token, edge function, and
     });
     hoisted.toJwt.mockResolvedValue('jwt-token-12');
     hoisted.createRoom.mockResolvedValue({});
+    hoisted.createDispatch.mockResolvedValue({});
     hoisted.deleteRoom.mockResolvedValue({});
   });
 

@@ -11,6 +11,7 @@ const hoisted = vi.hoisted(() => ({
   toJwt: vi.fn(),
   createRoom: vi.fn(),
   deleteRoom: vi.fn(),
+  createDispatch: vi.fn(),
 }));
 
 vi.mock('livekit-server-sdk', () => ({
@@ -21,6 +22,9 @@ vi.mock('livekit-server-sdk', () => ({
   RoomServiceClient: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.createRoom = hoisted.createRoom;
     this.deleteRoom = hoisted.deleteRoom;
+  }),
+  AgentDispatchClient: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
+    this.createDispatch = hoisted.createDispatch;
   }),
 }));
 
@@ -54,6 +58,7 @@ describe('Issue #13: atomic consume_interview_credit RPC, fail-closed handling, 
     });
     hoisted.toJwt.mockResolvedValue('jwt-valid-token');
     hoisted.createRoom.mockResolvedValue({});
+    hoisted.createDispatch.mockResolvedValue({});
     hoisted.deleteRoom.mockResolvedValue({});
   });
 

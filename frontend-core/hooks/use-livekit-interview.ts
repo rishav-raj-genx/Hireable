@@ -133,6 +133,9 @@ export interface UseLiveKitInterviewReturn {
   pendingDisputedFacts: DisputedFact[];
   results: LiveKitResultsPayload | null;
   error: string | null;
+  isBrowserFallback: boolean;
+  remoteAgentUnavailable: boolean;
+  fallbackNotice: string | null;
   currentCandidateAnswer: string;
   hasMoreQuestions: boolean;
   voiceLocale: string;
@@ -257,6 +260,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
   const [pendingDisputedFacts, setPendingDisputedFacts] = useState<DisputedFact[]>([]);
   const [results, setResults] = useState<LiveKitResultsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isBrowserFallback, setIsBrowserFallback] = useState(false);
+  const [remoteAgentUnavailable, setRemoteAgentUnavailable] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [currentCandidateAnswer, setCurrentCandidateAnswerState] = useState<string>('');
   const [speechRecognitionError, setSpeechRecognitionError] = useState<string | null>(null);
   const [isSpeechRecognitionSupported, setIsSpeechRecognitionSupported] = useState<boolean>(true);
@@ -798,6 +804,12 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
     if (!mountedRef.current || hasRemoteInterviewerRef.current) return;
     if (currentQuestionRef.current !== null) return;
 
+    setRemoteAgentUnavailable(true);
+    setIsBrowserFallback(true);
+    setFallbackNotice(
+      'Live AI interviewer is unavailable and did not join this room. Running in provisional browser fallback mode — results will be marked fallback/provisional and will not mark this interview completed or unlock Round 2.',
+    );
+
     const targetRole = optionsRef.current.targetRole || 'Software Engineer';
     const topics = optionsRef.current.topics || [];
     const plan = buildInterviewQuestionPlan(targetRole, topics);
@@ -835,6 +847,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
 
       // Remote agent is actively broadcasting, yield browser fallback
       hasRemoteInterviewerRef.current = true;
+      setRemoteAgentUnavailable(false);
+      setIsBrowserFallback(false);
+      setFallbackNotice(null);
       if (fallbackTimerRef.current) {
         clearTimeout(fallbackTimerRef.current);
         fallbackTimerRef.current = null;
@@ -941,6 +956,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
     // If a non-local participant joins, they may be the remote worker
     if (!participant.isLocal) {
       hasRemoteInterviewerRef.current = true;
+      setRemoteAgentUnavailable(false);
+      setIsBrowserFallback(false);
+      setFallbackNotice(null);
     }
   }, []);
 
@@ -1044,6 +1062,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
       setError(null);
       setIsAudioPlaybackBlocked(false);
       setResults(null);
+      setIsBrowserFallback(false);
+      setRemoteAgentUnavailable(false);
+      setFallbackNotice(null);
       setPendingDisputedFacts([]);
       isPausedRef.current = false;
       setIsPaused(false);
@@ -1361,7 +1382,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
           const targetRole = optionsRef.current.targetRole || 'Software Engineer';
           const compiled = compileInterviewResults(targetRole, transcriptsRef.current);
           setResults(compiled);
-          markRound1Completed(optionsRef.current.userId);
+          if (!compiled.isFallback && !compiled.isProvisional) {
+            markRound1Completed(optionsRef.current.userId);
+          }
           optionsRef.current.onResults?.(compiled);
         });
       }
@@ -1373,7 +1396,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
     const targetRole = optionsRef.current.targetRole || 'Software Engineer';
     const compiled = compileInterviewResults(targetRole, transcriptsRef.current);
     setResults(compiled);
-    markRound1Completed(optionsRef.current.userId);
+    if (!compiled.isFallback && !compiled.isProvisional) {
+      markRound1Completed(optionsRef.current.userId);
+    }
     return compiled;
   }, []);
 
@@ -1443,6 +1468,9 @@ export function useLiveKitInterview(options: UseLiveKitInterviewOptions = {}): U
     pendingDisputedFacts,
     results,
     error,
+    isBrowserFallback,
+    remoteAgentUnavailable,
+    fallbackNotice,
     currentCandidateAnswer,
     hasMoreQuestions,
     voiceLocale,

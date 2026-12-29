@@ -1686,92 +1686,81 @@ export function compileInterviewResults(
   targetRole: string,
   transcripts: LiveKitTranscriptEntry[]
 ): LiveKitResultsPayload {
-  const studentTurns = transcripts.filter((t) => t.speaker === 'student');
-  const wordCount = studentTurns.reduce((acc, curr) => acc + curr.text.split(/\s+/).length, 0);
-
-  // Derive scores based on response depth and engagement
-  const depthFactor = Math.min(1.0, Math.max(0.65, wordCount / 180));
-  const technicalScore = Math.min(95, Math.round(76 * depthFactor + 8));
-  const problemSolvingScore = Math.min(92, Math.round(72 * depthFactor + 10));
-  const communicationScore = Math.min(96, Math.round(78 * depthFactor + 12));
-  const systemDesignScore = Math.min(90, Math.round(70 * depthFactor + 10));
-
-  const finalScore = Math.round(
-    technicalScore * 0.4 +
-    problemSolvingScore * 0.25 +
-    communicationScore * 0.2 +
-    systemDesignScore * 0.15
+  const safeRole = targetRole.trim() || 'Target role';
+  const studentTurns = transcripts.filter(
+    (t) => t.speaker === 'student' && typeof t.text === 'string' && t.text.trim().length > 0
+  );
+  const wordCount = studentTurns.reduce(
+    (acc, curr) => acc + curr.text.trim().split(/\s+/).filter(Boolean).length,
+    0
   );
 
+  if (studentTurns.length === 0 || wordCount === 0) {
+    return {
+      overallReadinessDelta: 0,
+      finalScore: 0,
+      summary: `No candidate responses were recorded for this ${safeRole} session, so no evaluation score could be computed. This provisional fallback result does not reflect a live AI interviewer evaluation.`,
+      categoryScores: [],
+      suggestedFixes: [
+        {
+          title: 'Complete a live interviewer session',
+          location: 'Interview room',
+          recommendedChange:
+            'Confirm your microphone is active and speak at least one response when the live AI interviewer joins before ending the session.',
+        },
+      ],
+      transcript: transcripts,
+      timestamp: Date.now(),
+      evaluationMode: 'browser_voice_fallback',
+      rubricVersion: '2.0.0',
+      isFallback: true,
+      isProvisional: true,
+    };
+  }
+
+  // Provisional length-based estimate only; never present fallback output as a full AI rubric score.
+  const depthFactor = Math.min(1.0, Math.max(0.25, wordCount / 180));
+  const completenessScore = Math.min(75, Math.round(75 * depthFactor));
+  const detailScore = Math.min(70, Math.round(70 * depthFactor));
+  const finalScore = Math.round(completenessScore * 0.5 + detailScore * 0.5);
+
   return {
-    overallReadinessDelta: Math.round((finalScore - 60) * 0.25),
+    overallReadinessDelta: 0,
     finalScore,
-    summary: `Demonstrated solid conceptual command in ${targetRole} technical fundamentals. Exhibited structured problem-solving with articulate trade-off considerations across architectural and runtime aspects.`,
+    summary: `Provisional browser fallback estimate for ${safeRole}: captured ${studentTurns.length} candidate response${studentTurns.length === 1 ? '' : 's'} (${wordCount} word${wordCount === 1 ? '' : 's'}). A live AI interviewer did not evaluate these answers, so this result is provisional and does not unlock Round 2.`,
     categoryScores: [
       {
-        category: 'Technical Depth & Core Foundations',
-        score: technicalScore,
-        benchmark: 75,
-        strengths: [
-          'Clear grasp of component lifecycle and memory semantics',
-          'Accurate terminology regarding asynchronous execution',
-        ],
-        critiques: [
-          'Could expand on edge-case failure modes under high load',
-        ],
-      },
-      {
-        category: 'Problem Solving & Architecture',
-        score: problemSolvingScore,
+        category: 'Response Completeness (Provisional)',
+        score: completenessScore,
         benchmark: 70,
-        strengths: [
-          'Systematic breakdown of requirements',
-          'Good evaluation of O(N) complexity constraints',
-        ],
+        strengths: [],
         critiques: [
-          'Include concrete caching layer metrics in system design responses',
+          'Estimate is based only on captured response volume because the live AI evaluator did not run.',
         ],
       },
       {
-        category: 'Communication & Articulation',
-        score: communicationScore,
-        benchmark: 75,
-        strengths: [
-          'Professional, concise delivery',
-          'Logical progression from premise to conclusion',
-        ],
-        critiques: [
-          'Highlight specific production impact metrics from past projects',
-        ],
-      },
-      {
-        category: 'System Design & Scalability',
-        score: systemDesignScore,
+        category: 'Detail & Depth (Provisional)',
+        score: detailScore,
         benchmark: 70,
-        strengths: [
-          'Sound knowledge of decoupling and API contracts',
-        ],
+        strengths: [],
         critiques: [
-          'Consider database indexing trade-offs during schema design discussions',
+          'Retry when the live AI interviewer is connected for role-specific, evidence-grounded rubric feedback.',
         ],
       },
     ],
     suggestedFixes: [
       {
-        title: 'Deepen Distributed Systems Fundamentals',
-        location: 'Architectural Viva',
-        recommendedChange: 'Review idempotency patterns and distributed transaction strategies (Saga vs 2PC).',
-      },
-      {
-        title: 'Sharpen Concrete Metric Explanations',
-        location: 'Technical Responses',
-        recommendedChange: 'Frame answers using quantified benchmarks (e.g. p99 latency reduction, memory footprint savings).',
+        title: 'Re-run with the live AI interviewer',
+        location: 'Interview room',
+        recommendedChange:
+          'Browser fallback cannot grade domain accuracy or reasoning. Reconnect once the voice worker is available for a verified evaluation.',
       },
     ],
+    transcript: transcripts,
     timestamp: Date.now(),
-    evaluationMode: 'browser_voice_evaluator',
+    evaluationMode: 'browser_voice_fallback',
     rubricVersion: '2.0.0',
-    isFallback: false,
-    isProvisional: false,
+    isFallback: true,
+    isProvisional: true,
   };
 }

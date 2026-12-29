@@ -183,6 +183,29 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
     resultsPayload: LiveKitResultsPayload,
     transcriptTurns: LiveKitResultsPayload['transcript'],
   ) => {
+    const isFallbackOrProvisional = Boolean(
+      resultsPayload.isFallback || resultsPayload.isProvisional,
+    );
+    if (isFallbackOrProvisional) {
+      const hasStudentResponse = (transcriptTurns ?? []).some(
+        (turn) => turn.speaker === 'student' && typeof turn.text === 'string' && turn.text.trim().length > 0,
+      );
+      setUnsavedCompletion(null);
+      if (typeof window !== 'undefined' && user?.id) {
+        const resultStorageKey = buildInterviewResultStorageKey(user.id, id);
+        sessionStorage.setItem(resultStorageKey, JSON.stringify(resultsPayload));
+        localStorage.setItem(resultStorageKey, JSON.stringify(resultsPayload));
+      }
+      liveKitStore.setResults(resultsPayload, user?.id);
+      toast.warning(
+        hasStudentResponse
+          ? 'Live AI interviewer did not join. Saved as a provisional browser fallback preview — this session was not marked completed and does not unlock Round 2.'
+          : 'No live AI interviewer joined and no answer was spoken. This session was not marked completed.',
+      );
+      router.push(`/dashboard/interview/results/${id}`);
+      return;
+    }
+
     try {
       const response = await fetch('/api/interview/complete', {
         method: 'POST',
@@ -959,6 +982,24 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
           )}
         </CardContent>
       </Card>
+
+      {(livekit.isBrowserFallback || livekit.remoteAgentUnavailable) && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <p className="font-semibold text-amber-100">
+              Live AI interviewer unavailable — provisional browser fallback active
+            </p>
+            <p className="leading-relaxed text-amber-200/90">
+              {livekit.fallbackNotice ||
+                'No remote AI agent joined this room. Results from browser fallback are marked provisional and will not mark the session completed or unlock Round 2.'}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Interviewer Speaking Indicator */}
       <Card className="rounded-2xl border border-stone-800 bg-[#28201E] shadow-none">
