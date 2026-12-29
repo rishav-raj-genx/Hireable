@@ -819,11 +819,15 @@ function buildAnalysisFormData(
   docs: DownloadedDocuments,
   effectiveResumeText = '',
   effectiveLinkedinText = '',
+  effectiveTargetRole = '',
 ): FormData {
   const form = new FormData();
   form.append('github_username', effectiveGithubUsername);
   form.append('leetcode_url', effectiveLeetcodeUrl);
   form.append('force_refresh', String(forceRefresh));
+  if (effectiveTargetRole.trim()) {
+    form.append('target_role', effectiveTargetRole.trim());
+  }
   if (docs.resumeBlob) {
     const isResumeDocx = docs.validResumePath ? docs.validResumePath.toLowerCase().endsWith('.docx') : false;
     form.append('resume', docs.resumeBlob, isResumeDocx ? 'resume.docx' : 'resume.pdf');
@@ -1100,6 +1104,7 @@ interface StreamAnalyzeContext {
   effectiveLinkedinText: string;
   effectiveGithubUsername: string;
   effectiveLeetcodeUrl: string;
+  effectiveTargetRole: string;
   hasNonLeetcodeCodingUrl: boolean;
   forceRefresh: boolean;
 }
@@ -1131,6 +1136,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
     effectiveLinkedinText,
     effectiveGithubUsername,
     effectiveLeetcodeUrl,
+    effectiveTargetRole,
     hasNonLeetcodeCodingUrl,
     forceRefresh,
   } = ctx;
@@ -1259,6 +1265,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
           docs,
           effectiveResumeText,
           effectiveLinkedinText,
+          effectiveTargetRole,
         );
 
         const timeoutId = setTimeout(() => upstreamController.abort(), 60_000);
@@ -1297,6 +1304,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
                 docs,
                 effectiveResumeText,
                 effectiveLinkedinText,
+                effectiveTargetRole,
               ),
               timeoutMs: 60_000,
               maxRetries: 1,
@@ -2017,6 +2025,14 @@ export async function POST(request?: Request): Promise<NextResponse> {
           : (profile.linkedinText ?? '')
     ).trim();
 
+    const effectiveTargetRole = (
+      typeof bodyData?.targetRole === 'string'
+        ? bodyData.targetRole
+        : typeof bodyData?.target_role === 'string'
+          ? bodyData.target_role
+          : (profile.targetRole ?? '')
+    ).trim();
+
     const rawGithub = (typeof bodyData?.githubUsername === 'string' && bodyData.githubUsername)
       ? bodyData.githubUsername
       : (profile.githubUsername ?? '');
@@ -2049,6 +2065,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
         effectiveLinkedinText,
         effectiveGithubUsername,
         effectiveLeetcodeUrl,
+        effectiveTargetRole,
         hasNonLeetcodeCodingUrl,
         forceRefresh,
       });
@@ -2090,6 +2107,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
         },
         effectiveResumeText,
         effectiveLinkedinText,
+        effectiveTargetRole,
       );
       review = await serviceRequest(`${getProfileReviewBaseUrl()}/analyze-profile`, {
         method: 'POST',
@@ -2298,6 +2316,9 @@ export async function POST(request?: Request): Promise<NextResponse> {
         try {
           const linkedinForm = new FormData();
           linkedinForm.append('file', linkedinDownloadData, 'linkedin.pdf');
+          if (effectiveTargetRole) {
+            linkedinForm.append('target_role', effectiveTargetRole);
+          }
           const response = await serviceRequest(`${getProfileReviewBaseUrl()}/review/linkedin`, {
             method: 'POST',
             body: linkedinForm,

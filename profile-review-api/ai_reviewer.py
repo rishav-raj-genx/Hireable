@@ -157,17 +157,117 @@ class LinkedInReviewResult(BaseModel):
     cache_hit: bool = False
 
 
-_NON_ENGINEERING_ROLE_PATTERN = re.compile(
+RoleDomain = Literal[
+    "engineering",
+    "accounting_finance",
+    "hr",
+    "business_ops",
+    "creative_product",
+    "unspecified",
+]
+
+_ENGINEERING_ROLE_PATTERN = re.compile(
     r"\b("
-    r"product\s+manager|pm\b|project\s+manager|program\s+manager|"
-    r"designer|ux|ui/ux|graphic|brand|illustrator|copywriter|content|"
-    r"marketing|growth|seo|social\s+media|sales|account\s+executive|sdr|bdr|"
-    r"business\s+analyst|operations|ops\b|supply\s+chain|hr\b|human\s+resources|"
-    r"recruiter|talent|finance|accounting|financial\s+analyst|consultant|"
-    r"legal|communications|pr\b|teacher|educator|writer|editor"
+    r"software\s+engineer|software\s+developer|swe\b|sde\b|"
+    r"backend|front[- ]?end|full[- ]?stack|devops|sre\b|site\s+reliability|"
+    r"cloud\s+engineer|platform\s+engineer|ml\s+engineer|machine\s+learning\s+engineer|"
+    r"ai\s+engineer|data\s+engineer|mobile\s+developer|ios\s+developer|android\s+developer|"
+    r"embedded|firmware|systems?\s+engineer|security\s+engineer|qa\s+engineer|"
+    r"test\s+engineer|automation\s+engineer|web\s+developer|blockchain|game\s+developer|"
+    r"programmer|coder|engineering\s+manager"
     r")\b",
     re.IGNORECASE,
 )
+
+_ACCOUNTING_FINANCE_ROLE_PATTERN = re.compile(
+    r"\b("
+    r"b\.?\s*com|m\.?\s*com|commerce|accounts?|accountant|accounting|"
+    r"bookkeep(?:ing|er)|tax(?:ation)?|audit(?:or|ing)?|gst\b|tds\b|payroll|"
+    r"billing|finance|financial|banking|banker|treasury|chartered\s+accountant|"
+    r"cpa\b|cma\b|cfa\b|insurance|actuar(?:y|ial)|investment|equity\s+research"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_HR_ROLE_PATTERN = re.compile(
+    r"\b("
+    r"hr\b|hris\b|human\s+resources?|recruiter|recruiting|recruitment|"
+    r"talent(?:\s+acquisition)?|people\s+ops|people\s+operations|"
+    r"onboarding|employee\s+relations|compensation|benefits"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_CREATIVE_PRODUCT_ROLE_PATTERN = re.compile(
+    r"\b("
+    r"product\s+manager|pm\b|project\s+manager|program\s+manager|"
+    r"designer|ux\b|ui/ux|graphic|brand|illustrator|copywriter|content|"
+    r"writer|editor|journalist|communications|pr\b"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_BUSINESS_OPS_ROLE_PATTERN = re.compile(
+    r"\b("
+    r"marketing|growth|seo\b|social\s+media|sales|account\s+executive|account\s+manager|"
+    r"sdr\b|bdr\b|business\s+analyst|operations|ops\b|supply\s+chain|logistics|"
+    r"procurement|purchasing|retail|merchandising|hospitality|customer\s+success|"
+    r"customer\s+support|consultant|legal|paralegal|compliance|lawyer|attorney|"
+    r"company\s+secretary|bba\b|mba\b|economics?|economist|teacher|educator|"
+    r"professor|lecturer|trainer|tutor|nurse|nursing|pharmacist|healthcare|"
+    r"counselor|social\s+work"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_ENG_TEXT_SIGNALS_RE = re.compile(
+    r"\b("
+    r"github\.com|leetcode\.com|gitlab\.com|react|next\.js|typescript|javascript|"
+    r"python|kubernetes|docker|postgres(?:ql)?|node(?:\.js)?|c\+\+|java\b|"
+    r"software\s+engineer|full[- ]?stack|backend|front[- ]?end|devops|"
+    r"computer\s+science|b\.?\s*tech|b\.?\s*e\b|bca\b|mca\b|microservices|algorithms"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_ACCOUNTING_TEXT_SIGNALS_RE = re.compile(
+    r"\b("
+    r"b\.?\s*com|m\.?\s*com|commerce|tally(?:\s+prime)?|gst\b|tds\b|bookkeeping|"
+    r"reconciliation|accounts?\s+(?:payable|receivable|intern|executive|assistant)|"
+    r"invoices?|vouchers?|general\s+ledger|balance\s+sheet|profit\s+and\s+loss|"
+    r"financial\s+(?:reporting|statements?|accounting|analysis)|audit(?:ing|or)?|"
+    r"tax(?:ation)?|chartered\s+accountant|zoho\s+books|quickbooks|ind\s+as|gaap|ifrs"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_HR_TEXT_SIGNALS_RE = re.compile(
+    r"\b("
+    r"human\s+resources?|hr\b|hris\b|recruitment|recruiting|talent\s+acquisition|"
+    r"candidate\s+screening|onboarding|payroll|employee\s+relations|workday|"
+    r"zoho\s+people|keka|bamboohr|job\s+descriptions?|interviews?\s+scheduled"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_BUSINESS_OPS_TEXT_SIGNALS_RE = re.compile(
+    r"\b("
+    r"marketing|campaigns?|seo\b|social\s+media|sales\s+pipeline|crm\b|salesforce|"
+    r"hubspot|supply\s+chain|procurement|inventory|logistics|vendor\s+management|"
+    r"customer\s+(?:success|support)|figma|wireframing|user\s+research|copywriting|"
+    r"product\s+roadmap|bba\b|mba\b|operations\s+(?:intern|executive|associate|manager)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_DOMAIN_LABELS: dict[RoleDomain, str] = {
+    "engineering": "software engineering",
+    "accounting_finance": "accounting and finance",
+    "hr": "human resources",
+    "business_ops": "business and operations",
+    "creative_product": "product, design, and communications",
+    "unspecified": "target role",
+}
 
 _CODE_EXTENSION_SET = {
     ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".c", ".cpp",
@@ -175,14 +275,45 @@ _CODE_EXTENSION_SET = {
 }
 
 
+def _classify_role_domain(target_role: Optional[str], text: str = "") -> RoleDomain:
+    role_text = target_role.strip() if isinstance(target_role, str) else ""
+    if role_text:
+        if _HR_ROLE_PATTERN.search(role_text):
+            return "hr"
+        if _ACCOUNTING_FINANCE_ROLE_PATTERN.search(role_text):
+            return "accounting_finance" if not _ENGINEERING_ROLE_PATTERN.search(role_text) else "engineering"
+        if _CREATIVE_PRODUCT_ROLE_PATTERN.search(role_text):
+            return "creative_product"
+        if _BUSINESS_OPS_ROLE_PATTERN.search(role_text):
+            return "business_ops" if not _ENGINEERING_ROLE_PATTERN.search(role_text) else "engineering"
+        if _ENGINEERING_ROLE_PATTERN.search(role_text):
+            return "engineering"
+
+    if text.strip():
+        eng_hits = len(set(m.group(0).lower() for m in _ENG_TEXT_SIGNALS_RE.finditer(text)))
+        acc_hits = len(set(m.group(0).lower() for m in _ACCOUNTING_TEXT_SIGNALS_RE.finditer(text)))
+        hr_hits = len(set(m.group(0).lower() for m in _HR_TEXT_SIGNALS_RE.finditer(text)))
+        biz_hits = len(set(m.group(0).lower() for m in _BUSINESS_OPS_TEXT_SIGNALS_RE.finditer(text)))
+
+        if acc_hits >= 2 and acc_hits > eng_hits:
+            return "accounting_finance"
+        if hr_hits >= 2 and hr_hits > eng_hits:
+            return "hr"
+        if biz_hits >= 2 and biz_hits > eng_hits:
+            return "business_ops"
+        if eng_hits >= 2:
+            return "engineering"
+
+    return "unspecified"
+
+
 def _normalize_target_role(target_role: Optional[str]) -> str:
-    return target_role.strip() if isinstance(target_role, str) and target_role.strip() else "Software Engineer"
+    return target_role.strip() if isinstance(target_role, str) and target_role.strip() else "target role"
 
 
-def _is_non_engineering_role(target_role: Optional[str]) -> bool:
-    if not isinstance(target_role, str) or not target_role.strip():
-        return False
-    return bool(_NON_ENGINEERING_ROLE_PATTERN.search(target_role))
+def _is_non_engineering_role(target_role: Optional[str], text: str = "") -> bool:
+    domain = _classify_role_domain(target_role, text)
+    return domain not in {"engineering", "unspecified"}
 
 
 def _is_non_code_portfolio(repositories: list[object], target_role: Optional[str] = None) -> bool:
@@ -350,23 +481,43 @@ def _invoke_structured[SchemaType: BaseModel](
 
 ACTION_VERBS = {
     "achieved",
+    "analyzed",
+    "audited",
     "automated",
     "built",
+    "conducted",
+    "coordinated",
     "created",
     "delivered",
     "designed",
     "developed",
+    "filed",
+    "forecasted",
     "implemented",
     "improved",
     "increased",
     "launched",
     "led",
+    "maintained",
     "managed",
+    "negotiated",
+    "onboarded",
     "optimized",
+    "prepared",
+    "presented",
+    "processed",
+    "reconciled",
+    "recruited",
     "reduced",
     "resolved",
     "scaled",
+    "screened",
     "shipped",
+    "shortened",
+    "streamlined",
+    "supervised",
+    "trained",
+    "verified",
 }
 
 COMMON_MISSPELLINGS = {
@@ -457,6 +608,107 @@ ATS_CORE_KEYWORDS = {
     "ci/cd", "rest", "graphql", "system design", "algorithms", "microservices"
 }
 
+DOMAIN_ATS_KEYWORDS: dict[RoleDomain, set[str]] = {
+    "engineering": ATS_CORE_KEYWORDS,
+    "accounting_finance": {
+        "tally", "tally prime", "gst", "tds", "excel", "ms excel", "vlookup", "pivot",
+        "bookkeeping", "reconciliation", "bank reconciliation", "accounts payable",
+        "accounts receivable", "general ledger", "ledger", "balance sheet",
+        "profit and loss", "p&l", "financial reporting", "financial modeling",
+        "financial analysis", "audit", "auditing", "tax", "taxation", "income tax",
+        "payroll", "invoice", "invoicing", "billing", "sap", "zoho", "zoho books",
+        "quickbooks", "erp", "budgeting", "forecasting", "cash flow", "compliance",
+        "gaap", "ifrs", "ind as", "sql", "power bi", "tableau",
+    },
+    "hr": {
+        "recruitment", "recruiting", "talent acquisition", "sourcing", "screening",
+        "interviewing", "onboarding", "offboarding", "payroll", "hris", "ats",
+        "employee relations", "performance management", "compensation", "benefits",
+        "compliance", "labor law", "labour law", "training", "learning and development",
+        "l&d", "engagement", "retention", "workday", "bamboohr", "keka", "zoho people",
+        "excel", "linkedin recruiter", "job description", "headcount",
+    },
+    "business_ops": {
+        "excel", "power bi", "tableau", "sql", "crm", "salesforce", "hubspot",
+        "analytics", "google analytics", "seo", "sem", "campaign", "social media",
+        "market research", "lead generation", "pipeline", "negotiation", "stakeholder",
+        "operations", "supply chain", "procurement", "inventory", "logistics",
+        "vendor management", "kpi", "reporting", "process improvement",
+        "project management", "budgeting", "forecasting", "presentation", "powerpoint",
+    },
+    "creative_product": {
+        "figma", "canva", "notion", "jira", "roadmap", "user research", "wireframing",
+        "prototyping", "product management", "content", "copywriting", "editing",
+        "seo", "analytics", "campaign", "social media", "stakeholder", "storytelling",
+        "brand", "presentation", "design systems", "usability testing", "ab testing",
+    },
+    "unspecified": {
+        "excel", "powerpoint", "google sheets", "presentation", "reporting", "analytics",
+        "research", "stakeholder", "coordination", "communication", "budget", "compliance",
+        "crm", "operations", "project management", "process improvement", "documentation",
+        "scheduling", "customer", "vendor", "audit", "reconciliation", "recruitment",
+        "onboarding", "campaign", "figma", "notion", "sql", "tableau", "power bi",
+    },
+}
+
+DOMAIN_TOOL_KEYWORDS: dict[RoleDomain, tuple[str, ...]] = {
+    "engineering": ("react", "next.js", "python", "typescript", "postgres", "node", "docker", "api"),
+    "accounting_finance": (
+        "tally", "gst", "tds", "excel", "bookkeeping", "reconciliation", "payroll",
+        "invoice", "sap", "zoho", "quickbooks", "erp", "audit", "ledger", "power bi", "sql",
+    ),
+    "hr": (
+        "recruitment", "onboarding", "hris", "payroll", "screening", "sourcing",
+        "workday", "keka", "zoho people", "bamboohr", "excel", "employee relations", "ats",
+    ),
+    "business_ops": (
+        "excel", "sql", "tableau", "power bi", "crm", "salesforce", "hubspot",
+        "analytics", "campaign", "seo", "logistics", "procurement", "inventory", "operations",
+    ),
+    "creative_product": (
+        "figma", "canva", "notion", "jira", "roadmap", "user research", "wireframing",
+        "prototyping", "copywriting", "content", "campaign", "seo", "analytics",
+    ),
+    "unspecified": (
+        "excel", "powerpoint", "google sheets", "tally", "gst", "figma", "sql",
+        "tableau", "power bi", "crm", "notion", "analytics", "reporting", "reconciliation",
+        "recruitment", "onboarding", "campaign", "roadmap", "research", "audit",
+    ),
+}
+
+_DOMAIN_KEYWORD_EXAMPLES: dict[RoleDomain, str] = {
+    "accounting_finance": "Tally, GST, TDS, reconciliation, Excel, financial reporting",
+    "hr": "recruitment, onboarding, HRIS, payroll, screening, employee relations",
+    "business_ops": "Excel, CRM, reporting, analytics, operations, stakeholder management",
+    "creative_product": "Figma, user research, roadmap, content strategy, analytics, prototyping",
+    "unspecified": "core tools, workflows, and domain skills relevant to your target role",
+}
+
+_QUANTIFIABLE_METRICS_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*%"
+    r"|\b\d+(?:\.\d+)?x\b"
+    r"|(?:(?<![a-z])(?:rs\.?|inr|usd|eur|gbp)|[$€£₹])\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|l|lakh|lakhs|cr|crore|crores|m|million|billion))?\b"
+    r"|\b\d[\d,]*(?:\.\d+)?\+?\s*(?:"
+    r"users?|req(?:uests)?|rps|qps|ms|seconds?|minutes?|hours?|days?|weeks?|months?|"
+    r"k|m|million|billion|lakh|lakhs|crore|crores|"
+    r"clients?|sessions?|tps|leads?|conversions?|campaigns?|"
+    r"invoices?|vouchers?|bills?|receipts?|entries|entry|ledgers?|accounts?|reconciliations?|"
+    r"transactions?|orders?|payments?|filings?|returns?|audits?|reports?|statements?|"
+    r"vendors?|suppliers?|receivables?|payables?|discrepancies|savings?|budgets?|"
+    r"candidates?|applicants?|resumes?|hires?|interviews?|employees?|staff|associates?|"
+    r"students?|tickets?|queries|query|calls?|emails?|deals?|customers?|branches|branch|"
+    r"stores?|teams?|members?|events?|participants?|attendees?|projects?|deliverables?|"
+    r"records?|files?|documents?|sheets?|batches|batch|shipments?|units?|errors?|defects?|issues?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _match_ats_keyword(keyword: str, normalized_text: str) -> bool:
+    if len(keyword) <= 3 or keyword in {"hr", "pm", "pr", "gst", "tds", "erp", "sap", "crm", "seo", "sem", "ats", "kpi", "sql", "aws", "gcp", "git", "l&d", "p&l"}:
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])", normalized_text))
+    return keyword in normalized_text
+
 
 def _extract_verbatim_passage(
     text: str,
@@ -531,13 +783,19 @@ def _static_resume_review(
     *,
     is_pasted_text: bool = False,
 ) -> ReviewResult:
-    role_label = _normalize_target_role(target_role)
-    is_non_eng = _is_non_engineering_role(target_role)
+    role_missing = not (isinstance(target_role, str) and target_role.strip())
+    domain = _classify_role_domain(target_role, text)
+    is_eng = domain == "engineering"
+    role_label = (
+        target_role.strip()
+        if isinstance(target_role, str) and target_role.strip()
+        else _DOMAIN_LABELS[domain]
+    )
     normalized = text.lower()
     words = re.findall(r"[a-zA-Z']+", normalized)
     section_matches = sum(
         heading in normalized
-        for heading in ("experience", "education", "skills", "projects")
+        for heading in ("experience", "education", "skills", "projects", "internship")
     )
     unusual_character_count = sum(
         not (character.isprintable() or character in "\n\t") for character in text
@@ -549,29 +807,28 @@ def _static_resume_review(
 
     # 1. Coding / Portfolio Links Check
     link_pattern = (
-        r"(behance\.net|dribbble\.com|notion\.site|figma\.com|linkedin\.com|github\.com|portfolio|medium\.com)"
-        if is_non_eng
-        else r"(github\.com|leetcode\.com|gitlab\.com|portfolio)"
+        r"(github\.com|leetcode\.com|gitlab\.com|portfolio)"
+        if is_eng
+        else r"(linkedin\.com|behance\.net|dribbble\.com|notion\.site|figma\.com|github\.com|portfolio|medium\.com)"
     )
     has_links = bool(re.search(link_pattern, normalized))
 
-    # 2. Quantifiable Metrics Check (e.g., "Increased speed by 20%", "500 req/sec", "$12K")
-    has_metrics = bool(re.search(
-        r"\b\d+(?:\.\d+)?%|\b\d+x\b|\b\d+[\s]*(?:users|req(?:uests)?|rps|qps|ms|seconds|minutes|k|m|million|billion|clients|sessions|tps|leads|conversions|campaigns|hours)\b|\$\d+",
-        normalized
-    ))
+    # 2. Quantifiable Metrics Check (supports %, multipliers, INR/USD/EUR/GBP currency, and role-relevant counts/timeframes)
+    has_metrics = bool(_QUANTIFIABLE_METRICS_RE.search(text))
 
-    # 3. Project Stack, Impact, and Links Check
-    project_keywords = (
-        ("figma", "sql", "excel", "tableau", "analytics", "campaign", "roadmap", "research", "growth", "crm", "notion")
-        if is_non_eng
-        else ("react", "next.js", "python", "typescript", "postgres", "node", "docker", "api")
+    # 3. Project / Applied Experience Tools & Impact Check
+    project_keywords = DOMAIN_TOOL_KEYWORDS[domain]
+    has_tech_keywords = any(_match_ats_keyword(kw, normalized) for kw in project_keywords)
+    has_applied_section = (
+        "project" in normalized
+        if is_eng
+        else any(sec in normalized for sec in ("project", "experience", "internship"))
     )
-    has_tech_keywords = any(kw in normalized for kw in project_keywords)
-    has_project_stack = "project" in normalized and has_tech_keywords and has_metrics
+    has_project_stack = has_applied_section and has_tech_keywords and has_metrics
 
-    # 4. ATS Keywords Check
-    ats_matches = sum(kw in normalized for kw in ATS_CORE_KEYWORDS)
+    # 4. Role-Specific ATS Keywords Check
+    domain_keywords = DOMAIN_ATS_KEYWORDS[domain]
+    ats_matches = sum(_match_ats_keyword(kw, normalized) for kw in domain_keywords)
     has_ats_keywords = ats_matches >= 3
 
     # 5. Generic Summary Check
@@ -609,18 +866,28 @@ def _static_resume_review(
             retest=retest_resume,
         ))
 
+    if role_missing and domain == "unspecified":
+        fixes.append(
+            "[Target Role Missing] No target role was set, so role-agnostic criteria were used. Set your target role in Profile for tailored keyword feedback."
+        )
+
     # Ruthless Cap: If bullet points lack quantifiable metrics, cap score at 60/100
     if not has_metrics:
         metric_quote = _extract_verbatim_passage(
             text,
-            re.compile(r"\b(worked on|responsible for|helped|built|made|improved|developed|created|managed)\b", re.IGNORECASE),
+            re.compile(r"\b(worked on|responsible for|helped|built|made|improved|developed|created|managed|handled|assisted|processed)\b", re.IGNORECASE),
         ) or _extract_verbatim_passage(text, prefer_body_line=True)
-        cap_fix = "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Add your real measurable outcomes without inventing numbers (e.g., '<Action verb> <what you changed>, achieving [your real metric: %, time saved, or user count]')."
+        metric_examples = (
+            "%, time saved, latency, or user count"
+            if is_eng
+            else "count, ₹/$, %, or time saved"
+        )
+        cap_fix = f"[Score Capped at 60/100] Bullet points lack quantifiable metrics. Add your real measurable outcomes without inventing numbers (e.g., '<Action verb> <what you handled>, achieving [your real metric: {metric_examples}]')."
         fixes.insert(0, cap_fix)
         findings.append(ReviewFinding(
             path="resume:experience",
             quoted_passage=metric_quote,
-            evidence="0 quantifiable metrics (%, x, counts, latency, or currency values) matched in resume text.",
+            evidence="0 quantifiable metrics (%, x, counts, timeframes, or currency values) matched in resume text.",
             why_it_matters=f"{role_label} hiring managers screen for measurable outcomes to distinguish ownership from task lists.",
             fix="Edit bullets to include real scale, delta, or timeframe placeholders (e.g., '[replace with your real % or count]') — do not fabricate metrics.",
             retest=retest_resume,
@@ -688,59 +955,75 @@ def _static_resume_review(
     if not has_links:
         header_quote = _extract_verbatim_passage(text)
         link_fix = (
-            "Add prominent clickable portfolio, case-study, or LinkedIn URLs to your contact header."
-            if is_non_eng
-            else "Add prominent clickable GitHub and LeetCode/coding profile URLs to your contact header."
+            "Add prominent clickable GitHub and LeetCode/coding profile URLs to your contact header."
+            if is_eng
+            else "Add a clickable LinkedIn profile URL (and portfolio or work-sample link if relevant) to your contact header."
         )
         fixes.append(link_fix)
         findings.append(ReviewFinding(
             path="resume:header",
             quoted_passage=header_quote,
             evidence=(
-                "No portfolio, case-study, or LinkedIn URL detected in resume text."
-                if is_non_eng
-                else "No github.com, leetcode.com, gitlab.com, or portfolio URL detected in resume text."
+                "No github.com, leetcode.com, gitlab.com, or portfolio URL detected in resume text."
+                if is_eng
+                else "No LinkedIn, portfolio, or work-sample URL detected in resume text."
             ),
             why_it_matters=f"Recruiters reviewing {role_label} candidates expect verifiable external work samples in the header.",
             fix=link_fix,
             retest=retest_resume,
         ))
     if not has_project_stack:
-        project_quote = _extract_verbatim_passage(text, re.compile(r"\bprojects?\b", re.IGNORECASE))
+        project_quote = _extract_verbatim_passage(
+            text,
+            re.compile(r"\b(projects?|experience|internships?)\b", re.IGNORECASE),
+        )
         proj_fix = (
-            "Detail tools used, measurable outcomes, and case-study or live links for each project (use your real results only)."
-            if is_non_eng
-            else "Detail technologies used, real measurable impact (placeholders OK while drafting), and repository/live demo links for each project."
+            "Detail technologies used, real measurable impact (placeholders OK while drafting), and repository/live demo links for each project."
+            if is_eng
+            else "Detail tools used and measurable outcomes in your experience, internships, or projects (use your real results only)."
         )
         fixes.append(proj_fix)
         findings.append(ReviewFinding(
-            path="resume:projects",
+            path="resume:projects" if is_eng else "resume:experience",
             quoted_passage=project_quote,
-            evidence=f"has_project_section={'project' in normalized}, matched_tools={has_tech_keywords}, has_metrics={has_metrics}.",
-            why_it_matters=f"Hiring teams for {role_label} roles evaluate applied depth and measurable outcomes in project entries.",
+            evidence=f"has_applied_section={has_applied_section}, matched_tools={has_tech_keywords}, has_metrics={has_metrics}.",
+            why_it_matters=f"Hiring teams for {role_label} roles evaluate applied depth and measurable outcomes in practical work entries.",
             fix=proj_fix,
             retest=retest_resume,
         ))
     if has_generic_summary:
         summary_quote = _extract_verbatim_passage(text, generic_summary_re)
-        fixes.append("Deducted points for generic summary. Remove clichés like 'hardworking student' or 'seeking an entry-level role' and replace with a targeted technical skills profile.")
+        summary_fix = (
+            "Deducted points for generic summary. Remove clichés like 'hardworking student' or 'seeking an entry-level role' and replace with a targeted technical skills profile."
+            if is_eng
+            else f"Deducted points for generic summary. Remove clichés like 'hardworking student' or 'seeking an entry-level role' and replace with a concise summary focused on your {role_label} skills and real outcomes."
+        )
+        fixes.append(summary_fix)
         findings.append(ReviewFinding(
             path="resume:summary",
             quoted_passage=summary_quote,
             evidence="Detected cliché summary phrasing (e.g., 'seeking an entry-level', 'hardworking individual', 'quick learner').",
             why_it_matters=f"Generic openers waste prime top-of-page space without signaling {role_label} fit.",
-            fix=f"Replace that line with 1-2 factual sentences stating your {role_label} focus, actual tools used, and one real project outcome.",
+            fix=f"Replace that line with 1-2 factual sentences stating your {role_label} focus, actual tools used, and one real outcome.",
             retest=retest_resume,
         ))
-    if not has_ats_keywords and not is_non_eng:
+    if not has_ats_keywords and domain != "unspecified":
         skills_quote = _extract_verbatim_passage(text, re.compile(r"\bskills?\b", re.IGNORECASE))
-        fixes.append("Missing core ATS keywords for software engineering. Ensure industry-standard skills (languages, databases, frameworks, CI/CD) you actually use are listed in a Skills section.")
+        if is_eng:
+            ats_fix = "Missing core ATS keywords for software engineering. Ensure industry-standard skills (languages, databases, frameworks, CI/CD) you actually use are listed in a Skills section."
+            ats_finding_fix = "Add an explicit Skills section listing only languages, frameworks, databases, and tooling you have genuinely used."
+        else:
+            examples = _DOMAIN_KEYWORD_EXAMPLES[domain]
+            domain_name = _DOMAIN_LABELS[domain]
+            ats_fix = f"Missing core ATS keywords for {domain_name} (e.g., {examples}). Ensure skills and tools you actually use are listed in a Skills section."
+            ats_finding_fix = f"Add an explicit Skills section listing genuine {domain_name} tools and practices you have used (e.g., {examples})."
+        fixes.append(ats_fix)
         findings.append(ReviewFinding(
             path="resume:skills",
             quoted_passage=skills_quote,
-            evidence=f"Matched {ats_matches}/3 minimum core technical ATS keywords in resume text.",
-            why_it_matters=f"ATS keyword matching filters {role_label} resumes missing core stack terminology.",
-            fix="Add an explicit Skills section listing only languages, frameworks, databases, and tooling you have genuinely used.",
+            evidence=f"Matched {ats_matches}/3 minimum core {role_label} ATS keywords in resume text.",
+            why_it_matters=f"ATS keyword matching filters {role_label} resumes missing core role terminology.",
+            fix=ats_finding_fix,
             retest=retest_resume,
         ))
     if not has_clean_layout and not has_narrow_margins:
@@ -824,7 +1107,13 @@ def evaluate_text(
     *,
     is_pasted_text: bool = False,
 ) -> ReviewResult:
-    role_label = _normalize_target_role(target_role)
+    domain = _classify_role_domain(target_role, text)
+    is_eng = domain == "engineering"
+    role_label = (
+        target_role.strip()
+        if isinstance(target_role, str) and target_role.strip()
+        else _DOMAIN_LABELS[domain]
+    )
     static_review = _static_resume_review(
         text,
         page_count,
@@ -835,12 +1124,9 @@ def evaluate_text(
     if get_provider_sequence() == ["static"]:
         return static_review
 
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            (
-                "system",
-                """You are a Principal Technical Recruiter and FAANG Hiring Manager conducting a ruthless ATS and resume audit.
-Evaluate the candidate's resume strictly against top-tier engineering standards:
+    if is_eng:
+        system_prompt = """You are a Principal Technical Recruiter and Engineering Hiring Manager conducting a strict ATS and resume audit for target_role: {target_role}.
+Evaluate the candidate's resume against top-tier engineering standards:
 1. QUANTIFIABLE METRICS (MANDATORY CAP AT 60):
    - Bullet points MUST contain quantifiable metrics (e.g., "Increased speed by 20%", "Decreased p99 latency by 35%", "Scaled throughput to 10k RPS").
    - If bullet points lack quantifiable metrics or rely on generic statements (e.g. "Made it faster", "Helped team"), YOU MUST CAP THE SCORE AT 60/100 and set has_quantifiable_metrics=False.
@@ -852,11 +1138,29 @@ Evaluate the candidate's resume strictly against top-tier engineering standards:
 7. SPELLING & GRAMMAR: Zero tolerance for typos in technical terms or grammar slips.
 8. QUOTED PASSAGES & TRUTHFUL EDITS: For each finding, copy an exact verbatim excerpt from the resume into quoted_passage (null if missing/uninspected). Never invent facts or metrics; use placeholders like [your real metric] when suggesting edits. Remind candidates re-checking is free.
 
-Provide actionable, high-standard recommendations in specific_fixes, quoted_advice, and findings. Return only the ReviewResult schema.""",
-            ),
+Provide actionable, high-standard recommendations in specific_fixes, quoted_advice, and findings. Return only the ReviewResult schema."""
+    else:
+        system_prompt = """You are a Senior Recruiter conducting a fair, role-relevant ATS and resume audit for target_role: {target_role} (domain: {role_domain}).
+Never assume software engineering standards, coding profiles, or SWE keywords unless the candidate is applying for software engineering:
+1. QUANTIFIABLE METRICS (MANDATORY CAP AT 60):
+   - Recognize domain-appropriate and regional metrics including counts (e.g., "450 invoices", "25 candidates"), Indian/international currencies (e.g., "Rs. 1,20,000", "₹50,000", "$12K"), timeframes (e.g., "3 days"), percentages, and multipliers.
+   - Only cap the score at 60/100 and set has_quantifiable_metrics=False if bullet points truly lack quantifiable outcomes.
+2. ROLE-RELEVANT ATS KEYWORDS & GENERIC SUMMARIES: Check skills and tools relevant to {target_role} (for example Tally/GST/TDS/reconciliation/Excel for accounting & finance; recruitment/onboarding/HRIS/payroll for HR). Never penalize missing React/Docker/LeetCode/GitHub keywords. Deduct for generic cliché summaries. Set has_ats_keywords.
+3. PAGE COUNT: Prefer one page for early career/students. Cap at 75 if > 1 page (skip page penalty if submitted as pasted plain text with page_count=0).
+4. EXTERNAL LINKS: Check for LinkedIn or relevant portfolio/work-sample URLs in has_coding_profile_links. Do NOT require or penalize missing GitHub or LeetCode URLs.
+5. APPLIED EXPERIENCE & IMPACT: Evaluate tools used and real measurable outcomes across Experience, Internships, or Projects in has_project_stack_and_impact. Do NOT ask for code repositories or live app deployments.
+6. VISUAL LAYOUT & ATS COMPLIANCE: Single-column, no multi-column tables/graphics that break ATS parsers. Set has_clean_visual_layout.
+7. SPELLING & GRAMMAR: Flag genuine spelling, punctuation, and grammar slips.
+8. QUOTED PASSAGES & TRUTHFUL EDITS: For each finding, copy an exact verbatim excerpt from the resume into quoted_passage (null if missing/uninspected). Never invent facts, tools, titles, or metrics; use placeholders like [your real metric] when suggesting edits. Remind candidates re-checking is free.
+
+Provide actionable, role-relevant recommendations in specific_fixes, quoted_advice, and findings. Return only the ReviewResult schema."""
+
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", system_prompt),
             (
                 "human",
-                "Verified PDF page_count: {page_count}\nInput source: {source_type}\nLayout geometry: {layout_geometry}\n\nExtracted resume text:\n{resume_text}",
+                "Target role: {target_role}\nRole domain: {role_domain}\nVerified PDF page_count: {page_count}\nInput source: {source_type}\nLayout geometry: {layout_geometry}\n\nExtracted resume text:\n{resume_text}",
             ),
         ]
     )
@@ -866,6 +1170,8 @@ Provide actionable, high-standard recommendations in specific_fixes, quoted_advi
             prompt,
             ReviewResult,
             {
+                "target_role": role_label,
+                "role_domain": _DOMAIN_LABELS[domain],
                 "page_count": page_count,
                 "source_type": "pasted_text" if is_pasted_text else "file",
                 "resume_text": text,
@@ -897,10 +1203,17 @@ Provide actionable, high-standard recommendations in specific_fixes, quoted_advi
             if col_fix not in review.specific_fixes:
                 review.specific_fixes.append(col_fix)
 
+    if not is_eng and static_review.has_quantifiable_metrics and not review.has_quantifiable_metrics:
+        review.has_quantifiable_metrics = True
+
     # Strictly enforce 60/100 cap if bullet points lack quantifiable metrics
     if not review.has_quantifiable_metrics:
         review.score = min(review.score, 60)
-        cap_msg = "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Quantify engineering achievements with concrete numbers and percentages."
+        cap_msg = (
+            "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Quantify engineering achievements with concrete numbers and percentages."
+            if is_eng
+            else "[Score Capped at 60/100] Bullet points lack quantifiable metrics. Add your real measurable outcomes without inventing numbers (e.g., count, ₹/$, %, or time saved)."
+        )
         if not any("score capped at 60/100" in f.lower() for f in review.specific_fixes):
             review.specific_fixes.insert(0, cap_msg)
 
@@ -1525,7 +1838,11 @@ def evaluate_linkedin_text(
     resume_context: Optional[str] = None,
     target_role: Optional[str] = None,
 ) -> LinkedInReviewResult:
-    role_label = _normalize_target_role(target_role)
+    domain = _classify_role_domain(target_role, f"{text}\n{resume_context or ''}")
+    is_eng = domain == "engineering"
+    explicit_role = target_role.strip() if isinstance(target_role, str) and target_role.strip() else None
+    role_label = explicit_role or _DOMAIN_LABELS[domain]
+    rewrite_role = explicit_role or ("Software Engineer" if is_eng else "[Your Target Role]")
     normalized = text.lower()
     has_photo_hint = bool(re.search(r"\b(photo|picture|headshot|avatar|image|profile photo)\b", normalized))
     has_custom_url = bool(re.search(r"linkedin\.com/in/[a-zA-Z0-9_-]{3,}", normalized)) and not bool(re.search(r"-[0-9a-f]{8,}\b", normalized))
@@ -1536,25 +1853,25 @@ def evaluate_linkedin_text(
         [
             (
                 "system",
-                """You are an executive tech recruiter and LinkedIn optimization expert for top-tier tech companies.
-Evaluate the candidate's LinkedIn profile ruthlessly against industry standards:
+                """You are a Senior Recruiter and LinkedIn optimization expert evaluating profiles for target_role: {target_role} (domain: {role_domain}).
+Never assume software engineering, coding skills, or fake metrics unless explicitly present in the candidate's text:
 1. CUSTOM VANITY URL (MANDATORY): Must use a customized LinkedIn URL (e.g., linkedin.com/in/alex-morgan instead of default random numbers linkedin.com/in/alex-12849182/). Set has_custom_url.
-2. KEYWORD-RICH HEADLINE: The headline must include specific target roles and core technical keywords (e.g. "Full-Stack Engineer | TypeScript, React, Distributed Systems"), not generic student titles ("Student at XYZ University").
-3. DETAILED EXPERIENCE: Role sections must detail concrete engineering achievements with quantified impact, not just job titles.
+2. KEYWORD-RICH HEADLINE: The headline should state the candidate's actual target role and real domain skills/tools (never suggest SWE stacks for non-tech candidates), not generic student titles ("Student at XYZ University").
+3. DETAILED EXPERIENCE: Role sections should detail concrete achievements relevant to {target_role} with real quantified impact (including counts, INR/USD currencies, or timeframes).
 4. RESUME COPY-PASTE & NETWORK ENGAGEMENT (MANDATORY CAP AT 70):
-   - If the profile is merely a copy-paste of the resume without network engagement markers (such as peer recommendations, featured articles/posts, open-source project showcases, or community activity), YOU MUST CAP THE SCORE AT 70/100. Set is_copy_paste_of_resume=True and has_engagement_markers=False.
+   - If the profile is merely a copy-paste of the resume without network engagement markers (such as peer recommendations, featured work/posts, or community activity), YOU MUST CAP THE SCORE AT 70/100. Set is_copy_paste_of_resume=True and has_engagement_markers=False.
 5. READY-TO-PASTE REWRITES:
-   - Output exact, truthful rewrite templates grounded in the candidate's actual text (never invent fake metrics; use [your real metric] placeholders where numbers are missing):
-     * "Ready-to-Paste Headline: <complete professional headline with target role and keywords>"
-     * "Ready-to-Paste About Section: <complete 1-2 paragraph professional summary ready to edit and copy into LinkedIn>"
-     * "Ready-to-Paste Experience Bullet: <exact rewritten bullet with strong action verb and [your real metric] placeholder>"
+   - Output exact, truthful rewrite templates grounded strictly in the candidate's actual text and target_role (never invent roles, tech stacks, or fake metrics like latency/active sessions; use [your real metric] placeholders where numbers are missing):
+     * "Ready-to-Paste Headline: <headline tailored to the candidate's actual target role and skills>"
+     * "Ready-to-Paste About Section: <1-2 paragraph summary grounded in actual experience and [your real metric] placeholders>"
+     * "Ready-to-Paste Experience Bullet: <rewritten bullet with strong action verb and [your real metric] placeholder>"
 6. QUOTED PASSAGES: Copy exact verbatim excerpts from linkedin_text into finding.quoted_passage (null if missing/uninspected).
 
 Return only the LinkedInReviewResult schema.""",
             ),
             (
                 "human",
-                "Resume Context (for alignment):\n{resume_context}\n\nLinkedIn Export Text:\n{linkedin_text}",
+                "Target Role: {target_role}\nRole Domain: {role_domain}\nResume Context (for alignment):\n{resume_context}\n\nLinkedIn Export Text:\n{linkedin_text}",
             ),
         ]
     )
@@ -1564,14 +1881,21 @@ Return only the LinkedInReviewResult schema.""",
             prompt,
             LinkedInReviewResult,
             {
+                "target_role": role_label,
+                "role_domain": _DOMAIN_LABELS[domain],
                 "linkedin_text": text,
                 "resume_context": resume_context or "No explicit resume supplied for cross-check.",
             },
         )
         if review.is_copy_paste_of_resume or not review.has_engagement_markers:
             review.score = min(review.score, 70)
+            engagement_tip = (
+                "share technical posts"
+                if is_eng
+                else "share role-relevant posts or work highlights"
+            )
             if not any("capped at 70" in f.lower() for f in review.specific_fixes):
-                review.specific_fixes.insert(0, "[Score Capped at 70/100] Profile is a direct copy-paste of the resume without network engagement markers. Request peer recommendations and share technical posts to exceed 70.")
+                review.specific_fixes.insert(0, f"[Score Capped at 70/100] Profile is a direct copy-paste of the resume without network engagement markers. Request peer recommendations and {engagement_tip} to exceed 70.")
         if not review.findings:
             review.findings = [
                 _finding_for_legacy_fix(
@@ -1599,8 +1923,8 @@ Return only the LinkedInReviewResult schema.""",
                 is_copy_paste_of_resume=False,
                 aligned_with_resume=True,
                 suggested_rewrites=[
-                    f"Ready-to-Paste Headline: {role_label} | Core Domain Skills & Measurable Outcomes",
-                    f"Ready-to-Paste About Section: {role_label} candidate with hands-on project experience and measurable results.",
+                    f"Ready-to-Paste Headline: {rewrite_role} | [Your top 2-3 verified skills/tools] | [Your focus area]",
+                    f"Ready-to-Paste About Section: {rewrite_role} focused on [your core responsibilities and actual tools]. Recent highlight: [describe 1 real experience or project and your actual outcome — do not invent metrics].",
                 ],
                 specific_fixes=[sparse_fix],
                 findings=[
@@ -1616,7 +1940,15 @@ Return only the LinkedInReviewResult schema.""",
 
         has_about = bool(re.search(r"about[:\s\n\r]+.{20,}", normalized, re.DOTALL))
         has_headline = "headline" in normalized or any(
-            term in normalized for term in ("engineer", "developer", "student", "intern", "specialist", "manager", "designer", "analyst")
+            term in normalized
+            for term in (
+                "engineer", "developer", "student", "intern", "specialist", "manager",
+                "designer", "analyst", "accountant", "accounts", "auditor", "executive",
+                "associate", "coordinator", "assistant", "officer", "recruiter",
+                "consultant", "advisor", "commerce", "b.com", "bcom", "finance",
+                "accounting", "human resources", "marketing", "sales", "operations",
+                "teacher", "educator", "writer", "graduate",
+            )
         )
         has_skills = "skills" in normalized and bool(re.search(r"skills[:\s\n\r]+.{10,}", normalized, re.DOTALL))
         has_complete = has_about and has_headline
@@ -1637,7 +1969,7 @@ Return only the LinkedInReviewResult schema.""",
         # Cap at 70/100 if it's just a copy-paste of the resume without network engagement markers
         if is_copy_paste or not has_engagement:
             score = min(score, 70)
-            cap_fix = "[Score Capped at 70/100] Profile is a copy-paste of the resume without network engagement markers. Add peer recommendations, featured projects, and industry posts to build social proof."
+            cap_fix = "[Score Capped at 70/100] Profile is a copy-paste of the resume without network engagement markers. Add peer recommendations, featured work, and industry posts to build social proof."
             fixes.append(cap_fix)
             findings.append(ReviewFinding(
                 path="linkedin:activity",
@@ -1647,7 +1979,7 @@ Return only the LinkedInReviewResult schema.""",
                 ) or _extract_verbatim_passage(text, prefer_body_line=True),
                 evidence=f"is_copy_paste_of_resume={is_copy_paste}, engagement_markers_found={has_engagement}.",
                 why_it_matters=f"{role_label} recruiters look for external validation (recommendations, featured work, posts) beyond duplicated resume bullets.",
-                fix="Add at least 1-2 featured work items, request a peer/mentor recommendation, and publish a short post summarizing a recent project outcome.",
+                fix="Add at least 1-2 featured work items, request a peer/mentor recommendation, and publish a short post summarizing a recent outcome.",
                 retest=retest_li,
             ))
 
@@ -1679,11 +2011,18 @@ Return only the LinkedInReviewResult schema.""",
             ))
 
         _sanitize_quoted_passages(findings, text)
-        rewrites: list[str] = [
-            f"Ready-to-Paste Headline: {role_label} | [Your top 2-3 verified tools/skills] | [Your focus area]",
-            f"Ready-to-Paste About Section: {role_label} building projects with [your actual tech stack/tools]. Recent highlight: [describe 1 real project and your actual outcome — do not invent metrics].",
-            "Ready-to-Paste Experience Bullet: [Strong action verb] [system or feature you actually built] using [your real stack], achieving [your real metric or outcome].",
-        ]
+        if is_eng:
+            rewrites = [
+                f"Ready-to-Paste Headline: {rewrite_role} | [Your top 2-3 verified tools/skills] | [Your focus area]",
+                f"Ready-to-Paste About Section: {rewrite_role} building projects with [your actual tech stack/tools]. Recent highlight: [describe 1 real project and your actual outcome — do not invent metrics].",
+                "Ready-to-Paste Experience Bullet: [Strong action verb] [system or feature you actually built] using [your real stack], achieving [your real metric or outcome].",
+            ]
+        else:
+            rewrites = [
+                f"Ready-to-Paste Headline: {rewrite_role} | [Your top 2-3 verified skills/tools] | [Your focus area]",
+                f"Ready-to-Paste About Section: {rewrite_role} focused on [your core responsibilities and actual tools]. Recent highlight: [describe 1 real experience, internship, or project and your actual outcome — do not invent metrics].",
+                "Ready-to-Paste Experience Bullet: [Strong action verb] [process, task, or deliverable you actually handled] using [your actual tools], achieving [your real metric or outcome — e.g., volume, ₹/$, %, or time saved].",
+            ]
 
         return LinkedInReviewResult(
             score=round(score),

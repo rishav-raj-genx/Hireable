@@ -845,6 +845,7 @@ async def _evaluate_linkedin_pillar(
     linkedin_pdf: UploadFile | None,
     resume_context: str = "",
     linkedin_text: str | None = None,
+    target_role: str | None = None,
 ) -> tuple[LinkedInReviewResult | None, str | None]:
     """Evaluates LinkedIn PDF or pasted linkedin_text concurrently with graceful degradation."""
     cleaned_text = _normalize_pasted_text(linkedin_text)
@@ -860,6 +861,7 @@ async def _evaluate_linkedin_pillar(
                     evaluate_linkedin_text,
                     extracted.text,
                     resume_context=resume_context,
+                    target_role=target_role,
                 )
                 review.source = "docx" if _detect_document_source(linkedin_pdf.filename or "") == "docx" else "pdf"
                 review.fetched_at = extracted.fetched_at
@@ -884,6 +886,7 @@ async def _evaluate_linkedin_pillar(
             evaluate_linkedin_text,
             cleaned_text,
             resume_context=resume_context,
+            target_role=target_role,
         )
         review.source = "pasted_text"
         review.fetched_at = _utc_now_iso()
@@ -900,6 +903,7 @@ async def _evaluate_linkedin_bytes_pillar(
     linkedin_pre_error: str | None,
     resume_context: str = "",
     linkedin_text: str | None = None,
+    target_role: str | None = None,
 ) -> tuple[LinkedInReviewResult | None, str | None]:
     """Evaluates pre-read LinkedIn bytes or pasted linkedin_text inside a background task."""
     cleaned_text = _normalize_pasted_text(linkedin_text)
@@ -917,6 +921,7 @@ async def _evaluate_linkedin_bytes_pillar(
                     evaluate_linkedin_text,
                     extracted_text,
                     resume_context=resume_context,
+                    target_role=target_role,
                 )
                 review.source = "docx" if filetype == "docx" else "pdf"
                 review.fetched_at = fetched_at
@@ -943,6 +948,7 @@ async def _evaluate_linkedin_bytes_pillar(
             evaluate_linkedin_text,
             cleaned_text,
             resume_context=resume_context,
+            target_role=target_role,
         )
         review.source = "pasted_text"
         review.fetched_at = _utc_now_iso()
@@ -1318,6 +1324,7 @@ async def analyze_profile(
                 linkedin_pdf,
                 resume_context=resume_context,
                 linkedin_text=cleaned_linkedin_text or None,
+                target_role=target_role,
             ),
             return_exceptions=True,
         )
@@ -1366,6 +1373,7 @@ async def analyze_profile_stream(
     linkedin_text: Annotated[str | None, Form()] = None,
     leetcode_url: Annotated[str | None, Form()] = None,
     force_refresh: Annotated[bool, Form()] = False,
+    target_role: Annotated[str | None, Form()] = None,
     _auth: Annotated[str, Depends(verify_service_token)] = "authorized",
 ) -> StreamingResponse:
     """Progressive NDJSON profile analyzer streaming each pillar as soon as it finishes."""
@@ -1438,10 +1446,16 @@ async def analyze_profile_stream(
                     pre_resume_error,
                     resume_text=cleaned_resume_text or None,
                     resume_filename=(resume.filename or "") if resume is not None else "",
+                    target_role=target_role,
                 ),
             )
             if clean_github:
-                _launch("github", _evaluate_github_pillar(clean_github, force_refresh))
+                _launch(
+                    "github",
+                    _evaluate_github_pillar(clean_github, force_refresh, target_role=target_role)
+                    if target_role
+                    else _evaluate_github_pillar(clean_github, force_refresh),
+                )
             if clean_leetcode:
                 _launch("leetcode", _evaluate_leetcode_pillar(clean_leetcode))
             if has_linkedin_upload or has_linkedin_text:
@@ -1453,6 +1467,7 @@ async def analyze_profile_stream(
                         linkedin_pre_error,
                         resume_context=resume_context,
                         linkedin_text=cleaned_linkedin_text or None,
+                        target_role=target_role,
                     ),
                 )
 
