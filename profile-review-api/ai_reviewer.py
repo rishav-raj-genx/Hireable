@@ -835,12 +835,24 @@ def _build_github_findings_and_fixes(
     dict_repos = [r for r in repositories if isinstance(r, dict)]
     readme_uninspected_repos: list[tuple[str, str]] = []
     structure_uninspected_repos: list[tuple[str, str]] = []
+    test_uninspected_repos: list[tuple[str, str]] = []
+    ci_uninspected_repos: list[tuple[str, str]] = []
+    diagram_uninspected_repos: list[tuple[str, str]] = []
     primary_repo_name = str(dict_repos[0].get("name") or "repository") if dict_repos else "repository"
     primary_structure = (
         dict_repos[0].get("structure", {})
         if dict_repos and isinstance(dict_repos[0].get("structure"), dict)
         else {}
     )
+
+    def _repo_status(repo_obj: dict[str, object], key: str) -> str | None:
+        raw = repo_obj.get(key)
+        if isinstance(raw, str):
+            return raw
+        struct = repo_obj.get("structure")
+        if isinstance(struct, dict) and isinstance(struct.get(key), str):
+            return str(struct.get(key))
+        return None
 
     for repo in dict_repos:
         repo_name = str(repo.get("name") or "repository")
@@ -851,6 +863,7 @@ def _build_github_findings_and_fixes(
         readme_err = _repo_inspection_error(repo, "README check failed")
         if readme_err:
             readme_uninspected_repos.append((repo_name, readme_err))
+            diagram_uninspected_repos.append((repo_name, readme_err))
             findings.append(ReviewFinding(
                 path="uninspected",
                 evidence=f"{repo_name}/README.md could not be fetched ({readme_err}).",
@@ -858,15 +871,76 @@ def _build_github_findings_and_fixes(
                 fix=f"Confirm {repo_name} is accessible via GitHub API and retry after transient errors clear.",
                 retest=retest_gh,
             ))
+        elif _repo_status(repo, "diagram_status") == "uninspected":
+            diagram_uninspected_repos.append((repo_name, f"{repo_name} README diagram check was uninspected"))
 
         struct_err = _repo_inspection_error(repo, "Structure check failed")
         if struct_err:
             structure_uninspected_repos.append((repo_name, struct_err))
+            test_uninspected_repos.append((repo_name, struct_err))
+            ci_uninspected_repos.append((repo_name, struct_err))
             findings.append(ReviewFinding(
                 path="uninspected",
                 evidence=f"{repo_name}/ directory structure could not be fetched ({struct_err}).",
                 why_it_matters=f"File-level checks for {role_label} review could not run on {repo_name}.",
                 fix=f"Verify repository visibility and GitHub API quota, then re-run inspection for {repo_name}.",
+                retest=retest_gh,
+            ))
+
+        test_err = _repo_inspection_error(repo, "Test check failed")
+        if test_err:
+            test_uninspected_repos.append((repo_name, test_err))
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence=f"{repo_name} nested test inspection failed ({test_err}).",
+                why_it_matters=f"Automated test verification for {role_label} review could not complete on {repo_name}.",
+                fix=f"Confirm {repo_name} contents are accessible via GitHub API and retry inspection.",
+                retest=retest_gh,
+            ))
+        elif not struct_err and _repo_status(repo, "tests_status") == "uninspected":
+            test_uninspected_repos.append((repo_name, f"{repo_name} test inspection was uninspected"))
+
+        ci_err = _repo_inspection_error(repo, "CI check failed")
+        if ci_err:
+            ci_uninspected_repos.append((repo_name, ci_err))
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence=f"{repo_name} CI workflow inspection failed ({ci_err}).",
+                why_it_matters=f"CI/CD verification for {role_label} review could not complete on {repo_name}.",
+                fix=f"Confirm {repo_name}/.github/workflows is accessible via GitHub API and retry inspection.",
+                retest=retest_gh,
+            ))
+        elif not struct_err and _repo_status(repo, "ci_status") == "uninspected":
+            ci_uninspected_repos.append((repo_name, f"{repo_name} CI inspection was uninspected"))
+
+        commit_err = _repo_inspection_error(repo, "Commit check failed")
+        if commit_err:
+            findings.append(ReviewFinding(
+                path="uninspected",
+                evidence=f"{repo_name} commit history could not be fetched ({commit_err}).",
+                why_it_matters=f"Personal authorship and commit-history checks for {role_label} review could not run on {repo_name}.",
+                fix=f"Verify GitHub API access/quota for {repo_name} commits and retry inspection.",
+                retest=retest_gh,
+            ))
+        elif (
+            repo.get("personal_contribution_status") == "missing"
+            and int(repo.get("commits_inspected", 0) or 0) > 0
+        ):
+            inspected_count = int(repo.get("commits_inspected", 0) or 0)
+            findings.append(ReviewFinding(
+                path=f"{repo_name}/",
+                evidence=f"0 of {inspected_count} inspected recent commits in {repo_name} had author.login matching {username}.",
+                why_it_matters=f"Verified personal contributions help {role_label} reviewers confirm hands-on ownership of {repo_name}.",
+                fix=f"Link your git email to GitHub and showcase repositories where your commits carry author.login={username}.",
+                retest=retest_gh,
+            ))
+
+        if repo.get("demo_url_status") == "invalid":
+            findings.append(ReviewFinding(
+                path=f"{repo_name}/",
+                evidence=f"Repository homepage for {repo_name} is not a valid http/https URL.",
+                why_it_matters=f"A valid live demo URL lets {role_label} reviewers try {repo_name} directly.",
+                fix=f"Update the Website/Homepage field on {repo_name} to a valid https:// URL.",
                 retest=retest_gh,
             ))
 
@@ -968,13 +1042,18 @@ def _build_github_findings_and_fixes(
 
     if non_code:
         if not has_diagram_any:
-            target_path = "uninspected" if len(readme_uninspected_repos) == len(dict_repos) and dict_repos else f"{primary_repo_name}/README.md"
+            all_diagrams_uninspected = bool(dict_repos) and len(diagram_uninspected_repos) == len(dict_repos)
+            target_path = "uninspected" if all_diagrams_uninspected else f"{primary_repo_name}/README.md"
             evidence = (
-                f"README check failed for all inspected repos ({readme_uninspected_repos[0][1]})."
+                f"README diagram check could not complete for all inspected repos ({diagram_uninspected_repos[0][1]})."
                 if target_path == "uninspected"
                 else f"No visual diagram, flowchart, or mermaid block matched in {primary_repo_name}/README.md."
             )
-            fix_text = f"Add a visual process diagram, user-flow image, or Mermaid flowchart to {primary_repo_name}/README.md illustrating your workflow."
+            fix_text = (
+                f"Retry README diagram inspection for {primary_repo_name} once GitHub API access succeeds."
+                if all_diagrams_uninspected
+                else f"Add a visual process diagram, user-flow image, or Mermaid flowchart to {primary_repo_name}/README.md illustrating your workflow."
+            )
             fixes.insert(0, fix_text)
             findings.append(ReviewFinding(
                 path=target_path,
@@ -986,58 +1065,67 @@ def _build_github_findings_and_fixes(
     else:
         if not (has_tests_any and has_ci_any and has_diagram_any):
             if not has_tests_any:
-                if structure_uninspected_repos and len(structure_uninspected_repos) == len(dict_repos):
+                if test_uninspected_repos and len(test_uninspected_repos) == len(dict_repos):
                     test_path = "uninspected"
-                    test_ev = f"Directory structure could not be read ({structure_uninspected_repos[0][1]})."
+                    test_ev = f"Automated test check could not be completed ({test_uninspected_repos[0][1]})."
+                    test_fix = f"[Score Capped at 50/100] Automated tests could not be inspected in {primary_repo_name}/. Verify GitHub API access and re-run inspection."
+                    test_finding_fix = f"Verify repository contents are accessible for {primary_repo_name}/ and re-run inspection."
                 else:
                     test_path = f"{primary_repo_name}/"
                     test_ev = (
-                        f"No test directory (tests/, test/, spec/, __tests__) or *test* file found in {primary_repo_name}/ "
+                        f"No test directory (tests/, test/, spec/, __tests__) or test file found in {primary_repo_name}/ "
                         f"(dirs={_summarize_entries(primary_structure.get('top_level_directories'))}; "
                         f"files={_summarize_entries(primary_structure.get('top_level_files'))})."
                     )
-                test_fix = f"[Score Capped at 50/100] Missing automated unit/integration tests in inspected repositories (e.g., {primary_repo_name}/). Add a tests/ directory with automated checks (e.g., pytest, vitest, or jest)."
+                    test_fix = f"[Score Capped at 50/100] Missing automated unit/integration tests in inspected repositories (e.g., {primary_repo_name}/). Add a tests/ directory with automated checks (e.g., pytest, vitest, or jest)."
+                    test_finding_fix = f"Add automated unit or integration tests under {primary_repo_name}/tests/ covering core business logic and error cases."
                 fixes.insert(0, test_fix)
                 findings.append(ReviewFinding(
                     path=test_path,
                     evidence=test_ev,
                     why_it_matters=f"For {role_label} roles, automated tests prove changes are verifiable and regressions are caught before shipping.",
-                    fix=f"Add automated unit or integration tests under {primary_repo_name}/tests/ covering core business logic and error cases.",
+                    fix=test_finding_fix,
                     retest=f"Run the test suite locally, push to GitHub, and re-run {retest_gh}",
                 ))
             if not has_ci_any:
-                if structure_uninspected_repos and len(structure_uninspected_repos) == len(dict_repos):
+                if ci_uninspected_repos and len(ci_uninspected_repos) == len(dict_repos):
                     ci_path = "uninspected"
-                    ci_ev = f"Directory structure could not be read ({structure_uninspected_repos[0][1]})."
+                    ci_ev = f"CI/CD workflow check could not be completed ({ci_uninspected_repos[0][1]})."
+                    ci_fix = f"[Score Capped at 50/100] CI/CD workflows could not be inspected in {primary_repo_name}/.github/workflows. Verify GitHub API access and re-run inspection."
+                    ci_finding_fix = f"Verify {primary_repo_name}/.github/workflows is accessible and re-run inspection."
                 else:
                     ci_path = f"{primary_repo_name}/.github/workflows"
                     ci_ev = (
-                        f"No .github or .circleci directory found in {primary_repo_name}/ "
+                        f"No workflow YAML under .github/workflows or .circleci/config.yml (or standard CI config) found in {primary_repo_name}/ "
                         f"(dirs={_summarize_entries(primary_structure.get('top_level_directories'))})."
                     )
-                ci_fix = f"[Score Capped at 50/100] Missing CI/CD workflow in {primary_repo_name}/.github/workflows. Add a workflow running linting and tests on push."
+                    ci_fix = f"[Score Capped at 50/100] Missing CI/CD workflow in {primary_repo_name}/.github/workflows. Add a workflow running linting and tests on push."
+                    ci_finding_fix = f"Add {primary_repo_name}/.github/workflows/ci.yml to run install, lint, typecheck, and tests on push and PR."
                 fixes.insert(0, ci_fix)
                 findings.append(ReviewFinding(
                     path=ci_path,
                     evidence=ci_ev,
                     why_it_matters=f"{role_label} teams expect automated CI checks so pull requests cannot merge broken builds.",
-                    fix=f"Add {primary_repo_name}/.github/workflows/ci.yml to run install, lint, typecheck, and tests on push and PR.",
+                    fix=ci_finding_fix,
                     retest=f"Push the workflow, confirm a green Actions run on GitHub, and re-run {retest_gh}",
                 ))
             if not has_diagram_any:
-                if readme_uninspected_repos and len(readme_uninspected_repos) == len(dict_repos):
+                if diagram_uninspected_repos and len(diagram_uninspected_repos) == len(dict_repos):
                     diag_path = "uninspected"
-                    diag_ev = f"README could not be fetched ({readme_uninspected_repos[0][1]})."
+                    diag_ev = f"README diagram check could not be completed ({diagram_uninspected_repos[0][1]})."
+                    diag_fix = f"[Score Capped at 50/100] Architecture diagram could not be inspected in {primary_repo_name}/README.md. Verify GitHub API access and re-run inspection."
+                    diag_finding_fix = f"Confirm {primary_repo_name}/README.md is accessible and re-run inspection."
                 else:
                     diag_path = f"{primary_repo_name}/README.md"
                     diag_ev = f"No Mermaid block, PlantUML block, or architecture/diagram image matched in {primary_repo_name}/README.md."
-                diag_fix = f"[Score Capped at 50/100] {primary_repo_name}/README.md lacks an architecture diagram. Add a Mermaid or visual diagram showing system components and data flow."
+                    diag_fix = f"[Score Capped at 50/100] {primary_repo_name}/README.md lacks an architecture diagram. Add a Mermaid or visual diagram showing system components and data flow."
+                    diag_finding_fix = f"Add a Mermaid flowchart or diagram image inside {primary_repo_name}/README.md showing inputs, core services, and storage."
                 fixes.insert(0, diag_fix)
                 findings.append(ReviewFinding(
                     path=diag_path,
                     evidence=diag_ev,
                     why_it_matters=f"Architecture diagrams help {role_label} interviewers grasp component boundaries and trade-offs quickly.",
-                    fix=f"Add a Mermaid flowchart or diagram image inside {primary_repo_name}/README.md showing inputs, core services, and storage.",
+                    fix=diag_finding_fix,
                     retest=retest_gh,
                 ))
 

@@ -42,7 +42,82 @@ LINTER_CONFIGS = {
     "tsconfig.json",
     "biome.json",
 }
-CI_DIRECTORIES = {".github", ".circleci"}
+CI_CONFIG_FILES = {
+    ".gitlab-ci.yml",
+    ".travis.yml",
+    "jenkinsfile",
+    "azure-pipelines.yml",
+    "bitbucket-pipelines.yml",
+}
+NESTED_SCAN_DIRECTORIES = SOURCE_DIRECTORIES | {
+    "api",
+    "client",
+    "modules",
+    "packages",
+    "services",
+    "web",
+}
+IGNORED_SCAN_DIRECTORIES = {
+    ".git",
+    ".github",
+    ".circleci",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "venv",
+    ".venv",
+    "__pycache__",
+    "target",
+    "vendor",
+    ".next",
+    ".nuxt",
+}
+PLACEHOLDER_FILES = {".gitkeep", ".keep", ".ds_store", "readme.md"}
+_MAX_TEST_SCAN_DIRS = 12
+_MAX_TEST_SCAN_DEPTH = 2
+_TEST_FILE_PATTERNS = (
+    re.compile(r"^(?:test_.+|.+_test|tests)\.py$", re.IGNORECASE),
+    re.compile(r"^.+[._-](?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs)$", re.IGNORECASE),
+    re.compile(r"^.+_test\.(?:go|rs|c|cc|cpp|cxx|rb)$", re.IGNORECASE),
+    re.compile(r"^test_.+\.(?:c|cc|cpp|cxx|rb)$", re.IGNORECASE),
+    re.compile(r"^.+_spec\.rb$", re.IGNORECASE),
+    re.compile(r"^[A-Za-z0-9_]+(?:Test|Tests|Spec)\.(?:java|kt|php|cs)$"),
+)
+_FENCED_BLOCK_RE = re.compile(
+    r"^(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\n]*)\n(?P<body>[\s\S]*?)^(?P=fence)[ \t]*$",
+    re.MULTILINE,
+)
+_MERMAID_HEADER_RE = re.compile(
+    r"^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|"
+    r"journey|gantt|pie|gitGraph|mindmap|timeline|C4Context|C4Container|C4Component|"
+    r"C4Dynamic|architecture-beta|quadrantChart|requirementDiagram|zenuml|sankey-beta|"
+    r"xychart-beta|block-beta|packet-beta|kanban)\b"
+)
+_PLANTUML_BLOCK_RE = re.compile(
+    r"(?m)^[ \t]*@start(?:uml|mindmap|wbs|gantt|json|yaml)\b(?P<body>[\s\S]*?)^[ \t]*@end(?:uml|mindmap|wbs|gantt|json|yaml)\b",
+    re.IGNORECASE,
+)
+_ASCII_BOX_RE = re.compile(r"\+[-=]{2,}\+")
+_ASCII_ARROW_RE = re.compile(r"-->|<--|==>|->|<-|│|▼|▲")
+_DIAGRAM_IMAGE_PATTERNS = (
+    re.compile(
+        r"!\[[^\]]*(?:architecture|diagram|workflow|system[\s_-]*design|data[\s_-]*flow|topology)[^\]]*\]"
+        r"\([^\)\s]+\.(?:png|jpg|jpeg|svg|webp)(?:\?[^\)\s]*)?\)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"!\[[^\]]*\]\([^\)\s]*(?:architecture|diagram|workflow|system[\s_-]*design|data[\s_-]*flow|topology)"
+        r"[^\)\s]*\.(?:png|jpg|jpeg|svg|webp)(?:\?[^\)\s]*)?\)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"<img\s+[^>]*src=[\"'][^\"']*(?:architecture|diagram|data[-_]?flow|work[-_]?flow|system[-_]?design|topology)"
+        r"[^\"']*[\"'][^>]*>",
+        re.IGNORECASE,
+    ),
+)
 SENSITIVE_FILES = {
     ".env",
     ".env.local",
@@ -340,6 +415,129 @@ def _sanitize_http_url(value: object) -> str | None:
     return cleaned
 
 
+def _is_test_filename(name: str) -> bool:
+    basename = name.strip()
+    if not basename:
+        return False
+    return any(pattern.match(basename) for pattern in _TEST_FILE_PATTERNS)
+
+
+def _is_non_empty_test_dir(items: list[object]) -> bool:
+    for item in items:
+        item_type = getattr(item, "type", "file")
+        item_name = getattr(item, "name", "")
+        if not isinstance(item_name, str):
+            continue
+        cleaned = item_name.strip()
+        if not cleaned:
+            continue
+        if item_type == "dir":
+            return True
+        if _is_test_filename(cleaned):
+            return True
+        if cleaned.lower() not in PLACEHOLDER_FILES and not cleaned.startswith("."):
+            return True
+    return False
+
+
+def _has_architecture_diagram(readme_text: str) -> bool:
+    if not readme_text or not readme_text.strip():
+        return False
+    normalized = readme_text.replace("\r\n", "\n").replace("\r", "\n")
+
+    for match in _FENCED_BLOCK_RE.finditer(normalized):
+        info = match.group("info").strip().split(None, 1)
+        lang = info[0].lower() if info else ""
+        body = match.group("body")
+
+        if lang == "mermaid":
+            non_comment_lines = [
+                line.strip()
+                for line in body.splitlines()
+                if line.strip() and not line.strip().startswith("%%")
+            ]
+            if len(non_comment_lines) >= 2 and _MERMAID_HEADER_RE.match(non_comment_lines[0]):
+                return True
+        elif lang in ("plantuml", "puml"):
+            puml_match = _PLANTUML_BLOCK_RE.search(body)
+            if puml_match and any(
+                line.strip() and not line.strip().startswith("'")
+                for line in puml_match.group("body").splitlines()
+            ):
+                return True
+        elif _ASCII_BOX_RE.search(body) and _ASCII_ARROW_RE.search(body):
+            return True
+
+    puml_outside = _PLANTUML_BLOCK_RE.search(normalized)
+    if puml_outside and any(
+        line.strip() and not line.strip().startswith("'")
+        for line in puml_outside.group("body").splitlines()
+    ):
+        return True
+
+    return any(pattern.search(normalized) for pattern in _DIAGRAM_IMAGE_PATTERNS)
+
+
+def _evaluate_demo_url(repository: object) -> tuple[str | None, bool, str]:
+    if not hasattr(repository, "homepage"):
+        return None, False, "uninspected"
+    raw_homepage = getattr(repository, "homepage", None)
+    if raw_homepage is None:
+        return None, False, "missing"
+    if isinstance(raw_homepage, str) and not raw_homepage.strip():
+        return None, False, "missing"
+    sanitized = _sanitize_http_url(raw_homepage)
+    if sanitized is None:
+        return None, False, "invalid"
+    return sanitized, True, "present"
+
+
+def _aggregate_check_status(
+    repositories: list[dict[str, object]],
+    status_key: str,
+    bool_key: str,
+    *,
+    fallback_empty: str = "missing",
+) -> str:
+    if not repositories:
+        return fallback_empty
+    statuses: list[str] = []
+    for repo in repositories:
+        raw_status = repo.get(status_key)
+        if isinstance(raw_status, str) and raw_status in ("present", "missing", "uninspected"):
+            statuses.append(raw_status)
+        else:
+            statuses.append("present" if bool(repo.get(bool_key)) else "missing")
+    if "present" in statuses:
+        return "present"
+    if "uninspected" in statuses:
+        return "uninspected"
+    return "missing"
+
+
+def _aggregate_demo_url_status(
+    repositories: list[dict[str, object]],
+    *,
+    fallback_empty: str = "missing",
+) -> str:
+    if not repositories:
+        return fallback_empty
+    statuses: list[str] = []
+    for repo in repositories:
+        raw_status = repo.get("demo_url_status")
+        if isinstance(raw_status, str) and raw_status in ("present", "missing", "invalid", "uninspected"):
+            statuses.append(raw_status)
+        else:
+            statuses.append("present" if bool(repo.get("has_demo_url") or repo.get("homepage")) else "missing")
+    if "present" in statuses:
+        return "present"
+    if "invalid" in statuses:
+        return "invalid"
+    if "uninspected" in statuses:
+        return "uninspected"
+    return "missing"
+
+
 def _build_readme_preview(readme_text: str) -> str | None:
     stripped = readme_text.strip()
     if not stripped:
@@ -439,7 +637,17 @@ def _clone_repo_result(
         f"{owner}/{repo_name_str}" if owner and repo_name_str else None
     )
     default_branch = _safe_str_or_none(getattr(repository, "default_branch", cloned.get("default_branch")))
-    homepage = _sanitize_http_url(getattr(repository, "homepage", cloned.get("homepage")))
+    if hasattr(repository, "homepage"):
+        homepage, has_demo_url, demo_url_status = _evaluate_demo_url(repository)
+    else:
+        homepage = _sanitize_http_url(cloned.get("homepage"))
+        has_demo_url = homepage is not None
+        raw_demo_status = cloned.get("demo_url_status")
+        demo_url_status = (
+            raw_demo_status
+            if isinstance(raw_demo_status, str) and raw_demo_status in ("present", "missing", "invalid", "uninspected")
+            else ("present" if has_demo_url else "missing")
+        )
     html_url = _extract_repo_html_url(repository, full_name)
 
     cloned["owner"] = owner
@@ -447,6 +655,8 @@ def _clone_repo_result(
     cloned["html_url"] = html_url
     cloned["default_branch"] = default_branch
     cloned["homepage"] = homepage
+    cloned["has_demo_url"] = has_demo_url
+    cloned["demo_url_status"] = demo_url_status
     cloned["pushed_at"] = entry.pushed_at
     cloned["stars"] = stars
     cloned["forks"] = forks
@@ -503,6 +713,21 @@ def _commit_fields(commit: object) -> tuple[str, str, list[object]]:
     )
 
 
+def _commit_author_login(commit: object) -> str | None:
+    if isinstance(commit, dict):
+        author = commit.get("author")
+        if isinstance(author, dict):
+            login = author.get("login")
+            if isinstance(login, str) and login.strip():
+                return login.strip().lower()
+        return None
+    author = getattr(commit, "author", None)
+    login = getattr(author, "login", None)
+    if isinstance(login, str) and login.strip():
+        return login.strip().lower()
+    return None
+
+
 def _file_fields(file_obj: object) -> tuple[str, str]:
     if isinstance(file_obj, dict):
         fname = file_obj.get("filename", "")
@@ -517,32 +742,39 @@ def _inspect_repository_with_meta(
     repository: Repository,
     pinned_names: Optional[set[str]] = None,
     *,
+    target_username: Optional[str] = None,
     prefetched_contents: Optional[list[object]] = None,
     prefetched_contents_available: bool = False,
     prefetched_commits: Optional[list[object]] = None,
     prefetched_commits_available: bool = False,
 ) -> tuple[dict[str, object], dict[str, object]]:
     has_readme = False
+    readme_status = "missing"
     readme_length = 0
     inspection_errors: list[str] = []
     readme_text = ""
     had_fetch_error = False
     contents_digest: str | None = None
     head_sha: str | None = None
+    structure_failed = False
 
     try:
         readme = repository.get_readme()
         has_readme = True
+        readme_status = "present"
         raw_content = getattr(readme, "decoded_content", b"")
         readme_text = raw_content.decode("utf-8", errors="replace") if isinstance(raw_content, bytes) else str(raw_content)
         readme_length = len(readme_text)
     except UnknownObjectException:
-        pass
+        readme_status = "missing"
     except GithubException as exc:
+        readme_status = "uninspected"
         had_fetch_error = True
         inspection_errors.append(f"README check failed: {getattr(exc, 'status', 'error')}")
-    except Exception:
-        pass
+    except Exception as exc:
+        readme_status = "uninspected"
+        had_fetch_error = True
+        inspection_errors.append(f"README check failed: {type(exc).__name__}")
 
     top_level_files: list[str] = []
     top_level_directories: list[str] = []
@@ -561,16 +793,107 @@ def _inspect_repository_with_meta(
             else:
                 top_level_files.append(item_name)
     except GithubException as exc:
+        structure_failed = True
         had_fetch_error = True
         inspection_errors.append(f"Structure check failed: {getattr(exc, 'status', 'error')}")
-    except Exception:
-        pass
+    except Exception as exc:
+        structure_failed = True
+        had_fetch_error = True
+        inspection_errors.append(f"Structure check failed: {type(exc).__name__}")
+
+    sub_contents_cache: dict[str, list[object]] = {}
+
+    def _get_dir_contents(path: str) -> tuple[list[object] | None, str | None]:
+        if path in sub_contents_cache:
+            return sub_contents_cache[path], None
+        try:
+            raw = repository.get_contents(path)
+            items = list(raw) if isinstance(raw, list) else [raw]
+            sub_contents_cache[path] = items
+            return items, None
+        except UnknownObjectException:
+            sub_contents_cache[path] = []
+            return [], None
+        except (RateLimitExceededException, GithubException) as exc:
+            status = getattr(exc, "status", "error")
+            return None, str(status)
+        except Exception as exc:
+            return None, type(exc).__name__
 
     normalized_files = {name.lower() for name in top_level_files}
     normalized_directories = {name.lower() for name in top_level_directories}
-    has_tests = bool(normalized_directories & TEST_DIRECTORIES) or any(
-        "test" in name.lower() for name in top_level_files
-    )
+    lower_to_dir = {name.lower(): name for name in top_level_directories}
+
+    has_tests = False
+    tests_status = "uninspected" if structure_failed else "missing"
+    if not structure_failed:
+        if (normalized_directories & TEST_DIRECTORIES) or any(
+            _is_test_filename(name) for name in top_level_files
+        ):
+            has_tests = True
+            tests_status = "present"
+        else:
+            test_scan_error: str | None = None
+            scan_queue: list[tuple[str, int]] = [
+                (lower_to_dir[d], 1)
+                for d in sorted(normalized_directories & NESTED_SCAN_DIRECTORIES)
+            ]
+            visited_paths: set[str] = set()
+            scan_calls = 0
+
+            while scan_queue and scan_calls < _MAX_TEST_SCAN_DIRS and not has_tests:
+                dir_path, depth = scan_queue.pop(0)
+                if dir_path in visited_paths:
+                    continue
+                visited_paths.add(dir_path)
+                scan_calls += 1
+
+                items, err = _get_dir_contents(dir_path)
+                if err is not None:
+                    test_scan_error = f"Test check failed for {dir_path}: {err}"
+                    had_fetch_error = True
+                    inspection_errors.append(test_scan_error)
+                    continue
+                if not items:
+                    continue
+
+                nested_dirs: list[str] = []
+                for item in items:
+                    item_type = getattr(item, "type", "file")
+                    item_name = getattr(item, "name", "")
+                    if not isinstance(item_name, str) or not item_name.strip():
+                        continue
+                    item_lower = item_name.lower()
+                    if item_type == "file" and _is_test_filename(item_name):
+                        has_tests = True
+                        tests_status = "present"
+                        break
+                    if item_type == "dir":
+                        if item_lower in TEST_DIRECTORIES:
+                            child_path = f"{dir_path}/{item_name}"
+                            child_items, child_err = _get_dir_contents(child_path)
+                            if child_err is not None:
+                                test_scan_error = f"Test check failed for {child_path}: {child_err}"
+                                had_fetch_error = True
+                                inspection_errors.append(test_scan_error)
+                            elif child_items and _is_non_empty_test_dir(child_items):
+                                has_tests = True
+                                tests_status = "present"
+                                break
+                        elif depth < _MAX_TEST_SCAN_DEPTH and item_lower not in IGNORED_SCAN_DIRECTORIES:
+                            nested_dirs.append(f"{dir_path}/{item_name}")
+
+                if not has_tests and depth < _MAX_TEST_SCAN_DEPTH:
+                    for nested_dir in sorted(nested_dirs):
+                        scan_queue.append((nested_dir, depth + 1))
+
+            if not has_tests:
+                if test_scan_error is not None or scan_queue:
+                    tests_status = "uninspected"
+                    if test_scan_error is None and scan_queue:
+                        inspection_errors.append(
+                            f"Test check incomplete: scan budget ({_MAX_TEST_SCAN_DIRS} directories) exceeded."
+                        )
 
     # 1. Pinned Repository Check
     topics: list[str] = []
@@ -613,8 +936,19 @@ def _inspect_repository_with_meta(
         for s in readme_secret_matches:
             detected_secrets.append(f"Exposed {s} in README")
 
-    # History-aware secret inspection across recent commits
+    # History-aware secret inspection and personal contribution check across recent commits
     history_secrets: list[str] = []
+    expected_author = (
+        target_username.strip().lower()
+        if isinstance(target_username, str) and target_username.strip()
+        else (_extract_repo_owner(repository) or "").strip().lower() or None
+    )
+    commits_inspected = 0
+    user_authored_commits = 0
+    commits_with_author_login = 0
+    commits_checked = False
+    commits_failed = False
+
     if prefetched_commits_available or hasattr(repository, "get_commits"):
         try:
             if prefetched_commits_available:
@@ -627,6 +961,8 @@ def _inspect_repository_with_meta(
                         break
                     commit_list.append(c)
 
+            commits_checked = True
+            commits_inspected = len(commit_list)
             if commit_list:
                 _, first_sha, _ = _commit_fields(commit_list[0])
                 if first_sha and first_sha != "commit":
@@ -634,6 +970,12 @@ def _inspect_repository_with_meta(
 
             for commit in commit_list:
                 msg, sha_full, files = _commit_fields(commit)
+                author_login = _commit_author_login(commit)
+                if author_login is not None:
+                    commits_with_author_login += 1
+                    if expected_author is not None and author_login == expected_author:
+                        user_authored_commits += 1
+
                 sha_short = sha_full[:7]
                 if msg and re.search(r"(?i)\b(secret|token|api[_-]?key|password|credentials?|\.env)\b", msg):
                     if re.search(r"(?i)\b(revert|remove|fix|leaked|accidental|deleted?|rotate)\b", msg):
@@ -653,8 +995,28 @@ def _inspect_repository_with_meta(
                         patch_secrets = _scan_text_for_secrets(additions)
                         for ps in patch_secrets:
                             history_secrets.append(f"Exposed {ps} in commit {sha_short} diff.")
-        except (GithubException, AssertionError, AttributeError, Exception):
-            pass
+        except (RateLimitExceededException, GithubException) as exc:
+            status_code = getattr(exc, "status", None)
+            if status_code == 409:
+                commits_checked = True
+                commits_inspected = 0
+            else:
+                commits_failed = True
+                had_fetch_error = True
+                inspection_errors.append(f"Commit check failed: {status_code or 'error'}")
+        except Exception as exc:
+            commits_failed = True
+            inspection_errors.append(f"Commit check failed: {type(exc).__name__}")
+
+    has_personal_contribution = user_authored_commits > 0
+    if commits_failed or not commits_checked or expected_author is None:
+        personal_contribution_status = "uninspected"
+    elif has_personal_contribution:
+        personal_contribution_status = "present"
+    elif commits_inspected == 0 or commits_with_author_login == commits_inspected:
+        personal_contribution_status = "missing"
+    else:
+        personal_contribution_status = "uninspected"
 
     if history_secrets:
         detected_secrets.extend(history_secrets)
@@ -662,20 +1024,12 @@ def _inspect_repository_with_meta(
     has_committed_secrets = len(detected_secrets) > 0
 
     # Architecture diagram detection in README
-    has_architecture_diagram = False
-    if readme_text:
-        diagram_indicators = [
-            r"```mermaid",
-            r"\bmermaid\b",
-            r"\bplantuml\b",
-            r"!\[.*(?:architecture|diagram|workflow|system design|dataflow|topology).*\].*\.(?:png|jpg|jpeg|svg|webp)",
-            r"<img\s+[^>]*src=[\"'][^\"']*(?:architecture|diagram|flow|system)[^\"']*[\"']",
-            r"\+[-+]+\+",
-        ]
-        for pattern in diagram_indicators:
-            if re.search(pattern, readme_text, re.IGNORECASE):
-                has_architecture_diagram = True
-                break
+    if readme_status == "uninspected":
+        has_architecture_diagram = False
+        diagram_status = "uninspected"
+    else:
+        has_architecture_diagram = _has_architecture_diagram(readme_text) if has_readme else False
+        diagram_status = "present" if has_architecture_diagram else "missing"
 
     # Explicit README Setup & Run Instructions Check
     has_setup_instructions = False
@@ -702,10 +1056,65 @@ def _inspect_repository_with_meta(
     has_source_dir = bool(normalized_directories & SOURCE_DIRECTORIES)
     has_manifest = bool(normalized_files & DEPENDENCY_MANIFESTS)
     has_linter = bool(normalized_files & LINTER_CONFIGS)
-    has_ci = bool(normalized_directories & CI_DIRECTORIES) or any(
-        ".github" in d.lower() for d in top_level_directories
-    )
     has_license = any("license" in f.lower() for f in top_level_files)
+
+    has_ci = False
+    ci_status = "uninspected" if structure_failed else "missing"
+    if not structure_failed:
+        if normalized_files & CI_CONFIG_FILES:
+            has_ci = True
+            ci_status = "present"
+        else:
+            ci_scan_error: str | None = None
+            if ".github" in lower_to_dir:
+                gh_dir = lower_to_dir[".github"]
+                gh_items, gh_err = _get_dir_contents(gh_dir)
+                if gh_err is not None:
+                    ci_scan_error = f"CI check failed for {gh_dir}: {gh_err}"
+                    had_fetch_error = True
+                    inspection_errors.append(ci_scan_error)
+                elif gh_items:
+                    workflows_dir = next(
+                        (
+                            getattr(item, "name", "")
+                            for item in gh_items
+                            if getattr(item, "type", "file") == "dir"
+                            and str(getattr(item, "name", "")).lower() == "workflows"
+                        ),
+                        None,
+                    )
+                    if workflows_dir:
+                        wf_path = f"{gh_dir}/{workflows_dir}"
+                        wf_items, wf_err = _get_dir_contents(wf_path)
+                        if wf_err is not None:
+                            ci_scan_error = f"CI check failed for {wf_path}: {wf_err}"
+                            had_fetch_error = True
+                            inspection_errors.append(ci_scan_error)
+                        elif wf_items and any(
+                            getattr(wf, "type", "file") == "file"
+                            and str(getattr(wf, "name", "")).lower().endswith((".yml", ".yaml"))
+                            for wf in wf_items
+                        ):
+                            has_ci = True
+                            ci_status = "present"
+
+            if not has_ci and ".circleci" in lower_to_dir:
+                cc_dir = lower_to_dir[".circleci"]
+                cc_items, cc_err = _get_dir_contents(cc_dir)
+                if cc_err is not None:
+                    ci_scan_error = f"CI check failed for {cc_dir}: {cc_err}"
+                    had_fetch_error = True
+                    inspection_errors.append(ci_scan_error)
+                elif cc_items and any(
+                    getattr(item, "type", "file") == "file"
+                    and str(getattr(item, "name", "")).lower() in ("config.yml", "config.yaml")
+                    for item in cc_items
+                ):
+                    has_ci = True
+                    ci_status = "present"
+
+            if not has_ci and ci_scan_error is not None:
+                ci_status = "uninspected"
 
     code_extensions = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".c", ".cpp"}
     candidate_paths: list[str] = [
@@ -714,18 +1123,16 @@ def _inspect_repository_with_meta(
 
     if len(candidate_paths) < 3 and (normalized_directories & SOURCE_DIRECTORIES):
         for sdir in sorted(normalized_directories & SOURCE_DIRECTORIES):
-            try:
-                sub_contents = repository.get_contents(sdir)
-                sub_items = sub_contents if isinstance(sub_contents, list) else [sub_contents]
+            actual_sdir = lower_to_dir.get(sdir, sdir)
+            sub_items, _ = _get_dir_contents(actual_sdir)
+            if sub_items:
                 for sitem in sub_items:
                     sname = getattr(sitem, "name", "")
                     stype = getattr(sitem, "type", "file")
                     if stype == "file" and any(sname.lower().endswith(ext) for ext in code_extensions):
-                        candidate_paths.append(f"{sdir}/{sname}")
+                        candidate_paths.append(f"{actual_sdir}/{sname}")
                     if len(candidate_paths) >= 4:
                         break
-            except (GithubException, AssertionError, Exception):
-                pass
             if len(candidate_paths) >= 4:
                 break
 
@@ -829,7 +1236,7 @@ def _inspect_repository_with_meta(
     raw_default_branch = getattr(repository, "default_branch", None)
     default_branch = raw_default_branch.strip() if isinstance(raw_default_branch, str) and raw_default_branch.strip() else None
     pushed_at_iso = _normalize_timestamp(pushed_at)
-    homepage = _sanitize_http_url(getattr(repository, "homepage", None))
+    homepage, has_demo_url, demo_url_status = _evaluate_demo_url(repository)
     html_url = _extract_repo_html_url(repository, full_name)
     readme_preview = _build_readme_preview(readme_text) if has_readme else None
 
@@ -844,6 +1251,8 @@ def _inspect_repository_with_meta(
         "languages": [primary_language] if primary_language else [],
         "topics": topics,
         "homepage": homepage,
+        "has_demo_url": has_demo_url,
+        "demo_url_status": demo_url_status,
         "pushed_at": pushed_at_iso,
         "stars": stars,
         "forks": _safe_int(getattr(repository, "forks_count", 0)),
@@ -851,12 +1260,20 @@ def _inspect_repository_with_meta(
         "is_pinned": is_pinned,
         "has_recent_activity": has_recent_activity,
         "days_since_push": days_since_push,
+        "has_personal_contribution": has_personal_contribution,
+        "personal_contribution_status": personal_contribution_status,
+        "commits_inspected": commits_inspected,
+        "user_authored_commits": user_authored_commits,
+        "inspected_for_username": expected_author,
         "has_committed_secrets": has_committed_secrets,
         "detected_secrets": detected_secrets,
         "history_secrets": history_secrets,
         "has_unit_tests": has_tests,
+        "tests_status": tests_status,
         "has_ci_cd": has_ci,
+        "ci_status": ci_status,
         "has_architecture_diagram": has_architecture_diagram,
+        "diagram_status": diagram_status,
         "has_setup_instructions": has_setup_instructions,
         "setup_commands_found": setup_commands_found,
         "code_readability_score": avg_readability,
@@ -864,6 +1281,7 @@ def _inspect_repository_with_meta(
         "source_files_analyzed": len(source_files_analyzed),
         "code_quality_score": code_quality_score,
         "has_readme": has_readme,
+        "readme_status": readme_status,
         "readme_length": readme_length,
         "readme_preview": readme_preview,
         "structure": {
@@ -871,11 +1289,14 @@ def _inspect_repository_with_meta(
             "top_level_directories": sorted(top_level_directories),
             "has_source_directory": has_source_dir,
             "has_tests": has_tests,
+            "tests_status": tests_status,
             "has_dependency_manifest": has_manifest,
             "has_linter_or_formatter": has_linter,
             "has_ci_workflow": has_ci,
+            "ci_status": ci_status,
             "has_license": has_license,
             "has_architecture_diagram": has_architecture_diagram,
+            "diagram_status": diagram_status,
             "has_setup_instructions": has_setup_instructions,
             "code_readability_score": avg_readability,
         },
@@ -918,8 +1339,15 @@ def _base_github_error_profile(
         "has_recent_commit_activity": False,
         "has_committed_secrets": False,
         "has_unit_tests": False,
+        "tests_status": "uninspected",
         "has_ci_cd": False,
+        "ci_status": "uninspected",
         "has_architecture_diagrams": False,
+        "diagram_status": "uninspected",
+        "has_personal_contributions": False,
+        "personal_contribution_status": "uninspected",
+        "has_demo_urls": False,
+        "demo_url_status": "uninspected",
         "average_code_quality_score": 0,
         "score": 0,
         "reason": reason,
@@ -1208,9 +1636,13 @@ def _resolve_repository_with_cache(
     current_branch = raw_branch.strip() if isinstance(raw_branch, str) and raw_branch.strip() else None
     current_etag = _extract_repo_etag(repository)
 
+    normalized_owner = owner.strip().lower()
     metadata_changed = False
     if cached_entry is not None:
-        if cached_entry.pushed_at != current_pushed_at:
+        cached_for_user = cached_entry.data.get("inspected_for_username")
+        if isinstance(cached_for_user, str) and cached_for_user and cached_for_user != normalized_owner:
+            metadata_changed = True
+        elif cached_entry.pushed_at != current_pushed_at:
             metadata_changed = True
         elif cached_entry.updated_at != current_updated_at:
             metadata_changed = True
@@ -1324,6 +1756,7 @@ def _resolve_repository_with_cache(
     repo_data, meta = _inspect_repository_with_meta(
         repository,
         pinned_names=pinned_names,
+        target_username=owner,
         prefetched_contents=prefetched_contents,
         prefetched_contents_available=prefetched_contents_available,
         prefetched_commits=prefetched_commits,
@@ -1495,6 +1928,25 @@ def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, o
         has_unit_tests = any(bool(r.get("has_unit_tests")) for r in repositories)
         has_ci_cd = any(bool(r.get("has_ci_cd")) for r in repositories)
         has_architecture = any(bool(r.get("has_architecture_diagram")) for r in repositories)
+        has_personal_contributions = any(bool(r.get("has_personal_contribution")) for r in repositories)
+        has_demo_urls = any(bool(r.get("has_demo_url")) for r in repositories)
+        empty_status = "uninspected" if rate_limited else "missing"
+        tests_status = _aggregate_check_status(
+            repositories, "tests_status", "has_unit_tests", fallback_empty=empty_status
+        )
+        ci_status = _aggregate_check_status(
+            repositories, "ci_status", "has_ci_cd", fallback_empty=empty_status
+        )
+        diagram_status = _aggregate_check_status(
+            repositories, "diagram_status", "has_architecture_diagram", fallback_empty=empty_status
+        )
+        personal_contribution_status = _aggregate_check_status(
+            repositories,
+            "personal_contribution_status",
+            "has_personal_contribution",
+            fallback_empty=empty_status,
+        )
+        demo_url_status = _aggregate_demo_url_status(repositories, fallback_empty=empty_status)
         avg_code_quality = (
             round(sum(_safe_int(r.get("code_quality_score", 0)) for r in repositories) / len(repositories))
             if repositories
@@ -1537,8 +1989,15 @@ def fetch_github_data(username: str, force_refresh: bool = False) -> dict[str, o
             "has_recent_commit_activity": has_recent,
             "has_committed_secrets": has_secrets,
             "has_unit_tests": has_unit_tests,
+            "tests_status": tests_status,
             "has_ci_cd": has_ci_cd,
+            "ci_status": ci_status,
             "has_architecture_diagrams": has_architecture,
+            "diagram_status": diagram_status,
+            "has_personal_contributions": has_personal_contributions,
+            "personal_contribution_status": personal_contribution_status,
+            "has_demo_urls": has_demo_urls,
+            "demo_url_status": demo_url_status,
             "average_code_quality_score": avg_code_quality,
             "fetched_at": overall_fetched_at,
             "cache_hit": overall_cache_hit,
