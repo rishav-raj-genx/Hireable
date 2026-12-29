@@ -30,6 +30,7 @@ interface SessionRequest {
   experienceLevel: ExperienceLevel;
   companyType: CompanyType;
   targetCompany?: string;
+  jobDescription?: string;
   customInstructions?: string;
   focusAreas: string[];
   mode: InterviewMode;
@@ -62,13 +63,23 @@ interface ResumeInfo {
 }
 
 interface JobInfo {
+  id?: string;
   title: string;
   company: string;
+  location?: string;
+  description?: string;
+  requiredSkills?: string[];
   minimumThresholdScore: number;
 }
 
 interface RoomMetadata {
   interviewId: string;
+  jobId?: string;
+  targetRole?: string;
+  targetCompany?: string;
+  companyType?: CompanyType;
+  customInstructions?: string;
+  jobDescription?: string;
   student: StudentInfo;
   resume: ResumeInfo;
   job: JobInfo | null;
@@ -147,7 +158,8 @@ function parseSessionRequest(value: unknown): SessionRequest | null {
       "other",
     ),
     targetCompany: optionalText(value.targetCompany, 120),
-    customInstructions: optionalText(value.customInstructions, 500),
+    jobDescription: optionalText(value.jobDescription, 8000),
+    customInstructions: optionalText(value.customInstructions, 2000),
     mode: enumValue(value.mode, ["voice", "text"] as const, "voice"),
     provider: enumValue(value.provider, ["cloud_api", "ollama_local"] as const, "cloud_api"),
   };
@@ -333,26 +345,41 @@ Deno.serve(async (req: Request) => {
 
     // --- Fetch job info or provide canonical fallback ---
     let jobInfo: JobInfo = {
+      id: body.jobId || undefined,
       title: body.targetRole,
       company: body.targetCompany || "Target Company",
+      description: body.jobDescription || undefined,
       minimumThresholdScore: 70,
     };
 
     if (body.jobId) {
-      const { data: job } = await serviceClient
+      const { data: job, error: jobError } = await serviceClient
         .from("discovered_jobs")
-        .select("title, company")
+        .select("id, title, company, location, description, required_skills")
         .eq("id", body.jobId)
         .maybeSingle();
 
-      if (job) {
+      if (jobError) {
+        console.warn("Failed to look up discovered_jobs record:", jobError.message);
+      } else if (job) {
+        const resolvedDescription =
+          body.jobDescription || (typeof job.description === "string" ? job.description.trim().slice(0, 8000) : "");
         jobInfo = {
+          id: typeof job.id === "string" ? job.id : body.jobId,
           title: body.targetRole || job.title || "Target Role",
           company: body.targetCompany || job.company || "Target Company",
+          location: typeof job.location === "string" && job.location.trim() ? job.location.trim() : undefined,
+          description: resolvedDescription || undefined,
+          requiredSkills: Array.isArray(job.required_skills)
+            ? job.required_skills.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0).slice(0, 12)
+            : undefined,
           minimumThresholdScore: 70,
         };
       }
     }
+
+    const effectiveTargetCompany = body.targetCompany || (jobInfo.company !== "Target Company" ? jobInfo.company : undefined);
+    const effectiveJobDescription = body.jobDescription || jobInfo.description || undefined;
 
     // --- Validate LiveKit configuration first before doing any database mutations ---
     const rawLivekitUrl = Deno.env.get("LIVEKIT_URL");
@@ -402,6 +429,12 @@ Deno.serve(async (req: Request) => {
     // --- Build room metadata ---
     const roomMetadata: RoomMetadata = {
       interviewId,
+      jobId: body.jobId || undefined,
+      targetRole: body.targetRole,
+      targetCompany: effectiveTargetCompany,
+      companyType: body.companyType,
+      customInstructions: body.customInstructions,
+      jobDescription: effectiveJobDescription,
       student: {
         id: jwtUserId,
         name: studentName,
@@ -415,7 +448,11 @@ Deno.serve(async (req: Request) => {
       focusAreas,
       difficulty: body.difficulty,
       experienceLevel: body.experienceLevel,
-      config: body,
+      config: {
+        ...body,
+        targetCompany: effectiveTargetCompany,
+        jobDescription: effectiveJobDescription,
+      },
       durationMinutes: resolvedDuration,
       target_duration_minutes: resolvedDuration,
       mode: body.mode,
@@ -435,7 +472,7 @@ Deno.serve(async (req: Request) => {
         target_role: body.targetRole,
         job_id: body.jobId || null,
         resume_id: body.resumeId || null,
-        config: body,
+        config: roomMetadata.config,
         room_metadata: roomMetadata,
         status: "created",
       });

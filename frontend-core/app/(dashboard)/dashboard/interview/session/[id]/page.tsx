@@ -138,6 +138,13 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
     experienceLevel?: string;
     roundFormat?: RoundFormat;
     includeCoding?: boolean;
+    jobId?: string;
+    targetCompany?: string;
+    companyType?: string;
+    customInstructions?: string;
+    jobDescription?: string;
+    jobLocation?: string;
+    requiredSkills?: string[];
   } | null>(null);
 
   const persistCompletion = useCallback(async (
@@ -234,13 +241,23 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
       try {
         const { data } = await supabase
           .from('interview_sessions')
-          .select('target_role, config')
+          .select('target_role, job_id, config, room_metadata')
           .eq('id', id)
           .maybeSingle();
 
         if (data) {
           const cfg = (data.config && typeof data.config === 'object') ? data.config as Record<string, unknown> : {};
+          const meta = (data.room_metadata && typeof data.room_metadata === 'object') ? data.room_metadata as Record<string, unknown> : {};
+          const job = (meta.job && typeof meta.job === 'object') ? meta.job as Record<string, unknown> : {};
           const topics = Array.isArray(cfg.topics) ? (cfg.topics as string[]) : [];
+          const resolvedCompany =
+            typeof cfg.targetCompany === 'string' && cfg.targetCompany.trim()
+              ? cfg.targetCompany.trim()
+              : typeof meta.targetCompany === 'string' && meta.targetCompany.trim()
+              ? meta.targetCompany.trim()
+              : typeof job.company === 'string' && job.company.trim() && job.company !== 'Target Company'
+              ? job.company.trim()
+              : undefined;
           setSessionMeta({
             targetRole: data.target_role || undefined,
             topics,
@@ -255,6 +272,44 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
               ? cfg.includeCoding
               : typeof cfg.include_coding === 'boolean'
               ? cfg.include_coding
+              : undefined,
+            jobId:
+              typeof data.job_id === 'string' && data.job_id.trim()
+                ? data.job_id.trim()
+                : typeof cfg.jobId === 'string' && cfg.jobId.trim()
+                ? cfg.jobId.trim()
+                : typeof meta.jobId === 'string' && meta.jobId.trim()
+                ? meta.jobId.trim()
+                : typeof job.id === 'string' && job.id.trim()
+                ? job.id.trim()
+                : undefined,
+            targetCompany: resolvedCompany,
+            companyType:
+              typeof cfg.companyType === 'string' && cfg.companyType.trim()
+                ? cfg.companyType.trim()
+                : typeof meta.companyType === 'string' && meta.companyType.trim()
+                ? meta.companyType.trim()
+                : undefined,
+            customInstructions:
+              typeof cfg.customInstructions === 'string' && cfg.customInstructions.trim()
+                ? cfg.customInstructions.trim()
+                : typeof meta.customInstructions === 'string' && meta.customInstructions.trim()
+                ? meta.customInstructions.trim()
+                : undefined,
+            jobDescription:
+              typeof cfg.jobDescription === 'string' && cfg.jobDescription.trim()
+                ? cfg.jobDescription.trim()
+                : typeof meta.jobDescription === 'string' && meta.jobDescription.trim()
+                ? meta.jobDescription.trim()
+                : typeof job.description === 'string' && job.description.trim()
+                ? job.description.trim()
+                : undefined,
+            jobLocation:
+              typeof job.location === 'string' && job.location.trim()
+                ? job.location.trim()
+                : undefined,
+            requiredSkills: Array.isArray(job.requiredSkills)
+              ? job.requiredSkills.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
               : undefined,
           });
         }
@@ -584,8 +639,15 @@ export default function InterviewSessionPage({ params }: { params: { id: string 
           targetRole={effectiveTargetRole}
           durationMinutes={liveKitStore.currentInterview?.durationMinutes || sessionMeta?.durationMinutes || 15}
           topics={effectiveTopics}
-          difficulty={sessionMeta?.difficulty}
-          experienceLevel={sessionMeta?.experienceLevel}
+          difficulty={sessionMeta?.difficulty ?? liveKitStore.currentInterview?.difficulty}
+          experienceLevel={sessionMeta?.experienceLevel ?? liveKitStore.currentInterview?.experienceLevel}
+          jobId={sessionMeta?.jobId ?? liveKitStore.currentInterview?.jobId}
+          targetCompany={sessionMeta?.targetCompany ?? liveKitStore.currentInterview?.targetCompany}
+          companyType={sessionMeta?.companyType ?? liveKitStore.currentInterview?.companyType}
+          customInstructions={sessionMeta?.customInstructions ?? liveKitStore.currentInterview?.customInstructions}
+          jobDescription={sessionMeta?.jobDescription ?? liveKitStore.currentInterview?.jobDescription}
+          jobLocation={sessionMeta?.jobLocation}
+          candidateName={user?.displayName || undefined}
           userId={user?.id}
           onFinish={async (resultsPayload) => {
             await persistCompletion(resultsPayload, resultsPayload.transcript || []);

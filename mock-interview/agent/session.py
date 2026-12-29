@@ -787,6 +787,34 @@ def build_difficulty_instructions(context: InterviewContext, config: SessionConf
     )
 
 
+def build_role_and_job_context_block(context: InterviewContext, config: SessionConfig) -> str:
+    """Render employer, role, JD, and custom instructions context without inventing stages."""
+    lines: list[str] = []
+    target_company = context.target_company.strip() or config.target_company.strip()
+    if target_company:
+        lines.append(
+            "Target company context (role reference only; do not claim unverified "
+            f"company-specific interview steps): {target_company}"
+        )
+    company_type = context.company_type.strip() or config.company_type.strip()
+    if company_type and company_type != "other":
+        lines.append(f"Company type: {company_type.replace('_', ' ')}")
+    if context.job_location.strip():
+        lines.append(f"Job location: {context.job_location.strip()}")
+    if context.responsibilities:
+        lines.append(f"Role responsibilities: {'; '.join(context.responsibilities[:8])}")
+    if context.preferred_skills:
+        lines.append(f"Preferred skills: {', '.join(context.preferred_skills[:12])}")
+    job_description = context.job_description.strip() or config.job_description.strip()
+    if job_description:
+        compact_jd = " ".join(job_description.split())
+        lines.append(f"Job description excerpt: {compact_jd[:1200]}")
+    custom_instructions = context.custom_instructions.strip() or config.custom_instructions.strip()
+    if custom_instructions:
+        lines.append(f"Candidate custom interviewer instructions: {custom_instructions[:2000]}")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
 def build_agent_system_prompt(context: InterviewContext, config: SessionConfig) -> str:
     """Build dynamic AI system prompt aligned with the candidate's role and difficulty."""
     is_eng = is_engineering_role(context, config)
@@ -796,16 +824,12 @@ def build_agent_system_prompt(context: InterviewContext, config: SessionConfig) 
     difficulty_instructions = build_difficulty_instructions(context, config)
     session_label = "technical and behavioral" if is_eng else "role-specific and behavioral"
     closing_instruction = build_coding_round_instruction(context, config)
-    company_note = (
-        f"Target company context (role reference only; do not claim unverified company-specific interview steps): {context.target_company}\n"
-        if context.target_company.strip()
-        else ""
-    )
+    role_job_context = build_role_and_job_context_block(context, config)
 
     return (
         f"You are an experienced, empathetic, and professional mock interviewer conducting a {config.target_duration_minutes}-minute "
         f"{session_label} session for the {role_label} position.\n\n"
-        f"{company_note}"
+        f"{role_job_context}"
         f"Configured difficulty: {config.difficulty.upper()}\n"
         f"Candidate experience level: {config.experience_level}\n"
         f"Required focus topics: {focus_topics}\n\n"

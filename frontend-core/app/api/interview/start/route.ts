@@ -103,6 +103,17 @@ export async function POST(request: NextRequest) {
 
     const mode = body.mode === 'text' ? 'text' : 'voice';
     const provider = body.provider === 'ollama_local' ? 'ollama_local' : 'cloud_api';
+    const companyType: CompanyType =
+      body.companyType === 'product_based'
+      || body.companyType === 'startup'
+      || body.companyType === 'service_based'
+      || body.companyType === 'other'
+        ? body.companyType
+        : 'other';
+    const jobId = typeof body.jobId === 'string' ? body.jobId.trim().slice(0, 200) : '';
+    const resumeId = typeof body.resumeId === 'string' ? body.resumeId.trim().slice(0, 200) : '';
+    const customInstructions =
+      typeof body.customInstructions === 'string' ? body.customInstructions.trim().slice(0, 2000) : '';
     const targetCompany = typeof body.targetCompany === 'string' ? body.targetCompany.trim().slice(0, 120) : '';
     const jobDescription = typeof body.jobDescription === 'string' ? body.jobDescription.trim().slice(0, 8000) : '';
     const requestedRoundFormat = normalizeRoundFormat(body.roundFormat);
@@ -131,7 +142,7 @@ export async function POST(request: NextRequest) {
     // ── 1. Check Profile Entitlements & Credits ──────────────────────────────
     const { data: profile, error: profileError } = await adminClient
       .from('profiles')
-      .select('id, email, display_name, target_role, skills, github_username, interview_credits, is_premium')
+      .select('id, email, display_name, target_role, skills, github_username, resume_pdf_path, projects, interview_credits, is_premium')
       .eq('id', user.id)
       .maybeSingle();
 
@@ -178,22 +189,109 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ── 2. Build Session Identifiers & Configuration ────────────────────────
+    // ── 2. Build Session Identifiers, Resume & Job Metadata ─────────────────
     const sessionUuid = randomUUID();
     const interviewId = `intv_${sessionUuid}`;
     const roomName = `interview_${user.id}_${sessionUuid.slice(0, 8)}`;
 
+    const profileProjects: unknown[] = Array.isArray(profile.projects) ? profile.projects : [];
+    const structuredProjects = profileProjects
+      .filter((proj): proj is Record<string, unknown> => typeof proj === 'object' && proj !== null && !Array.isArray(proj))
+      .map((proj) => ({
+        title: typeof proj.name === 'string' ? proj.name : typeof proj.title === 'string' ? proj.title : undefined,
+        description: typeof proj.description === 'string' ? proj.description : undefined,
+        tech_stack: Array.isArray(proj.tech_stack)
+          ? (proj.tech_stack as string[])
+          : Array.isArray(proj.skills)
+          ? (proj.skills as string[])
+          : undefined,
+        live_url: typeof proj.liveUrl === 'string' ? proj.liveUrl : typeof proj.live_url === 'string' ? proj.live_url : undefined,
+        github_url: typeof proj.repositoryUrl === 'string' ? proj.repositoryUrl : typeof proj.github_url === 'string' ? proj.github_url : undefined,
+      }))
+      .slice(0, 5);
+
+    let resumePdfUrl = '';
+    if (typeof profile.resume_pdf_path === 'string' && profile.resume_pdf_path.trim()) {
+      try {
+        const { data: signedUrlData, error: signErr } = await adminClient
+          .storage
+          .from('candidate-documents')
+          .createSignedUrl(profile.resume_pdf_path, 1800);
+        if (signErr) {
+          console.warn('[Interview Start] Failed to create resume signed URL:', signErr.message);
+        } else {
+          resumePdfUrl = signedUrlData?.signedUrl || '';
+        }
+      } catch (signException) {
+        console.warn('[Interview Start] Unexpected error signing resume PDF:', signException);
+      }
+    }
+
+    const resumeInfo = {
+      parsedText: resumeId ? `Resume reference: ${resumeId}` : '',
+      keySkills: Array.isArray(profile.skills) ? profile.skills : [],
+      pdfUrl: resumePdfUrl,
+      isVerified: false,
+      structuredProjects,
+    };
+
+    let jobInfo: {
+      id?: string;
+      title: string;
+      company: string;
+      location?: string;
+      description?: string;
+      requiredSkills?: string[];
+      minimumThresholdScore: number;
+    } = {
+      id: jobId || undefined,
+      title: targetRole,
+      company: targetCompany || 'Target Company',
+      description: jobDescription || undefined,
+      minimumThresholdScore: 70,
+    };
+
+    if (jobId) {
+      const { data: job, error: jobError } = await adminClient
+        .from('discovered_jobs')
+        .select('id, title, company, location, description, required_skills')
+        .eq('id', jobId)
+        .maybeSingle();
+
+      if (jobError) {
+        console.warn('[Interview Start] Failed to look up discovered_jobs record:', jobError.message);
+      } else if (job) {
+        const resolvedDescription =
+          jobDescription || (typeof job.description === 'string' ? job.description.trim().slice(0, 8000) : '');
+        jobInfo = {
+          id: typeof job.id === 'string' ? job.id : jobId,
+          title: targetRole || job.title || 'Target Role',
+          company: targetCompany || job.company || 'Target Company',
+          location: typeof job.location === 'string' && job.location.trim() ? job.location.trim() : undefined,
+          description: resolvedDescription || undefined,
+          requiredSkills: Array.isArray(job.required_skills)
+            ? job.required_skills.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 12)
+            : undefined,
+          minimumThresholdScore: 70,
+        };
+      }
+    }
+
+    const effectiveJobDescription = jobDescription || jobInfo.description || undefined;
+    const effectiveTargetCompany = targetCompany || (jobInfo.company !== 'Target Company' ? jobInfo.company : undefined);
+
     const sessionConfig = {
       targetRole,
+      jobId: jobId || undefined,
       experienceLevel,
       topics: focusTopics,
       focusAreas: focusTopics,
       durationMinutes,
       difficulty,
-      companyType: body.companyType || 'other',
-      targetCompany: targetCompany || undefined,
-      jobDescription: jobDescription || undefined,
-      customInstructions: body.customInstructions?.trim() || undefined,
+      companyType,
+      targetCompany: effectiveTargetCompany,
+      jobDescription: effectiveJobDescription,
+      customInstructions: customInstructions || undefined,
       mode,
       provider,
       roundFormat: requestedRoundFormat,
@@ -214,10 +312,15 @@ export async function POST(request: NextRequest) {
 
     const roomMetadata = {
       interviewId,
+      jobId: jobId || undefined,
       student: studentInfo,
+      resume: resumeInfo,
+      job: jobInfo,
       targetRole,
-      targetCompany: targetCompany || undefined,
-      jobDescription: jobDescription || undefined,
+      targetCompany: effectiveTargetCompany,
+      companyType,
+      customInstructions: customInstructions || undefined,
+      jobDescription: effectiveJobDescription,
       focusAreas: focusTopics,
       difficulty,
       experienceLevel,
@@ -241,8 +344,8 @@ export async function POST(request: NextRequest) {
         student_id: user.id,
         livekit_room_name: roomName,
         target_role: targetRole,
-        job_id: body.jobId || null,
-        resume_id: body.resumeId || null,
+        job_id: jobId || null,
+        resume_id: resumeId || null,
         config: sessionConfig,
         room_metadata: roomMetadata,
         status: 'in_progress',

@@ -59,6 +59,7 @@ from agent.session import (
     build_coding_round_instruction,
     build_difficulty_instructions,
     build_question_plan,
+    build_role_and_job_context_block,
     is_engineering_role,
     resolve_round_format,
 )
@@ -991,6 +992,11 @@ def _session_config_from_metadata(
         experience_level=experience_level,
         round_format=round_format,  # type: ignore[arg-type]
         include_coding=include_coding,
+        job_id=context.job_id,
+        target_company=context.target_company,
+        company_type=context.company_type,
+        custom_instructions=context.custom_instructions,
+        job_description=context.job_description,
     )
 
 
@@ -1057,16 +1063,12 @@ def _interview_instructions(context: InterviewContext, config: SessionConfig) ->
     difficulty_instructions = build_difficulty_instructions(context, config)
     session_label = "technical and behavioral" if is_eng else "role-specific and behavioral"
     closing_instruction = build_coding_round_instruction(context, config)
-    company_note = (
-        f"Target company context (role reference only; do not claim unverified company-specific interview steps): {context.target_company}\n"
-        if context.target_company.strip()
-        else ""
-    )
+    role_job_context = build_role_and_job_context_block(context, config)
 
     return (
         f"You are an experienced, empathetic, and professional mock interviewer conducting a {config.target_duration_minutes}-minute "
         f"{session_label} session for the {role_label} position.\n\n"
-        f"{company_note}"
+        f"{role_job_context}"
         f"Configured difficulty: {config.difficulty.upper()}\n"
         f"Candidate experience level: {config.experience_level}\n"
         f"Required focus topics: {focus_topics}\n\n"
