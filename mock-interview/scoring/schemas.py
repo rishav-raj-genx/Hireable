@@ -152,7 +152,7 @@ class TranscriptTurn(BaseModel):
 class DimensionScore(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    score: int = Field(ge=0, le=100)
+    score: int | None = Field(default=None, ge=0, le=100)
     feedback: str = ""
     strengths: list[str] = Field(default_factory=list)
     improvement_areas: list[str] = Field(default_factory=list)
@@ -167,8 +167,8 @@ class InterviewResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     contract_version: Literal["v0"] = CONTRACT_VERSION
-    interview_score: float = Field(ge=0, le=100)
-    transcript: list[TranscriptTurn] = Field(min_length=1)
+    interview_score: float | None = Field(default=None, ge=0, le=100)
+    transcript: list[TranscriptTurn] = Field(default_factory=list)
     summary: str = Field(min_length=1)
     strengths: list[str] = Field(min_length=1)
     improvement_areas: list[str] = Field(min_length=1)
