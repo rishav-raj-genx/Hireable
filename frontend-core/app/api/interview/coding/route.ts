@@ -416,27 +416,176 @@ async function persistCodingAssessment(input: PersistCodingAssessmentInput): Pro
   return interviewId;
 }
 
-// Helper: Run Python code via python3 subprocess with exact line error detection
-function executePythonCode(problemId: string, code: string): {
-  status: 'success' | 'compile_error' | 'runtime_error';
-  test_cases?: Array<{
-    id: string;
-    name: string;
-    passed: boolean;
-    input?: unknown;
-    actual?: unknown;
-    expected?: unknown;
-    runtime_ms?: number;
-    error?: string;
+interface CodeExecutionTestCase {
+  id: string;
+  name: string;
+  passed: boolean;
+  input?: unknown;
+  actual?: unknown;
+  expected?: unknown;
+  runtime_ms?: number;
+  error?: string;
+}
+
+interface CodeExecutionError {
+  type: string;
+  line?: number;
+  column?: number;
+  message: string;
+  details: string;
+}
+
+interface CodeExecutionResult {
+  status: 'success' | 'compile_error' | 'runtime_error' | 'timeout' | 'runner_unavailable';
+  test_cases?: CodeExecutionTestCase[];
+  error?: CodeExecutionError;
+}
+
+interface FakeTimerHandle {
+  setTimeout: (cb: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => number;
+  clearTimeout: (id: number) => void;
+  advanceBy: (ms: number) => void;
+  drainAsync: (
+    promise: Promise<unknown>,
+    maxSteps?: number,
+    deadlineMs?: number,
+  ) => Promise<{
+    settled: boolean;
+    resolved: boolean;
+    value: unknown;
+    timedOut: boolean;
   }>;
-  error?: {
-    type: string;
-    line?: number;
-    column?: number;
-    message: string;
-    details: string;
+  recordedDelays: number[];
+  clearAll: () => void;
+}
+
+function createFakeTimers(): FakeTimerHandle {
+  let virtualNow = 0;
+  let nextId = 1;
+  interface TimerEntry {
+    cb: (...args: unknown[]) => void;
+    at: number;
+    args: unknown[];
+  }
+  interface ScheduledTimer extends TimerEntry {
+    id: number;
+  }
+
+  const timers = new Map<number, TimerEntry>();
+  const recordedDelays: number[] = [];
+
+  const pickNextTimer = (maxAt?: number): ScheduledTimer | null => {
+    let nextEntry: ScheduledTimer | null = null;
+    timers.forEach((entry, id) => {
+      if (maxAt !== undefined && entry.at > maxAt) return;
+      if (!nextEntry || entry.at < nextEntry.at || (entry.at === nextEntry.at && id < nextEntry.id)) {
+        nextEntry = { id, ...entry };
+      }
+    });
+    return nextEntry;
   };
-} {
+
+  const fakeSetTimeout = (cb: (...args: unknown[]) => void, ms = 0, ...args: unknown[]): number => {
+    const id = nextId++;
+    const delay = Number.isFinite(Number(ms)) ? Math.max(0, Number(ms)) : 0;
+    timers.set(id, { cb, at: virtualNow + delay, args });
+    recordedDelays.push(delay);
+    return id;
+  };
+
+  const fakeClearTimeout = (id: number): void => {
+    timers.delete(id);
+  };
+
+  const advanceBy = (ms: number): void => {
+    const target = virtualNow + Math.max(0, Number(ms) || 0);
+    let steps = 0;
+    while (steps < 1000) {
+      const nextEntry = pickNextTimer(target);
+      if (!nextEntry) break;
+      timers.delete(nextEntry.id);
+      virtualNow = nextEntry.at;
+      nextEntry.cb(...nextEntry.args);
+      steps += 1;
+    }
+    if (steps >= 1000) {
+      throw new Error('Script execution timed out');
+    }
+    virtualNow = target;
+  };
+
+  const drainAsync = async (
+    promise: Promise<unknown>,
+    maxSteps = 50,
+    deadlineMs = 1500,
+  ): Promise<{ settled: boolean; resolved: boolean; value: unknown; timedOut: boolean }> => {
+    let settled = false;
+    let resolved = false;
+    let value: unknown;
+    const deadline = Date.now() + deadlineMs;
+    Promise.resolve(promise).then(
+      (v) => {
+        settled = true;
+        resolved = true;
+        value = v;
+      },
+      (e: unknown) => {
+        settled = true;
+        resolved = false;
+        value = e;
+      },
+    );
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let k = 0; k < 25; k += 1) {
+        if (settled) return;
+        await Promise.resolve();
+      }
+    };
+    await flushMicrotasks();
+    let steps = 0;
+    while (!settled && steps < maxSteps && Date.now() < deadline) {
+      const nextEntry = pickNextTimer();
+      if (!nextEntry) break;
+      timers.delete(nextEntry.id);
+      virtualNow = nextEntry.at;
+      nextEntry.cb(...nextEntry.args);
+      steps += 1;
+      await flushMicrotasks();
+    }
+    if (!settled) {
+      return {
+        settled: false,
+        resolved: false,
+        value: undefined,
+        timedOut: Date.now() >= deadline || steps >= maxSteps,
+      };
+    }
+    return { settled: true, resolved, value, timedOut: false };
+  };
+
+  return {
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    advanceBy,
+    drainAsync,
+    recordedDelays,
+    clearAll: () => timers.clear(),
+  };
+}
+
+function isVmTimeoutError(err: unknown): boolean {
+  if (!isRecord(err)) return false;
+  const code = typeof err.code === 'string' ? err.code : '';
+  const message = typeof err.message === 'string' ? err.message : '';
+  return code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' || /Script execution timed out/i.test(message);
+}
+
+function isHttpStatusResponse(value: unknown, status: number): boolean {
+  return isRecord(value) && value.status === status;
+}
+
+// Helper: Run Python code via python3 subprocess with exact line error detection
+function executePythonCode(problemId: string, code: string): CodeExecutionResult {
   const runnerScript = `
 import sys, json, ast, time, traceback, collections, heapq, math, bisect
 import typing
@@ -880,41 +1029,66 @@ else:
       timeout: 4000,
       maxBuffer: 1024 * 512,
     });
-    return JSON.parse(rawOutput.trim());
+    const trimmed = rawOutput.trim();
+    if (!trimmed) {
+      return {
+        status: 'runner_unavailable',
+        error: {
+          type: 'RunnerUnavailableError',
+          message: 'Python execution runtime returned no output.',
+          details: 'The runner exited without producing a result payload.',
+        },
+      };
+    }
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!isRecord(parsed) || typeof parsed.status !== 'string') {
+      return {
+        status: 'runner_unavailable',
+        error: {
+          type: 'RunnerUnavailableError',
+          message: 'Python execution runtime returned an invalid response.',
+          details: 'Expected a JSON execution result payload.',
+        },
+      };
+    }
+    return parsed as unknown as CodeExecutionResult;
   } catch (err: unknown) {
-    const errStr = String(err);
+    const errRecord = isRecord(err) ? err : {};
+    const codeVal = typeof errRecord.code === 'string' ? errRecord.code : '';
+    const signalVal = typeof errRecord.signal === 'string' ? errRecord.signal : '';
+    const killed = errRecord.killed === true;
+    const message = err instanceof Error ? err.message : String(err);
+
+    if (
+      codeVal === 'ETIMEDOUT'
+      || killed
+      || signalVal === 'SIGTERM'
+      || signalVal === 'SIGXCPU'
+      || signalVal === 'SIGKILL'
+    ) {
+      return {
+        status: 'timeout',
+        error: {
+          type: 'TimeoutError',
+          message: 'Python code execution timed out before finishing.',
+          details: message,
+        },
+      };
+    }
+
     return {
-      status: 'compile_error',
+      status: 'runner_unavailable',
       error: {
-        type: 'SyntaxError',
-        message: 'Compilation or execution failed',
-        details: errStr,
+        type: 'RunnerUnavailableError',
+        message: 'Python execution runtime is temporarily unavailable.',
+        details: message,
       },
     };
   }
 }
 
 // Helper: Run JavaScript / TypeScript code via Node VM
-function executeJsCode(problemId: string, code: string): {
-  status: 'success' | 'compile_error' | 'runtime_error';
-  test_cases?: Array<{
-    id: string;
-    name: string;
-    passed: boolean;
-    input?: unknown;
-    actual?: unknown;
-    expected?: unknown;
-    runtime_ms?: number;
-    error?: string;
-  }>;
-  error?: {
-    type: string;
-    line?: number;
-    column?: number;
-    message: string;
-    details: string;
-  };
-} {
+async function executeJsCode(problemId: string, code: string): Promise<CodeExecutionResult> {
   // Step 1: Transpile TypeScript / Modern ES syntax to standard JavaScript
   let executableCode = code;
   try {
@@ -953,6 +1127,7 @@ function executeJsCode(problemId: string, code: string): {
   }
 
   // Step 3: Contextual execution with extraction wrapper
+  const timers = createFakeTimers();
   const exportsObj: Record<string, unknown> = {};
   const moduleObj: { exports: unknown } = { exports: exportsObj };
   const sandbox: Record<string, unknown> = {
@@ -968,11 +1143,14 @@ function executeJsCode(problemId: string, code: string): {
     Date,
     RegExp,
     JSON,
-    setTimeout,
-    clearTimeout,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     setInterval,
     clearInterval,
     Promise,
+    fetch: async () => {
+      throw new Error('fetch is not configured');
+    },
     exports: exportsObj,
     module: moduleObj,
   };
@@ -1002,6 +1180,16 @@ ${executableCode}
     exported = (script.runInContext(context, { timeout: 3000 }) || {}) as Record<string, unknown>;
   } catch (err: unknown) {
     const e = err as Error;
+    if (isVmTimeoutError(err)) {
+      return {
+        status: 'timeout',
+        error: {
+          type: 'TimeoutError',
+          message: 'JavaScript code execution timed out before finishing.',
+          details: e.message || 'Execution exceeded the allowed time limit.',
+        },
+      };
+    }
     return {
       status: 'runtime_error',
       error: {
@@ -1217,83 +1405,191 @@ ${executableCode}
       };
     }
 
-    const results: Array<{
-      id: string;
-      name: string;
-      passed: boolean;
-      actual: unknown;
-      expected: unknown;
-      runtime_ms: number;
-      error?: string;
-    }> = [];
+    const results: CodeExecutionTestCase[] = [];
 
-    // Test 1: Function wrapper returned
+    // Test 1: Rapid calls coalesced into one final invocation after delayMs
     try {
-      const d1 = debounce(() => {}, 50);
-      const isFn = typeof d1 === 'function';
-      results.push({
-        id: 'tc1',
-        name: 'Rapid Calls Coalescing',
-        passed: isFn,
-        actual: isFn ? 'Callable wrapper initialized' : 'debounce did not return a function',
-        expected: 'Callable wrapper initialized',
-        runtime_ms: 10.0,
-      });
+      timers.clearAll();
+      const calls: unknown[] = [];
+      const d1 = debounce((v: unknown) => {
+        calls.push(v);
+      }, 100);
+      if (typeof d1 !== 'function') {
+        results.push({
+          id: 'tc1',
+          name: 'Rapid Calls Coalescing',
+          passed: false,
+          actual: 'debounce did not return a function',
+          expected: '1 invocation(s): ["c"]',
+          runtime_ms: 0,
+        });
+      } else {
+        d1('a');
+        timers.advanceBy(50);
+        d1('b');
+        timers.advanceBy(50);
+        d1('c');
+        const calledEarlyBefore = calls.length > 0;
+        timers.advanceBy(99);
+        const calledBeforeDelay = calls.length > 0;
+        timers.advanceBy(1);
+        const passed1 =
+          !calledEarlyBefore
+          && !calledBeforeDelay
+          && calls.length === 1
+          && calls[0] === 'c';
+        results.push({
+          id: 'tc1',
+          name: 'Rapid Calls Coalescing',
+          passed: passed1,
+          actual: calledEarlyBefore || calledBeforeDelay
+            ? `Invoked prematurely (${JSON.stringify(calls)})`
+            : `${calls.length} invocation(s): ${JSON.stringify(calls)}`,
+          expected: '1 invocation(s): ["c"]',
+          runtime_ms: 1.0,
+        });
+      }
     } catch (e: unknown) {
+      if (isVmTimeoutError(e)) {
+        return {
+          status: 'timeout',
+          error: {
+            type: 'TimeoutError',
+            message: 'JavaScript code execution timed out before finishing.',
+            details: e instanceof Error ? e.message : String(e),
+          },
+        };
+      }
       results.push({
         id: 'tc1',
         name: 'Rapid Calls Coalescing',
         passed: false,
         actual: String(e),
-        expected: 'Callable wrapper initialized',
+        expected: '1 invocation(s): ["c"]',
         runtime_ms: 0,
         error: String(e),
       });
     }
 
-    // Test 2: Has .cancel() method
+    // Test 2: Spaced invocations preserve argument and `this` forwarding
     try {
-      const d2 = debounce(() => {}, 50);
-      const hasCancel = typeof d2 === 'function' && typeof d2.cancel === 'function';
-      results.push({
-        id: 'tc2',
-        name: 'Timer Cancellation (.cancel())',
-        passed: hasCancel,
-        actual: hasCancel ? '.cancel() method confirmed' : 'Missing .cancel() method on returned function',
-        expected: '.cancel() method confirmed',
-        runtime_ms: 5.0,
-      });
+      timers.clearAll();
+      const ctx = { tag: 'search' };
+      const calls: Array<{ ctx: unknown; args: unknown[] }> = [];
+      const d2 = debounce(function (this: unknown, ...args: unknown[]) {
+        calls.push({ ctx: this, args });
+      }, 100);
+      if (typeof d2 !== 'function') {
+        results.push({
+          id: 'tc2',
+          name: 'Spaced Invocations & Context Forwarding',
+          passed: false,
+          actual: 'debounce did not return a function',
+          expected: '2 invocations preserving args and this context',
+          runtime_ms: 0,
+        });
+      } else {
+        d2.call(ctx, 'first', 1);
+        timers.advanceBy(100);
+        d2.call(ctx, 'second', 2);
+        timers.advanceBy(100);
+        const passed2 =
+          calls.length === 2
+          && calls[0].ctx === ctx
+          && JSON.stringify(calls[0].args) === '["first",1]'
+          && calls[1].ctx === ctx
+          && JSON.stringify(calls[1].args) === '["second",2]';
+        const contextPreserved = calls.length === 2 && calls[0].ctx === ctx && calls[1].ctx === ctx;
+        results.push({
+          id: 'tc2',
+          name: 'Spaced Invocations & Context Forwarding',
+          passed: passed2,
+          actual: passed2
+            ? '2 invocations with args and this preserved'
+            : `${calls.length} invocation(s), contextPreserved=${contextPreserved}, args=${JSON.stringify(calls.map((c) => c.args))}`,
+          expected: '2 invocations preserving args and this context',
+          runtime_ms: 1.0,
+        });
+      }
     } catch (e: unknown) {
+      if (isVmTimeoutError(e)) {
+        return {
+          status: 'timeout',
+          error: {
+            type: 'TimeoutError',
+            message: 'JavaScript code execution timed out before finishing.',
+            details: e instanceof Error ? e.message : String(e),
+          },
+        };
+      }
       results.push({
         id: 'tc2',
-        name: 'Timer Cancellation (.cancel())',
+        name: 'Spaced Invocations & Context Forwarding',
         passed: false,
         actual: String(e),
-        expected: '.cancel() method confirmed',
+        expected: '2 invocations preserving args and this context',
         runtime_ms: 0,
         error: String(e),
       });
     }
 
-    // Test 3: Context and argument forwarding
+    // Test 3: .cancel() aborts a genuinely scheduled pending invocation
     try {
-      const d3 = debounce((a: unknown) => a, 20);
-      const isCallable = typeof d3 === 'function';
-      results.push({
-        id: 'tc3',
-        name: 'Argument & Context Forwarding',
-        passed: isCallable,
-        actual: isCallable ? 'Arguments forwarded properly' : 'Invalid callable',
-        expected: 'Arguments forwarded properly',
-        runtime_ms: 5.0,
-      });
+      timers.clearAll();
+      const calls: unknown[] = [];
+      const d3 = debounce((v: unknown) => {
+        calls.push(v);
+      }, 100);
+      const cancelFn = typeof d3 === 'function' ? d3.cancel : undefined;
+      if (typeof d3 !== 'function' || typeof cancelFn !== 'function') {
+        results.push({
+          id: 'tc3',
+          name: 'Timer Cancellation (.cancel())',
+          passed: false,
+          actual: typeof d3 !== 'function' ? 'debounce did not return a function' : 'Missing .cancel() method on returned function',
+          expected: 'Scheduled call fires when uncancelled and is skipped after .cancel()',
+          runtime_ms: 0,
+        });
+      } else {
+        d3('scheduled');
+        timers.advanceBy(100);
+        const firesWhenUncancelled = calls.length === 1 && calls[0] === 'scheduled';
+        d3('cancelled');
+        timers.advanceBy(50);
+        cancelFn();
+        timers.advanceBy(100);
+        const cancelledCleanly = calls.length === 1;
+        const passed3 = firesWhenUncancelled && cancelledCleanly;
+        results.push({
+          id: 'tc3',
+          name: 'Timer Cancellation (.cancel())',
+          passed: passed3,
+          actual: !firesWhenUncancelled
+            ? 'Uncancelled invocation never fired'
+            : cancelledCleanly
+            ? 'Pending timer cancelled cleanly'
+            : `Timer fired despite .cancel() (${calls.length} total invocations)`,
+          expected: 'Scheduled call fires when uncancelled and is skipped after .cancel()',
+          runtime_ms: 1.0,
+        });
+      }
     } catch (e: unknown) {
+      if (isVmTimeoutError(e)) {
+        return {
+          status: 'timeout',
+          error: {
+            type: 'TimeoutError',
+            message: 'JavaScript code execution timed out before finishing.',
+            details: e instanceof Error ? e.message : String(e),
+          },
+        };
+      }
       results.push({
         id: 'tc3',
-        name: 'Argument & Context Forwarding',
+        name: 'Timer Cancellation (.cancel())',
         passed: false,
         actual: String(e),
-        expected: 'Arguments forwarded properly',
+        expected: 'Scheduled call fires when uncancelled and is skipped after .cancel()',
         runtime_ms: 0,
         error: String(e),
       });
@@ -1316,39 +1612,180 @@ ${executableCode}
       };
     }
 
-    const hasAsync = code.includes('async') || code.includes('Promise') || code.includes('then');
-    const hasRetryLoop = code.includes('for') || code.includes('while') || code.includes('retries') || code.includes('attempt');
-    const hasBackoff = code.includes('Math.pow') || code.includes('**') || code.includes('backoff') || code.includes('* 2');
+    const results: CodeExecutionTestCase[] = [];
 
-    return {
-      status: 'success',
-      test_cases: [
-        {
-          id: 'tc1',
-          name: 'Immediate HTTP 200 OK',
-          passed: hasAsync,
-          actual: hasAsync ? 'Asynchronous execution confirmed' : 'Non-async return signature',
-          expected: 'Asynchronous execution confirmed',
-          runtime_ms: 12.0,
-        },
-        {
-          id: 'tc2',
-          name: 'Transient 503 Retry & Exponential Backoff',
-          passed: hasRetryLoop && hasBackoff,
-          actual: hasRetryLoop && hasBackoff ? 'Exponential backoff loop implemented' : 'Missing retry loop or exponential backoff calculation',
-          expected: 'Exponential backoff loop implemented',
-          runtime_ms: 25.0,
-        },
-        {
-          id: 'tc3',
-          name: 'Client 404 Fail-Fast',
-          passed: hasAsync && (code.includes('404') || code.includes('status') || code.includes('throw') || code.includes('catch')),
-          actual: 'Fail-fast logic handled',
-          expected: 'Fail-fast logic handled',
-          runtime_ms: 8.0,
-        },
-      ],
-    };
+    // Test 1: Immediate HTTP 200 OK
+    try {
+      timers.clearAll();
+      timers.recordedDelays.length = 0;
+      let attempts1 = 0;
+      sandbox.fetch = async () => {
+        attempts1 += 1;
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({ ok: true }),
+          text: async () => 'ok',
+        };
+      };
+      const outcome1 = await timers.drainAsync(fetchFn('https://api.example.com/health', {}, 3, 100));
+      if (outcome1.timedOut) {
+        return {
+          status: 'timeout',
+          error: {
+            type: 'TimeoutError',
+            message: 'JavaScript code execution timed out before finishing.',
+            details: 'fetchWithRetry did not settle on immediate HTTP 200 OK.',
+          },
+        };
+      }
+      const passed1 =
+        outcome1.settled
+        && outcome1.resolved
+        && attempts1 === 1
+        && timers.recordedDelays.length === 0
+        && isHttpStatusResponse(outcome1.value, 200);
+      results.push({
+        id: 'tc1',
+        name: 'Immediate HTTP 200 OK',
+        passed: passed1,
+        actual: passed1
+          ? 'Returned HTTP 200 on attempt 1 with no delay'
+          : `settled=${outcome1.settled}, resolved=${outcome1.resolved}, attempts=${attempts1}, delays=${JSON.stringify(timers.recordedDelays)}`,
+        expected: 'Returned HTTP 200 on attempt 1 with no delay',
+        runtime_ms: 1.0,
+      });
+    } catch (e: unknown) {
+      results.push({
+        id: 'tc1',
+        name: 'Immediate HTTP 200 OK',
+        passed: false,
+        actual: String(e),
+        expected: 'Returned HTTP 200 on attempt 1 with no delay',
+        runtime_ms: 0,
+        error: String(e),
+      });
+    }
+
+    // Test 2: Transient 503 retries with backoff and recovers on attempt 3
+    try {
+      timers.clearAll();
+      timers.recordedDelays.length = 0;
+      let attempts2 = 0;
+      sandbox.fetch = async () => {
+        attempts2 += 1;
+        if (attempts2 < 3) {
+          return {
+            ok: false,
+            status: 503,
+            statusText: 'Service Unavailable',
+            json: async () => ({ error: 'unavailable' }),
+            text: async () => 'unavailable',
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({ recovered: true }),
+          text: async () => 'recovered',
+        };
+      };
+      const outcome2 = await timers.drainAsync(fetchFn('https://api.example.com/data', {}, 3, 100));
+      if (outcome2.timedOut) {
+        return {
+          status: 'timeout',
+          error: {
+            type: 'TimeoutError',
+            message: 'JavaScript code execution timed out before finishing.',
+            details: 'fetchWithRetry did not settle on transient 503 retry test.',
+          },
+        };
+      }
+      const passed2 =
+        outcome2.settled
+        && outcome2.resolved
+        && attempts2 === 3
+        && timers.recordedDelays.length >= 2
+        && timers.recordedDelays.some((d) => d > 0)
+        && isHttpStatusResponse(outcome2.value, 200);
+      results.push({
+        id: 'tc2',
+        name: 'Transient 503 Retry & Exponential Backoff',
+        passed: passed2,
+        actual: passed2
+          ? `Recovered on attempt ${attempts2} after delays ${JSON.stringify(timers.recordedDelays)}`
+          : `settled=${outcome2.settled}, resolved=${outcome2.resolved}, attempts=${attempts2}, delays=${JSON.stringify(timers.recordedDelays)}`,
+        expected: 'Retried twice with positive backoff delays and returned HTTP 200 on attempt 3',
+        runtime_ms: 1.0,
+      });
+    } catch (e: unknown) {
+      results.push({
+        id: 'tc2',
+        name: 'Transient 503 Retry & Exponential Backoff',
+        passed: false,
+        actual: String(e),
+        expected: 'Retried twice with positive backoff delays and returned HTTP 200 on attempt 3',
+        runtime_ms: 0,
+        error: String(e),
+      });
+    }
+
+    // Test 3: Client 404 fail-fast without retrying
+    try {
+      timers.clearAll();
+      timers.recordedDelays.length = 0;
+      let attempts3 = 0;
+      sandbox.fetch = async () => {
+        attempts3 += 1;
+        return {
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({ error: 'Not Found' }),
+          text: async () => 'Not Found',
+        };
+      };
+      const outcome3 = await timers.drainAsync(fetchFn('https://api.example.com/missing', {}, 3, 100));
+      if (outcome3.timedOut) {
+        return {
+          status: 'timeout',
+          error: {
+            type: 'TimeoutError',
+            message: 'JavaScript code execution timed out before finishing.',
+            details: 'fetchWithRetry did not settle on client 404 fail-fast test.',
+          },
+        };
+      }
+      const passed3 =
+        outcome3.settled
+        && attempts3 === 1
+        && timers.recordedDelays.length === 0
+        && (!outcome3.resolved || isHttpStatusResponse(outcome3.value, 404));
+      results.push({
+        id: 'tc3',
+        name: 'Client 404 Fail-Fast',
+        passed: passed3,
+        actual: passed3
+          ? 'Failed fast on attempt 1 with no retries'
+          : `settled=${outcome3.settled}, resolved=${outcome3.resolved}, attempts=${attempts3}, delays=${JSON.stringify(timers.recordedDelays)}`,
+        expected: '1 attempt with no retries (returns 404 or throws immediately)',
+        runtime_ms: 1.0,
+      });
+    } catch (e: unknown) {
+      results.push({
+        id: 'tc3',
+        name: 'Client 404 Fail-Fast',
+        passed: false,
+        actual: String(e),
+        expected: '1 attempt with no retries (returns 404 or throws immediately)',
+        runtime_ms: 0,
+        error: String(e),
+      });
+    }
+
+    return { status: 'success', test_cases: results };
   }
 
   return {
@@ -1712,7 +2149,35 @@ export async function POST(req: Request): Promise<NextResponse> {
   const execResult =
     lang === 'python'
       ? executePythonCode(problem.id, cleanedCode)
-      : executeJsCode(problem.id, cleanedCode);
+      : await executeJsCode(problem.id, cleanedCode);
+
+  if (execResult.status === 'timeout') {
+    return NextResponse.json(
+      {
+        status: 'timeout',
+        error: execResult.error ?? {
+          type: 'TimeoutError',
+          message: 'Code execution timed out before finishing.',
+          details: 'Execution exceeded the allowed time limit.',
+        },
+      },
+      { status: 504 },
+    );
+  }
+
+  if (execResult.status === 'runner_unavailable') {
+    return NextResponse.json(
+      {
+        status: 'runner_unavailable',
+        error: execResult.error ?? {
+          type: 'RunnerUnavailableError',
+          message: 'Code execution runtime is temporarily unavailable.',
+          details: 'The execution service could not start or returned an invalid response.',
+        },
+      },
+      { status: 503 },
+    );
+  }
 
   if (execResult.status === 'compile_error') {
     const result: Record<string, unknown> = {
@@ -1805,8 +2270,8 @@ export async function POST(req: Request): Promise<NextResponse> {
     cleanedCode.includes('Math.pow') ||
     cleanedCode.includes('**');
 
-  let score = 30;
-  if (totalCount > 0) {
+  let score = 0;
+  if (totalCount > 0 && passedCount > 0) {
     score = Math.round((passedCount / totalCount) * 75) + (hasOptimalPattern ? 20 : 10);
   }
 
@@ -1820,18 +2285,24 @@ export async function POST(req: Request): Promise<NextResponse> {
       estimated_space_complexity: problem.optimal_space_complexity,
       optimal_time_complexity: problem.optimal_time_complexity,
       optimal_space_complexity: problem.optimal_space_complexity,
-      complexity_comparison: hasOptimalPattern
+      complexity_comparison: passedCount === 0
+        ? `Solution failed all ${totalCount} behavioral test case(s). Target complexity is ${problem.optimal_time_complexity}.`
+        : hasOptimalPattern
         ? `Optimal complexity achieved: ${problem.optimal_time_complexity}. Code demonstrates efficient hash mapping and constant-time auxiliary lookup.`
         : `Suboptimal complexity: Code runs in higher than optimal bounds. Target is ${problem.optimal_time_complexity}.`,
       code_quality_feedback:
         passedCount === totalCount
           ? 'Exceptional implementation! All test cases passed with clean logic and optimal algorithmic efficiency.'
+          : passedCount === 0
+          ? `Solution passed 0/${totalCount} test cases. Implement the required behavior before optimizing complexity.`
           : `Solution passed ${passedCount}/${totalCount} test cases. Review failing edge cases and optimize auxiliary structures.`,
-      strengths: [
-        'Modular code structure adhering to industry standards',
-        'Accurate function signature adherence',
-        hasOptimalPattern ? 'Single-pass optimal time complexity' : 'Functional logic implementation',
-      ],
+      strengths: passedCount > 0
+        ? [
+            'Modular code structure adhering to industry standards',
+            'Accurate function signature adherence',
+            hasOptimalPattern ? 'Single-pass optimal time complexity' : 'Functional logic implementation',
+          ]
+        : [],
       improvement_areas: [
         passedCount < totalCount ? 'Handle remaining boundary test cases' : 'Consider concurrency safety',
         'Add defensive input guards for empty or malformed collections',

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -506,14 +507,23 @@ except Exception as e:
         with contextlib.suppress(OSError, ValueError):
             import resource
 
-            # 2 seconds CPU limit
-            resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
+            # 2 seconds soft CPU limit (SIGXCPU), 3 seconds hard limit (SIGKILL)
+            resource.setrlimit(resource.RLIMIT_CPU, (2, 3))
             # 64 MB virtual memory limit
             resource.setrlimit(resource.RLIMIT_AS, (64 * 1024 * 1024, 64 * 1024 * 1024))
             # 1 MB max file creation limit
             resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
             # 16 max open file descriptors
             resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+
+    def _is_cpu_timeout_returncode(returncode: int | None) -> bool:
+        if returncode is None:
+            return False
+        timeout_codes = {128 + signal.SIGKILL, -signal.SIGKILL}
+        sigxcpu = getattr(signal, "SIGXCPU", None)
+        if sigxcpu is not None:
+            timeout_codes.update({128 + sigxcpu, -sigxcpu})
+        return returncode in timeout_codes
 
     with tempfile.TemporaryDirectory() as tmpdir:
         runner_path = os.path.join(tmpdir, "sandbox_runner.py")
@@ -541,23 +551,59 @@ except Exception as e:
             stdout = res.stdout.strip()
             if stdout:
                 result_data = json.loads(stdout.splitlines()[-1])
+                has_error = bool(result_data.get("error")) or result_data.get("status") == "error"
                 return {
                     "executed": True,
+                    "status": "runtime_error" if has_error else "ok",
                     "passed": result_data.get("passed", 0),
                     "total": result_data.get("total", len(problem.test_cases)),
                     "error": result_data.get("error"),
                 }
-        except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as exc:
-            return {"executed": True, "passed": 0, "total": len(problem.test_cases), "error": str(exc)}
-
-    return {"executed": False, "passed": 0, "total": len(problem.test_cases), "error": "Execution skipped"}
+            if _is_cpu_timeout_returncode(res.returncode):
+                return {
+                    "executed": True,
+                    "status": "timeout",
+                    "passed": 0,
+                    "total": len(problem.test_cases),
+                    "error": "Execution timed out (CPU limit exceeded)",
+                }
+            stderr = (res.stderr or "").strip()
+            return {
+                "executed": False,
+                "status": "runner_unavailable",
+                "passed": 0,
+                "total": len(problem.test_cases),
+                "error": stderr or f"Python runner exited with code {res.returncode} without output",
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "executed": True,
+                "status": "timeout",
+                "passed": 0,
+                "total": len(problem.test_cases),
+                "error": "Execution timed out",
+            }
+        except (FileNotFoundError, OSError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
+            return {
+                "executed": False,
+                "status": "runner_unavailable",
+                "passed": 0,
+                "total": len(problem.test_cases),
+                "error": str(exc),
+            }
 
 
 def run_sandboxed_js_tests(problem_id: str, code: str) -> dict[str, Any]:
     """Execute JavaScript/TypeScript code against test cases in an isolated Node subprocess."""
     problem = CODING_PROBLEM_BANK.get(problem_id)
     if not problem or not problem.test_cases:
-        return {"executed": False, "passed": 0, "total": 0, "error": "Problem not found"}
+        return {
+            "executed": False,
+            "status": "runner_unavailable",
+            "passed": 0,
+            "total": 0,
+            "error": "Problem not found",
+        }
 
     test_cases_json = json.dumps(problem.test_cases)
     js_runner = f"""
@@ -566,51 +612,272 @@ const test_cases = {test_cases_json};
 let passed = 0;
 const total = test_cases.length;
 
-try {{
-  const sandbox = {{
-    console: {{ log: () => {{}}, error: () => {{}}, warn: () => {{}} }},
-    setTimeout, clearTimeout, Promise, Map, Set, Array, Object, Math, JSON
-  }};
-  vm.createContext(sandbox);
-  const script = new vm.Script({json.dumps(code)});
-  script.runInContext(sandbox, {{ timeout: 2000 }});
+function createFakeTimers() {{
+  let virtualNow = 0;
+  let nextId = 1;
+  const timers = new Map();
+  const recordedDelays = [];
 
-  for (let i = 0; i < test_cases.length; i++) {{
-    const tc = test_cases[i];
+  const fakeSetTimeout = (cb, ms = 0, ...args) => {{
+    const id = nextId++;
+    const delay = Number.isFinite(Number(ms)) ? Math.max(0, Number(ms)) : 0;
+    timers.set(id, {{ cb, at: virtualNow + delay, args }});
+    recordedDelays.push(delay);
+    return id;
+  }};
+
+  const fakeClearTimeout = (id) => {{
+    timers.delete(id);
+  }};
+
+  const advanceBy = (ms) => {{
+    const target = virtualNow + Math.max(0, Number(ms) || 0);
+    let steps = 0;
+    while (steps < 1000) {{
+      let nextEntry = null;
+      for (const [id, entry] of timers.entries()) {{
+        if (entry.at <= target && (!nextEntry || entry.at < nextEntry.at || (entry.at === nextEntry.at && id < nextEntry.id))) {{
+          nextEntry = {{ id, ...entry }};
+        }}
+      }}
+      if (!nextEntry) break;
+      timers.delete(nextEntry.id);
+      virtualNow = nextEntry.at;
+      nextEntry.cb(...nextEntry.args);
+      steps++;
+    }}
+    if (steps >= 1000) {{
+      throw new Error('Script execution timed out');
+    }}
+    virtualNow = target;
+  }};
+
+  const drainAsync = async (promise, maxSteps = 50, deadlineMs = 1500) => {{
+    let settled = false;
+    let resolved = false;
+    let value;
+    const deadline = Date.now() + deadlineMs;
+    Promise.resolve(promise).then(
+      (v) => {{ settled = true; resolved = true; value = v; }},
+      (e) => {{ settled = true; resolved = false; value = e; }},
+    );
+    const flushMicrotasks = async () => {{
+      for (let k = 0; k < 25; k++) {{
+        if (settled) return;
+        await Promise.resolve();
+      }}
+    }};
+    await flushMicrotasks();
+    let steps = 0;
+    while (!settled && steps < maxSteps && Date.now() < deadline) {{
+      let nextEntry = null;
+      for (const [id, entry] of timers.entries()) {{
+        if (!nextEntry || entry.at < nextEntry.at || (entry.at === nextEntry.at && id < nextEntry.id)) {{
+          nextEntry = {{ id, ...entry }};
+        }}
+      }}
+      if (!nextEntry) break;
+      timers.delete(nextEntry.id);
+      virtualNow = nextEntry.at;
+      nextEntry.cb(...nextEntry.args);
+      steps++;
+      await flushMicrotasks();
+    }}
+    if (!settled) {{
+      return {{ settled: false, resolved: false, value: undefined, timedOut: Date.now() >= deadline || steps >= maxSteps }};
+    }}
+    return {{ settled: true, resolved, value, timedOut: false }};
+  }};
+
+  return {{
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    advanceBy,
+    drainAsync,
+    recordedDelays,
+    clearAll: () => timers.clear(),
+  }};
+}}
+
+function isHttpStatus(val, expected) {{
+  return Boolean(val && typeof val === 'object' && val.status === expected);
+}}
+
+(async () => {{
+  try {{
+    const timers = createFakeTimers();
+    const exportsObj = {{}};
+    const moduleObj = {{ exports: exportsObj }};
+    const sandbox = {{
+      console: {{ log: () => {{}}, error: () => {{}}, warn: () => {{}} }},
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      fetch: async () => {{ throw new Error('fetch not configured'); }},
+      Promise, Map, Set, Array, Object, Number, String, Boolean, Math, Date, RegExp, JSON, Error, TypeError,
+      exports: exportsObj,
+      module: moduleObj,
+    }};
+    vm.createContext(sandbox);
+    const candidateCode = {json.dumps(code)};
+    const wrapped = candidateCode + `
+;({{
+  twoSum: typeof twoSum !== 'undefined' ? twoSum : (module.exports && module.exports.twoSum),
+  two_sum: typeof two_sum !== 'undefined' ? two_sum : (module.exports && module.exports.two_sum),
+  LRUCache: typeof LRUCache !== 'undefined' ? LRUCache : (module.exports && module.exports.LRUCache),
+  debounce: typeof debounce !== 'undefined' ? debounce : (module.exports && module.exports.debounce),
+  useDebounce: typeof useDebounce !== 'undefined' ? useDebounce : (module.exports && module.exports.useDebounce),
+  fetchWithRetry: typeof fetchWithRetry !== 'undefined' ? fetchWithRetry : (module.exports && module.exports.fetchWithRetry),
+  fetch_with_retry: typeof fetch_with_retry !== 'undefined' ? fetch_with_retry : (module.exports && module.exports.fetch_with_retry),
+  request_with_retry: typeof request_with_retry !== 'undefined' ? request_with_retry : (module.exports && module.exports.request_with_retry),
+}});
+`;
+    const script = new vm.Script(wrapped);
+    const exported = script.runInContext(sandbox, {{ timeout: 2000 }}) || {{}};
+
     if ("{problem_id}" === "two_sum") {{
-      const fn = sandbox.twoSum || sandbox.two_sum;
-      if (typeof fn === 'function') {{
-        const res = fn(tc.input.nums, tc.input.target);
-        if (Array.isArray(res) && res.slice().sort().join(',') === tc.expected.slice().sort().join(',')) {{
-          passed++;
+      const fn = exported.twoSum || exported.two_sum || sandbox.twoSum || sandbox.two_sum;
+      for (let i = 0; i < test_cases.length; i++) {{
+        const tc = test_cases[i];
+        if (typeof fn === 'function') {{
+          const res = fn([...tc.input.nums], tc.input.target);
+          if (Array.isArray(res) && res.length === 2 && res.slice().sort((a, b) => a - b).join(',') === tc.expected.slice().sort((a, b) => a - b).join(',')) {{
+            passed++;
+          }}
         }}
       }}
     }} else if ("{problem_id}" === "lru_cache") {{
-      const cls = sandbox.LRUCache;
-      if (typeof cls === 'function') {{
-        const c = new cls(2);
-        c.put(1, 1);
-        c.put(2, 2);
-        const v1 = c.get(1);
-        c.put(3, 3);
-        const v2 = c.get(2);
-        if (v1 === 1 && v2 === -1) passed++;
+      const cls = exported.LRUCache || sandbox.LRUCache;
+      for (let i = 0; i < test_cases.length; i++) {{
+        if (typeof cls === 'function') {{
+          const c = new cls(2);
+          c.put(1, 1);
+          c.put(2, 2);
+          const v1 = c.get(1);
+          c.put(3, 3);
+          const v2 = c.get(2);
+          if (v1 === 1 && v2 === -1) passed++;
+        }}
       }}
     }} else if ("{problem_id}" === "use_debounce") {{
-      const fn = sandbox.debounce;
+      const fn = exported.debounce || exported.useDebounce || sandbox.debounce || sandbox.useDebounce;
       if (typeof fn === 'function') {{
-        const d = fn(() => {{}}, 50);
-        if (typeof d === 'function' && typeof d.cancel === 'function') passed++;
+        // 1. Rapid calls coalesce with delay
+        const rapidCalls = [];
+        const d1 = fn((v) => rapidCalls.push(v), 100);
+        let ok = typeof d1 === 'function' && typeof d1.cancel === 'function';
+        if (ok) {{
+          d1('a');
+          timers.advanceBy(50);
+          d1('b');
+          timers.advanceBy(50);
+          d1('c');
+          const premature = rapidCalls.length !== 0;
+          timers.advanceBy(99);
+          const tooEarly = rapidCalls.length !== 0;
+          timers.advanceBy(1);
+          ok = !premature && !tooEarly && rapidCalls.length === 1 && rapidCalls[0] === 'c';
+        }}
+        // 2. Spaced invocations preserve args and this context
+        if (ok) {{
+          timers.clearAll();
+          const ctx = {{ tag: 'search' }};
+          const spaced = [];
+          const d2 = fn(function (...args) {{ spaced.push({{ ctx: this, args }}); }}, 100);
+          d2.call(ctx, 'first', 1);
+          timers.advanceBy(100);
+          d2.call(ctx, 'second', 2);
+          timers.advanceBy(100);
+          ok = spaced.length === 2
+            && spaced[0].ctx === ctx
+            && JSON.stringify(spaced[0].args) === '["first",1]'
+            && spaced[1].ctx === ctx
+            && JSON.stringify(spaced[1].args) === '["second",2]';
+        }}
+        // 3. Cancel prevents a genuinely scheduled call from firing
+        if (ok) {{
+          timers.clearAll();
+          const cancelCalls = [];
+          const d3 = fn((v) => cancelCalls.push(v), 100);
+          d3('fire');
+          timers.advanceBy(100);
+          const fired = cancelCalls.length === 1 && cancelCalls[0] === 'fire';
+          d3('cancel-me');
+          timers.advanceBy(50);
+          d3.cancel();
+          timers.advanceBy(100);
+          ok = fired && cancelCalls.length === 1;
+        }}
+        if (ok) passed = total;
       }}
     }} else if ("{problem_id}" === "fetch_with_retry") {{
-      const fn = sandbox.fetchWithRetry || sandbox.request_with_retry;
-      if (typeof fn === 'function') passed++;
+      const fn = exported.fetchWithRetry || exported.fetch_with_retry || exported.request_with_retry
+        || sandbox.fetchWithRetry || sandbox.fetch_with_retry || sandbox.request_with_retry;
+      if (typeof fn === 'function') {{
+        // Case 1: Immediate 200 OK
+        timers.clearAll();
+        timers.recordedDelays.length = 0;
+        let attempts1 = 0;
+        sandbox.fetch = async () => {{
+          attempts1++;
+          return {{ ok: true, status: 200, statusText: 'OK', json: async () => ({{ ok: true }}), text: async () => 'ok' }};
+        }};
+        const r1 = await timers.drainAsync(fn('https://api.example.com/health', {{}}, 3, 100));
+        if (r1.timedOut) throw new Error('Script execution timed out');
+        if (r1.settled && r1.resolved && attempts1 === 1 && timers.recordedDelays.length === 0 && isHttpStatus(r1.value, 200)) {{
+          passed++;
+        }}
+
+        // Case 2: Transient 503 retry with backoff, then 200
+        timers.clearAll();
+        timers.recordedDelays.length = 0;
+        let attempts2 = 0;
+        sandbox.fetch = async () => {{
+          attempts2++;
+          if (attempts2 < 3) {{
+            return {{ ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({{}}), text: async () => 'unavailable' }};
+          }}
+          return {{ ok: true, status: 200, statusText: 'OK', json: async () => ({{ recovered: true }}), text: async () => 'recovered' }};
+        }};
+        const r2 = await timers.drainAsync(fn('https://api.example.com/data', {{}}, 3, 100));
+        if (r2.timedOut) throw new Error('Script execution timed out');
+        if (
+          r2.settled
+          && r2.resolved
+          && attempts2 === 3
+          && timers.recordedDelays.length >= 2
+          && timers.recordedDelays.some((d) => d > 0)
+          && isHttpStatus(r2.value, 200)
+        ) {{
+          passed++;
+        }}
+
+        // Case 3: Client 404 fail-fast (no retry)
+        timers.clearAll();
+        timers.recordedDelays.length = 0;
+        let attempts3 = 0;
+        sandbox.fetch = async () => {{
+          attempts3++;
+          return {{ ok: false, status: 404, statusText: 'Not Found', json: async () => ({{}}), text: async () => 'not found' }};
+        }};
+        const r3 = await timers.drainAsync(fn('https://api.example.com/missing', {{}}, 3, 100));
+        if (r3.timedOut) throw new Error('Script execution timed out');
+        if (
+          r3.settled
+          && attempts3 === 1
+          && timers.recordedDelays.length === 0
+          && (!r3.resolved || isHttpStatus(r3.value, 404))
+        ) {{
+          passed++;
+        }}
+      }}
     }}
+    console.log(JSON.stringify({{ passed, total, status: "ok" }}));
+  }} catch (err) {{
+    const message = err && err.message ? String(err.message) : String(err);
+    const isTimeout = err && (err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' || /Script execution timed out/i.test(message));
+    console.log(JSON.stringify({{ passed, total, status: isTimeout ? "timeout" : "runtime_error", error: message }}));
   }}
-  console.log(JSON.stringify({{ passed, total, status: "ok" }}));
-}} catch (err) {{
-  console.log(JSON.stringify({{ passed, total, status: "error", error: err.message }}));
-}}
+}})();
 """
     with tempfile.TemporaryDirectory() as tmpdir:
         runner_file = os.path.join(tmpdir, "sandbox_runner.js")
@@ -634,16 +901,44 @@ try {{
             stdout = res.stdout.strip()
             if stdout:
                 result_data = json.loads(stdout.splitlines()[-1])
+                raw_status = result_data.get("status")
+                if raw_status == "timeout":
+                    status = "timeout"
+                elif raw_status in {"error", "runtime_error"} or result_data.get("error"):
+                    status = "runtime_error"
+                else:
+                    status = "ok"
                 return {
                     "executed": True,
+                    "status": status,
                     "passed": result_data.get("passed", 0),
                     "total": result_data.get("total", len(problem.test_cases)),
                     "error": result_data.get("error"),
                 }
-        except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as exc:
-            return {"executed": True, "passed": 0, "total": len(problem.test_cases), "error": str(exc)}
-
-    return {"executed": False, "passed": 0, "total": len(problem.test_cases), "error": "Execution skipped"}
+            stderr = (res.stderr or "").strip()
+            return {
+                "executed": False,
+                "status": "runner_unavailable",
+                "passed": 0,
+                "total": len(problem.test_cases),
+                "error": stderr or f"Node runner exited with code {res.returncode} without output",
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "executed": True,
+                "status": "timeout",
+                "passed": 0,
+                "total": len(problem.test_cases),
+                "error": "Execution timed out",
+            }
+        except (FileNotFoundError, OSError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
+            return {
+                "executed": False,
+                "status": "runner_unavailable",
+                "passed": 0,
+                "total": len(problem.test_cases),
+                "error": str(exc),
+            }
 
 
 def evaluate_coding_submission(
@@ -745,14 +1040,30 @@ def evaluate_coding_submission(
         elif language in {"javascript", "typescript"}:
             sandbox_res = run_sandboxed_js_tests(problem.id, cleaned_code)
 
-    if sandbox_res and sandbox_res["executed"]:
+    if sandbox_res and sandbox_res.get("status") == "timeout":
+        passed_tests = 0
+        test_execution_status = "timeout"
+        evaluation_mode = "isolated_sandbox_execution"
+        is_provisional = True
+        correctness_score = 0
+        err_msg = sandbox_res.get("error") or "Execution exceeded the allowed time limit."
+        comp_diff = f"[Timeout] {err_msg}"
+    elif sandbox_res and sandbox_res.get("status") == "runner_unavailable":
+        passed_tests = 0
+        test_execution_status = "runner_unavailable"
+        evaluation_mode = "static_ast_analysis"
+        is_provisional = True
+        correctness_score = min(correctness_score, 90)
+        err_msg = sandbox_res.get("error") or "Execution runtime is temporarily unavailable."
+        comp_diff = f"[Runner Unavailable] {err_msg}"
+    elif sandbox_res and sandbox_res["executed"]:
         passed_tests = sandbox_res["passed"]
         test_execution_status = (
             "passed" if passed_tests == total_tests else "partial" if passed_tests > 0 else "failed"
         )
         evaluation_mode = "isolated_sandbox_execution"
         is_provisional = False
-        if sandbox_res.get("error"):
+        if sandbox_res.get("status") == "runtime_error" or sandbox_res.get("error"):
             test_execution_status = "runtime_error"
             is_provisional = True
             correctness_score = 0
@@ -787,11 +1098,15 @@ def evaluate_coding_submission(
         quality_score = min(quality_score, 30)
         correctness_score = 0
         overall = min(quality_score, 20)
+    elif test_execution_status == "timeout":
+        quality_score = min(quality_score, 40)
+        correctness_score = 0
+        overall = 0
     else:
         if total_lines < 3:
             quality_score = min(quality_score, 40)
             correctness_score = min(correctness_score, 35)
-        if enable_sandbox and passed_tests == 0:
+        if enable_sandbox and test_execution_status != "runner_unavailable" and passed_tests == 0:
             quality_score = min(quality_score, 40)
             overall = round(quality_score * 0.35)
         else:

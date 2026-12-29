@@ -281,3 +281,140 @@ def test_api_run_action_does_not_persist():
     assert data["persisted"] is False
 
 
+def test_js_empty_fetch_with_retry_fails_sandbox():
+    stub_code = """
+async function fetchWithRetry(url, options = {}, maxRetries = 3, backoffMs = 200) {
+  // intentionally empty
+}
+"""
+    res = evaluate_coding_submission("fetch_with_retry", "javascript", stub_code, run_sandbox=True)
+    assert res.passed_tests == 0
+    assert res.total_tests == 3
+    assert res.test_execution_status == "failed"
+    assert res.overall_score <= 25
+
+
+def test_js_valid_fetch_with_retry_passes_sandbox():
+    valid_code = """
+async function fetchWithRetry(url, options = {}, maxRetries = 3, backoffMs = 200) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.ok) return res;
+      if (res.status >= 400 && res.status < 500) {
+        return res;
+      }
+      throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastError = err;
+      if (attempt === maxRetries) break;
+      const waitTime = backoffMs * Math.pow(2, attempt);
+      await new Promise((resolve) => setTimeout(resolve, waitTime));
+    }
+  }
+  throw lastError;
+}
+"""
+    res = evaluate_coding_submission("fetch_with_retry", "javascript", valid_code, run_sandbox=True)
+    assert res.passed_tests == 3
+    assert res.total_tests == 3
+    assert res.test_execution_status == "passed"
+    assert res.overall_score >= 85
+
+
+def test_js_stub_debounce_fails_sandbox():
+    stub_code = """
+function debounce(fn, delayMs) {
+  function debounced(...args) {}
+  debounced.cancel = () => {};
+  return debounced;
+}
+"""
+    res = evaluate_coding_submission("use_debounce", "javascript", stub_code, run_sandbox=True)
+    assert res.passed_tests == 0
+    assert res.total_tests == 1
+    assert res.test_execution_status == "failed"
+    assert res.overall_score <= 25
+
+
+def test_js_valid_debounce_passes_sandbox():
+    valid_code = """
+function debounce(fn, delayMs) {
+  let timerId = null;
+  function debounced(...args) {
+    if (timerId !== null) clearTimeout(timerId);
+    timerId = setTimeout(() => {
+      fn.apply(this, args);
+      timerId = null;
+    }, delayMs);
+  }
+  debounced.cancel = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+  return debounced;
+}
+"""
+    res = evaluate_coding_submission("use_debounce", "javascript", valid_code, run_sandbox=True)
+    assert res.passed_tests == 1
+    assert res.total_tests == 1
+    assert res.test_execution_status == "passed"
+    assert res.overall_score >= 85
+
+
+def test_python_cpu_timeout_is_classified_as_timeout():
+    infinite_code = """
+def two_sum(nums, target):
+    while True:
+        pass
+"""
+    res = evaluate_coding_submission("two_sum", "python", infinite_code, run_sandbox=True)
+    assert res.test_execution_status == "timeout"
+    assert res.passed_tests == 0
+    assert res.overall_score == 0
+    assert "timeout" in res.complexity_comparison.lower()
+
+
+def test_missing_runner_binary_is_runner_unavailable(monkeypatch):
+    def fake_run(*args, **kwargs):
+        raise FileNotFoundError("runner binary missing")
+
+    monkeypatch.setattr("scoring.coding_evaluator.subprocess.run", fake_run)
+
+    py_code = """
+def two_sum(nums, target):
+    seen = {}
+    for i, num in enumerate(nums):
+        if target - num in seen:
+            return [seen[target - num], i]
+        seen[num] = i
+    return []
+"""
+    py_res = evaluate_coding_submission("two_sum", "python", py_code, run_sandbox=True)
+    assert py_res.test_execution_status == "runner_unavailable"
+    assert py_res.is_provisional is True
+    assert py_res.overall_score > 0
+    assert "runner unavailable" in py_res.complexity_comparison.lower()
+
+    js_code = """
+function debounce(fn, delayMs) {
+  let timerId = null;
+  function debounced(...args) {
+    clearTimeout(timerId);
+    timerId = setTimeout(() => fn.apply(this, args), delayMs);
+  }
+  debounced.cancel = () => clearTimeout(timerId);
+  return debounced;
+}
+"""
+    js_res = evaluate_coding_submission("use_debounce", "javascript", js_code, run_sandbox=True)
+    assert js_res.test_execution_status == "runner_unavailable"
+    assert js_res.is_provisional is True
+    assert js_res.overall_score > 0
+    assert "runner unavailable" in js_res.complexity_comparison.lower()
+
+
+
