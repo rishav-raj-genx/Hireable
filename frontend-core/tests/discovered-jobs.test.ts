@@ -127,7 +127,7 @@ describe('discovered job normalization', () => {
     );
     const ranked = personalizeAndRankDiscoveredJobs(filtered, ['TypeScript']);
 
-    expect(ranked.map((job) => job.id)).toEqual(['msot-general-1', 'greenhouse-123']);
+    expect(ranked.map((job) => job.id)).toEqual(['greenhouse-123', 'msot-general-1']);
   });
 
   it('extracts and normalizes monthly stipend, annual salary, unpaid, undisclosed, deadline, work mode, remote eligibility, field, experience, and contract type', () => {

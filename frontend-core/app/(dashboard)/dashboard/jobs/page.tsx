@@ -117,7 +117,7 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
         const freshJobs = await discoverAndCacheJobs({
           supabase: createSupabaseServiceClient(),
           studentId: authData.user?.id,
-          targetRole: profile?.targetRole || 'Full-Stack Software Engineer',
+          targetRole: profile?.targetRole ?? '',
           skills: profile?.skills ?? [],
           locations: ['India', 'Remote'],
         });
@@ -134,8 +134,12 @@ async function loadJobDiscovery(): Promise<JobDiscoveryResult> {
       }
     }
 
-    const rankedAll = personalizeAndRankDiscoveredJobs(normalizedJobs, profile?.skills ?? []);
-    const rankedRoleFiltered = personalizeAndRankDiscoveredJobs(roleFilteredJobs, profile?.skills ?? []);
+    const rankedAll = personalizeAndRankDiscoveredJobs(normalizedJobs, profile?.skills ?? [], {
+      targetRole: profile?.targetRole ?? '',
+    });
+    const rankedRoleFiltered = personalizeAndRankDiscoveredJobs(roleFilteredJobs, profile?.skills ?? [], {
+      targetRole: profile?.targetRole ?? '',
+    });
 
     return {
       profile,

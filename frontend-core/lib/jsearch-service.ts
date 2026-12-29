@@ -167,7 +167,9 @@ export function normalizeJSearchJobs(
     const canonicalApplyLink = canonicalizeJobUrl(applyLink);
 
     const rawId = String(raw.job_id || `${Date.now()}_${idx}`);
-    const title = String(raw.job_title || effectiveRole);
+    const rawTitle = typeof raw.job_title === 'string' ? raw.job_title.trim() : '';
+    const title = rawTitle || effectiveRole;
+    if (!title) continue;
     const company = String(raw.employer_name || 'Technology Company');
     const isRemote = Boolean(raw.job_is_remote);
     const city = String(raw.job_city || '');
@@ -201,7 +203,9 @@ export function normalizeJSearchJobs(
       required_skills: qualifications.length > 0 ? qualifications.slice(0, 6) : skills.slice(0, 5),
       matched_skills: matchedSkills,
       relevance_score: Math.min(98, Math.max(75, 80 + matchedSkills.length * 4)),
-      match_reason: `Live ATS match from JSearch for '${effectiveRole}'`,
+      match_reason: effectiveRole
+        ? `Live ATS match from JSearch for '${effectiveRole}'`
+        : 'Live ATS match from JSearch',
       is_remote: isRemote,
       job_type: meta.employment_type === 'internship' ? 'internship/entry-level' : meta.employment_type,
       employment_type: meta.employment_type,
@@ -327,7 +331,7 @@ export async function discoverAndCacheJobs({
   skills = [],
   locations = ['India', 'Remote'],
 }: DiscoverAndCacheOptions): Promise<DiscoveredJob[]> {
-  const effectiveRole = targetRole.trim() || 'Full-Stack Software Engineer';
+  const effectiveRole = targetRole.trim();
   const roleLower = effectiveRole.toLowerCase();
   const apiKey = resolveJSearchApiKey();
   const primaryLocation = locations[0] || 'India';
@@ -337,13 +341,16 @@ export async function discoverAndCacheJobs({
   if (apiKey) {
     try {
       const jsearchUrl = new URL('https://jsearch.p.rapidapi.com/search-v2');
-      jsearchUrl.searchParams.set('query', `${effectiveRole} in ${primaryLocation}`);
+      jsearchUrl.searchParams.set(
+        'query',
+        effectiveRole ? `${effectiveRole} in ${primaryLocation}` : `entry level jobs in ${primaryLocation}`,
+      );
       jsearchUrl.searchParams.set('num_pages', '1');
       jsearchUrl.searchParams.set('date_posted', 'month');
 
       if (roleLower.includes('intern') || roleLower.includes('trainee')) {
         jsearchUrl.searchParams.set('employment_types', 'INTERN');
-      } else {
+      } else if (roleLower) {
         jsearchUrl.searchParams.set('employment_types', 'FULLTIME,CONTRACTOR');
       }
 
@@ -377,7 +384,8 @@ export async function discoverAndCacheJobs({
   }
 
   // If JSearch returned 0 jobs (quota 429, API unavailable, or no results), generate curated role matches
-  if (discoveredJobs.length === 0) {
+  // only when a target role is explicitly set; blank profiles stay generic instead of defaulting to engineering.
+  if (discoveredJobs.length === 0 && effectiveRole) {
     discoveredJobs = generateCuratedFallbackJobs(effectiveRole, skills);
   }
 
@@ -452,5 +460,5 @@ export async function discoverAndCacheJobs({
 
   const normalized = normalizeDiscoveredJobs(discoveredJobs);
   const roleFiltered = filterDiscoveredJobsForTargetRole(normalized, effectiveRole);
-  return personalizeAndRankDiscoveredJobs(roleFiltered, skills);
+  return personalizeAndRankDiscoveredJobs(roleFiltered, skills, { targetRole: effectiveRole });
 }

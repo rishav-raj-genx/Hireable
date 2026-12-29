@@ -88,7 +88,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const { forceRefresh, queryOverride, locationsOverride, maxResults } = requestOptions;
     const effectiveTargetRole =
-      queryOverride || (profile.target_role as string | null)?.trim() || 'Full-Stack Software Engineer';
+      queryOverride || (profile.target_role as string | null)?.trim() || '';
 
     const profileSkills = Array.isArray(profile.skills)
       ? (profile.skills as unknown[])

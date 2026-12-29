@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  canonicalSkill,
   extractRoleTermGroups,
   isEntryLevelTargetRole,
   isSeniorJobRole,
@@ -402,13 +403,51 @@ export function normalizeProfileSkills(value: unknown): string[] {
   return readStringArray(value);
 }
 
-function normalizedSkill(value: string): string {
-  return value.trim().toLowerCase();
-}
-
 function timestamp(value: string): number {
   const parsed = new Date(value).getTime();
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function compareOrdinal(first: string, second: string): number {
+  const localized = first.localeCompare(second, 'en', { sensitivity: 'base' });
+  if (localized !== 0) return localized;
+  if (first < second) return -1;
+  if (first > second) return 1;
+  return 0;
+}
+
+export interface PersonalizeAndRankOptions {
+  targetRole?: string;
+  now?: Date;
+}
+
+function buildPersonalizedMatchReason(
+  job: DiscoveredJob,
+  matchedSkills: readonly string[],
+  missingSkills: readonly string[],
+  hasCandidateSkills: boolean,
+): string {
+  if (job.required_skills.length === 0) {
+    return job.is_msot_post
+      ? 'Official opportunity published by the MSOT placement team. No required skills listed.'
+      : 'No required skills listed for this role.';
+  }
+
+  const totalRequired = job.required_skills.length;
+  const prefix = job.is_msot_post ? 'Official MSOT opportunity matching' : 'Matches';
+
+  if (matchedSkills.length > 0 && missingSkills.length === 0) {
+    return `${prefix} all ${matchedSkills.length} required skills (${matchedSkills.join(', ')}).`;
+  }
+  if (matchedSkills.length > 0) {
+    return `${prefix} ${matchedSkills.length} of ${totalRequired} required skills (${matchedSkills.join(', ')}). Missing: ${missingSkills.join(', ')}.`;
+  }
+  if (hasCandidateSkills) {
+    return `${prefix} 0 of ${totalRequired} required skills. Missing: ${missingSkills.join(', ')}.`;
+  }
+  return job.is_msot_post
+    ? `Official MSOT opportunity. Add profile skills to score match. Missing: ${missingSkills.join(', ')}.`
+    : `Add profile skills to score match. Missing: ${missingSkills.join(', ')}.`;
 }
 
 function isJobDeadlineExpired(job: DiscoveredJob, nowMs: number): boolean {
@@ -454,12 +493,27 @@ export function filterDiscoveredJobsForTargetRole(
 export function personalizeAndRankDiscoveredJobs(
   jobs: DiscoveredJob[],
   profileSkills: string[],
+  options: PersonalizeAndRankOptions = {},
 ): DiscoveredJob[] {
-  const candidateSkills = new Set(profileSkills.map(normalizedSkill));
-  const personalized = jobs.map((job): DiscoveredJob => {
-    if (!job.is_msot_post) return job;
+  const nowMs = (options.now ?? new Date()).getTime();
+  const trimmedRole = options.targetRole?.trim() ?? '';
+  const roleGroups = trimmedRole ? extractRoleTermGroups(trimmedRole) : [];
+  const targetIsEntryLevel = trimmedRole ? isEntryLevelTargetRole(trimmedRole) : false;
 
-    const matchedSkills = job.required_skills.filter((skill) => candidateSkills.has(normalizedSkill(skill)));
+  const candidateSkills = new Set(profileSkills.map(canonicalSkill).filter(Boolean));
+  const hasCandidateSkills = candidateSkills.size > 0;
+
+  const personalized = jobs.map((job): DiscoveredJob => {
+    const matchedSkills: string[] = [];
+    const missingSkills: string[] = [];
+    for (const skill of job.required_skills) {
+      if (candidateSkills.has(canonicalSkill(skill))) {
+        matchedSkills.push(skill);
+      } else {
+        missingSkills.push(skill);
+      }
+    }
+
     const relevanceScore = job.required_skills.length > 0
       ? Math.round((matchedSkills.length / job.required_skills.length) * 100)
       : 0;
@@ -468,18 +522,47 @@ export function personalizeAndRankDiscoveredJobs(
       ...job,
       matched_skills: matchedSkills,
       relevance_score: relevanceScore,
-      match_reason: matchedSkills.length > 0
-        ? `Official MSOT opportunity matching ${matchedSkills.length} of your profile skills.`
-        : 'Official opportunity published by the MSOT placement team.',
+      match_reason: buildPersonalizedMatchReason(
+        job,
+        matchedSkills,
+        missingSkills,
+        hasCandidateSkills,
+      ),
     };
   });
 
+  const isRoleMatch = (job: DiscoveredJob): boolean => {
+    if (roleGroups.length === 0) return false;
+    if (targetIsEntryLevel && isSeniorJobRole(job.title, job.experience_level)) {
+      return false;
+    }
+    return titleMatchesRoleGroups(job.title, roleGroups);
+  };
+
   return personalized.sort((first, second) => {
-    if (first.is_msot_post !== second.is_msot_post) return first.is_msot_post ? -1 : 1;
+    const firstExpired = isJobDeadlineExpired(first, nowMs);
+    const secondExpired = isJobDeadlineExpired(second, nowMs);
+    if (firstExpired !== secondExpired) return firstExpired ? 1 : -1;
+
+    if (roleGroups.length > 0) {
+      const firstRoleMatch = isRoleMatch(first);
+      const secondRoleMatch = isRoleMatch(second);
+      if (firstRoleMatch !== secondRoleMatch) return firstRoleMatch ? -1 : 1;
+    }
+
     if (first.relevance_score !== second.relevance_score) {
       return second.relevance_score - first.relevance_score;
     }
-    return timestamp(second.posted_at) - timestamp(first.posted_at);
+    if (first.is_msot_post !== second.is_msot_post) return first.is_msot_post ? -1 : 1;
+
+    const postedDiff = timestamp(second.posted_at) - timestamp(first.posted_at);
+    if (postedDiff !== 0) return postedDiff;
+
+    return (
+      compareOrdinal(first.title, second.title)
+      || compareOrdinal(first.company, second.company)
+      || compareOrdinal(first.id, second.id)
+    );
   });
 }
 

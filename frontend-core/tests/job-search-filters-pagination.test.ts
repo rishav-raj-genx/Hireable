@@ -283,7 +283,7 @@ describe('Issue #37: job search, synonyms, faceted filters, sort, pagination, an
       { ...DEFAULT_JOB_FILTER_STATE, remoteEligibility: 'india_eligible' },
       FIXED_NOW,
     );
-    expect(indiaEligible.filteredItems.map((j) => j.id)).toEqual(['job-sde-annual', 'job-fe-india']);
+    expect(indiaEligible.filteredItems.map((j) => j.id)).toEqual(['job-fe-india', 'job-sde-annual']);
 
     const usOnly = applyJobFiltersAndSort(
       FIXTURE_JOBS,
@@ -340,7 +340,7 @@ describe('Issue #37: job search, synonyms, faceted filters, sort, pagination, an
       { ...DEFAULT_JOB_FILTER_STATE, postedWithin: '7' },
       FIXED_NOW,
     );
-    expect(last7Days.filteredItems.map((j) => j.id)).toEqual(['job-sde-annual', 'job-fe-india', 'job-undisclosed']);
+    expect(last7Days.filteredItems.map((j) => j.id)).toEqual(['job-fe-india', 'job-sde-annual', 'job-undisclosed']);
 
     const openDeadlines = applyJobFiltersAndSort(
       FIXTURE_JOBS,

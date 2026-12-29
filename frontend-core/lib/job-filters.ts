@@ -1,4 +1,10 @@
-import { extractRoleTerms } from '@/lib/job-matching';
+import {
+  extractRoleTermGroups,
+  extractRoleTerms,
+  isEntryLevelTargetRole,
+  isSeniorJobRole,
+  titleMatchesRoleGroups,
+} from '@/lib/job-matching';
 import type { CompensationType, DiscoveredJob, JobPosting, WorkMode } from '@/types';
 
 export type PostedWithinOption = '' | '1' | '7' | '14' | '30' | '90';
@@ -416,7 +422,28 @@ export function hasNonDefaultJobControls(filters: JobFilterState): boolean {
 }
 
 function compareText(a: string, b: string): number {
-  return a.localeCompare(b, undefined, { sensitivity: 'base' });
+  const localized = a.localeCompare(b, 'en', { sensitivity: 'base' });
+  if (localized !== 0) return localized;
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+interface RoleSortContext {
+  groups: string[][];
+  targetIsEntryLevel: boolean;
+}
+
+export interface ApplyJobFiltersOptions {
+  targetRole?: string;
+}
+
+function matchesRoleSortContext(job: FilterableJob, roleContext: RoleSortContext): boolean {
+  if (roleContext.groups.length === 0) return false;
+  if (roleContext.targetIsEntryLevel && isSeniorJobRole(job.title, job.experienceLevel)) {
+    return false;
+  }
+  return titleMatchesRoleGroups(job.title, roleContext.groups);
 }
 
 function sortNumericPayValue(job: FilterableJob, direction: 'high' | 'low'): number | null {
@@ -435,12 +462,13 @@ function compareJobs(
   sort: JobSortOption,
   nowMs: number,
   hasPayTypeFilter: boolean,
+  roleContext: RoleSortContext,
 ): number {
   switch (sort) {
     case 'newest': {
       const a = parseTimestamp(first.postedAt) ?? 0;
       const b = parseTimestamp(second.postedAt) ?? 0;
-      return b - a || compareText(first.title, second.title);
+      return b - a || compareText(first.title, second.title) || compareText(first.company, second.company) || compareText(first.id, second.id);
     }
     case 'deadline_soon': {
       const aTs = parseTimestamp(first.applicationDeadline);
@@ -451,7 +479,7 @@ function compareJobs(
       if (aTs !== null && bTs !== null && aTs !== bTs) {
         return aRank === 0 ? aTs - bTs : bTs - aTs;
       }
-      return compareText(first.title, second.title);
+      return compareText(first.title, second.title) || compareText(first.company, second.company) || compareText(first.id, second.id);
     }
     case 'pay_high':
     case 'pay_low': {
@@ -473,21 +501,36 @@ function compareJobs(
       const aTypeRank = first.compensationType === 'unpaid' ? 1 : 2;
       const bTypeRank = second.compensationType === 'unpaid' ? 1 : 2;
       if (aTypeRank !== bTypeRank) return aTypeRank - bTypeRank;
-      return compareText(first.title, second.title);
+      return compareText(first.title, second.title) || compareText(first.company, second.company) || compareText(first.id, second.id);
     }
     case 'company_az':
-      return compareText(first.company, second.company) || compareText(first.title, second.title);
+      return compareText(first.company, second.company) || compareText(first.title, second.title) || compareText(first.id, second.id);
     case 'title_az':
-      return compareText(first.title, second.title) || compareText(first.company, second.company);
+      return compareText(first.title, second.title) || compareText(first.company, second.company) || compareText(first.id, second.id);
     case 'relevance':
     default: {
-      if (first.isMsotPost !== second.isMsotPost) return first.isMsotPost ? -1 : 1;
+      const aTsDeadline = parseTimestamp(first.applicationDeadline);
+      const bTsDeadline = parseTimestamp(second.applicationDeadline);
+      const aExpired = aTsDeadline !== null && aTsDeadline < nowMs;
+      const bExpired = bTsDeadline !== null && bTsDeadline < nowMs;
+      if (aExpired !== bExpired) return aExpired ? 1 : -1;
+
+      if (roleContext.groups.length > 0) {
+        const aRoleMatch = matchesRoleSortContext(first, roleContext);
+        const bRoleMatch = matchesRoleSortContext(second, roleContext);
+        if (aRoleMatch !== bRoleMatch) return aRoleMatch ? -1 : 1;
+      }
+
       const aScore = first.matchScore ?? -1;
       const bScore = second.matchScore ?? -1;
       if (aScore !== bScore) return bScore - aScore;
+      if (first.isMsotPost !== second.isMsotPost) return first.isMsotPost ? -1 : 1;
+
       const aTs = parseTimestamp(first.postedAt) ?? 0;
       const bTs = parseTimestamp(second.postedAt) ?? 0;
-      return bTs - aTs;
+      if (aTs !== bTs) return bTs - aTs;
+
+      return compareText(first.title, second.title) || compareText(first.company, second.company) || compareText(first.id, second.id);
     }
   }
 }
@@ -497,6 +540,7 @@ export function applyJobFiltersAndSort<T>(
   toFilterable: (item: T) => FilterableJob,
   filters: JobFilterState,
   now: Date = new Date(),
+  options: ApplyJobFiltersOptions = {},
 ): JobQueryResult<T> {
   const activeFilterCount = countActiveJobFilters(filters);
   const pageSize = JOB_PAGE_SIZE_OPTIONS.includes(filters.pageSize)
@@ -613,7 +657,13 @@ export function applyJobFiltersAndSort<T>(
     return true;
   });
 
-  filtered.sort((a, b) => compareJobs(a.f, b.f, filters.sort, nowMs, Boolean(filters.compensationType)));
+  const trimmedTargetRole = options.targetRole?.trim() ?? '';
+  const roleContext: RoleSortContext = {
+    groups: trimmedTargetRole ? extractRoleTermGroups(trimmedTargetRole) : [],
+    targetIsEntryLevel: trimmedTargetRole ? isEntryLevelTargetRole(trimmedTargetRole) : false,
+  };
+
+  filtered.sort((a, b) => compareJobs(a.f, b.f, filters.sort, nowMs, Boolean(filters.compensationType), roleContext));
 
   const totalCount = filtered.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));

@@ -44,6 +44,7 @@ import {
   writeJobFilterStateToParams,
   type JobFilterState,
 } from '@/lib/job-filters';
+import { canonicalSkill } from '@/lib/job-matching';
 import { cn } from '@/lib/utils';
 import type { DiscoveredJob } from '@/types';
 
@@ -97,10 +98,6 @@ function clampScore(value: number): number {
   return Math.round(Math.min(100, Math.max(0, value)));
 }
 
-function normalizeSkill(value: string): string {
-  return value.trim().toLowerCase();
-}
-
 function formatPostedAt(value: string): string {
   if (!value) return 'Recently added';
   const date = new Date(value);
@@ -142,7 +139,9 @@ function resolveDisplayEmploymentType(job: DiscoveredJob): DiscoveredJob['employ
 function resolveDisplayMatchReason(job: DiscoveredJob, displayEmploymentType: DiscoveredJob['employment_type']): string {
   const reason = job.match_reason?.trim();
   if (!reason) {
-    return 'Recommended from your target role, skills, and candidate profile.';
+    return job.required_skills.length === 0
+      ? 'No required skills listed for this role.'
+      : 'Recommended based on your candidate profile.';
   }
   if (displayEmploymentType === 'full_time' && job.employment_type === 'internship') {
     const cleaned = reason
@@ -198,9 +197,11 @@ function resolveSourceAttribution(job: DiscoveredJob): { label: string; url: str
 
 function JobCard({ job }: JobCardProps) {
   const matchScore = clampScore(job.relevance_score);
-  const matchedSkills = new Set(job.matched_skills.map(normalizeSkill));
+  const matchedSkills = new Set(job.matched_skills.map(canonicalSkill).filter(Boolean));
+  const missingSkills = job.required_skills.filter((skill) => !matchedSkills.has(canonicalSkill(skill)));
   const displayEmploymentType = resolveDisplayEmploymentType(job);
   const displayMatchReason = resolveDisplayMatchReason(job, displayEmploymentType);
+  const showsMissingInReason = /\bmissing:/i.test(displayMatchReason);
   const hasAdminOnlyUrl = isAdminOnlyUrl(job.url);
   const attribution = resolveSourceAttribution(job);
   const location = job.is_remote
@@ -313,7 +314,7 @@ function JobCard({ job }: JobCardProps) {
 
       <div className="mt-5 flex flex-wrap gap-1.5" aria-label="Required skills">
         {job.required_skills.length > 0 ? job.required_skills.slice(0, 8).map((skill) => {
-          const isMatched = matchedSkills.has(normalizeSkill(skill));
+          const isMatched = matchedSkills.has(canonicalSkill(skill));
           return (
             <span
               key={skill}
@@ -332,9 +333,12 @@ function JobCard({ job }: JobCardProps) {
       <div className="mt-auto border-t border-stone-800/80 pt-4">
         <div className="flex items-start gap-2">
           <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
-          <p className="line-clamp-2 text-xs leading-relaxed text-stone-400">
-            {displayMatchReason}
-          </p>
+          <div className="min-w-0 text-xs leading-relaxed text-stone-400">
+            <p>{displayMatchReason}</p>
+            {missingSkills.length > 0 && !showsMissingInReason && (
+              <p className="mt-1">Missing: {missingSkills.join(', ')}</p>
+            )}
+          </div>
         </div>
         <div className="mt-4 flex flex-col sm:flex-row gap-2">
           {hasAdminOnlyUrl ? (
@@ -435,8 +439,14 @@ export function JobsFeedClient({
   );
 
   const queryResult = useMemo(
-    () => applyJobFiltersAndSort(sourceJobs, discoveredJobToFilterable, filters),
-    [filters, sourceJobs],
+    () => applyJobFiltersAndSort(
+      sourceJobs,
+      discoveredJobToFilterable,
+      filters,
+      undefined,
+      { targetRole: profile?.targetRole ?? '' },
+    ),
+    [filters, profile?.targetRole, sourceJobs],
   );
 
   const visibleJobs = queryResult.items;
@@ -463,7 +473,9 @@ export function JobsFeedClient({
       const data = (await res.json()) as { jobs?: unknown[] };
       if (data && Array.isArray(data.jobs)) {
         const normalized = normalizeDiscoveredJobs(data.jobs);
-        const rankedAll = personalizeAndRankDiscoveredJobs(normalized, profile?.skills ?? []);
+        const rankedAll = personalizeAndRankDiscoveredJobs(normalized, profile?.skills ?? [], {
+          targetRole: profile?.targetRole ?? '',
+        });
         if (catalogJobs !== undefined) {
           setCatalogJobs(rankedAll);
         }
@@ -471,7 +483,9 @@ export function JobsFeedClient({
           setJobs(rankedAll);
         } else {
           const roleFiltered = filterDiscoveredJobsForTargetRole(normalized, profile?.targetRole ?? '');
-          setJobs(personalizeAndRankDiscoveredJobs(roleFiltered, profile?.skills ?? []));
+          setJobs(personalizeAndRankDiscoveredJobs(roleFiltered, profile?.skills ?? [], {
+            targetRole: profile?.targetRole ?? '',
+          }));
         }
         router.refresh();
       }
