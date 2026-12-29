@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Annotated
 
 import pymupdf
@@ -959,6 +960,49 @@ def _unpack_linkedin_result(raw: object) -> tuple[LinkedInReviewResult | None, s
     return raw  # type: ignore[return-value]
 
 
+_CANONICAL_READINESS_WEIGHTS: dict[str, Decimal] = {
+    "resume": Decimal("0.25"),
+    "projects": Decimal("0.25"),
+    "mock_interview": Decimal("0.20"),
+    "github": Decimal("0.10"),
+    "coding_practice": Decimal("0.10"),
+    "linkedin": Decimal("0.05"),
+    "co_curricular": Decimal("0.05"),
+}
+
+
+def _compute_canonical_readiness_score(
+    *,
+    resume: float = 0.0,
+    projects: float = 0.0,
+    mock_interview: float = 0.0,
+    github: float = 0.0,
+    coding_practice: float = 0.0,
+    linkedin: float = 0.0,
+    co_curricular: float = 0.0,
+) -> float:
+    """Compute canonical v2.1.0 7-pillar readiness score with exact Decimal ROUND_HALF_UP."""
+    def _clamp(value: float) -> Decimal:
+        try:
+            d = Decimal(str(value))
+        except Exception:
+            return Decimal("0")
+        if not d.is_finite():
+            return Decimal("0")
+        return max(Decimal("0"), min(Decimal("100"), d))
+
+    total = (
+        _clamp(resume) * _CANONICAL_READINESS_WEIGHTS["resume"]
+        + _clamp(projects) * _CANONICAL_READINESS_WEIGHTS["projects"]
+        + _clamp(mock_interview) * _CANONICAL_READINESS_WEIGHTS["mock_interview"]
+        + _clamp(github) * _CANONICAL_READINESS_WEIGHTS["github"]
+        + _clamp(coding_practice) * _CANONICAL_READINESS_WEIGHTS["coding_practice"]
+        + _clamp(linkedin) * _CANONICAL_READINESS_WEIGHTS["linkedin"]
+        + _clamp(co_curricular) * _CANONICAL_READINESS_WEIGHTS["co_curricular"]
+    )
+    return float(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def _build_analyze_response(
     resume_review: ReviewResult,
     github_review: GithubReview | None,
@@ -978,7 +1022,25 @@ def _build_analyze_response(
     if leetcode_review is not None:
         scores.append(leetcode_review.score)
 
-    subtotal_score = round(sum(scores) / len(scores), 2) if scores else 0.0
+    subtotal_score = (
+        float(
+            (sum(Decimal(str(s)) for s in scores) / Decimal(len(scores))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
+        if scores
+        else 0.0
+    )
+    canonical_total_score = _compute_canonical_readiness_score(
+        resume=0.0 if resume_error else resume_review.score,
+        github=0.0 if (github_review is None or github_error) else github_review.score,
+        linkedin=0.0 if (linkedin_review is None or linkedin_error) else linkedin_review.score,
+        coding_practice=(
+            0.0
+            if (leetcode_review is None or leetcode_error or not leetcode_review.exists)
+            else leetcode_review.score
+        ),
+    )
     extracted_projects = extract_projects_from_resume_text(resume_context)
 
     pillar_freshness: list[tuple[str, bool]] = []
@@ -1003,7 +1065,7 @@ def _build_analyze_response(
         leetcode_review=leetcode_review,
         extracted_projects=extracted_projects,
         document_review_subtotal=subtotal_score,
-        total_readiness_score=subtotal_score,
+        total_readiness_score=canonical_total_score,
         resume_error=resume_error,
         github_error=github_error,
         linkedin_error=linkedin_error,

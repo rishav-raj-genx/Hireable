@@ -14,6 +14,10 @@ import {
   sanitizeUsername,
 } from '@/lib/onboarding';
 import {
+  READINESS_ALGORITHM_VERSION,
+  computeWeightedReadiness,
+} from '@/lib/readiness-calculator';
+import {
   createIdlePillarState,
   encodeNdjsonEvent,
   isAnalysisPillarKey,
@@ -872,24 +876,17 @@ function buildReadinessMatrix(
     preservedPillars?: PreservedPillarsMap;
   },
 ): ReadinessMatrix {
-  const leetcodeContribution = Math.min(10, Math.max(0, updatedScores.leetcode * 0.10));
   const coCurricularScore = updatedScores.co_curricular ?? 0;
-
-  const totalReadiness = Math.min(
-    100,
-    Math.max(
-      0,
-      Math.round(
-        (updatedScores.resume * 0.25) +
-        (projectsScore * 0.25) +
-        (updatedScores.mock_interview * 0.20) +
-        (updatedScores.github * 0.10) +
-        (updatedScores.linkedin * 0.05) +
-        leetcodeContribution +
-        (coCurricularScore * 0.05)
-      )
-    )
-  );
+  const computed = computeWeightedReadiness({
+    resume: updatedScores.resume,
+    projects: projectsScore,
+    mock_interview: updatedScores.mock_interview,
+    github: updatedScores.github,
+    coding_practice: updatedScores.leetcode,
+    linkedin: updatedScores.linkedin,
+    co_curricular: coCurricularScore,
+  });
+  const totalReadiness = computed.total_score;
 
   const preservedMap = options.preservedPillars ?? {};
   const timestamps = options.lastSucceededAt ?? {};
@@ -934,10 +931,7 @@ function buildReadinessMatrix(
 
   const breakdown: ReadinessMatrix['breakdown'] = {
     resume: {
-      raw_score: updatedScores.resume,
-      weight: 0.25,
-      weighted_points: Math.round(updatedScores.resume * 0.25 * 10) / 10,
-      max_points: 25,
+      ...computed.category_scores.resume,
       present: updatedScores.resume > 0,
       status: resolveStatus(updatedScores.resume, options.resumeError, resumePreserved),
       last_succeeded_at: lastSucceededAt.resume,
@@ -945,10 +939,7 @@ function buildReadinessMatrix(
       error: options.resumeError ?? null,
     },
     projects: {
-      raw_score: projectsScore,
-      weight: 0.25,
-      weighted_points: Math.round(projectsScore * 0.25 * 10) / 10,
-      max_points: 25,
+      ...computed.category_scores.projects,
       present: options.hasProjects || options.hasVerifiedResumeProjects || projectsScore > 0,
       status: resolveStatus(projectsScore, options.projectsError, projectsPreserved),
       last_succeeded_at: lastSucceededAt.projects,
@@ -956,10 +947,7 @@ function buildReadinessMatrix(
       error: options.projectsError ?? null,
     },
     mock_interview: {
-      raw_score: updatedScores.mock_interview,
-      weight: 0.20,
-      weighted_points: Math.round(updatedScores.mock_interview * 0.20 * 10) / 10,
-      max_points: 20,
+      ...computed.category_scores.mock_interview,
       present: updatedScores.mock_interview > 0,
       status: updatedScores.mock_interview > 0 ? 'available' : 'unavailable',
       last_succeeded_at: lastSucceededAt.mock_interview,
@@ -967,10 +955,7 @@ function buildReadinessMatrix(
       error: null,
     },
     github: {
-      raw_score: updatedScores.github,
-      weight: 0.10,
-      weighted_points: Math.round(updatedScores.github * 0.10 * 10) / 10,
-      max_points: 10,
+      ...computed.category_scores.github,
       present: updatedScores.github > 0,
       status: githubStatus,
       last_succeeded_at: lastSucceededAt.github,
@@ -978,10 +963,7 @@ function buildReadinessMatrix(
       error: options.githubError ?? null,
     },
     linkedin: {
-      raw_score: updatedScores.linkedin,
-      weight: 0.05,
-      weighted_points: Math.round(updatedScores.linkedin * 0.05 * 10) / 10,
-      max_points: 5,
+      ...computed.category_scores.linkedin,
       present: updatedScores.linkedin > 0,
       status: resolveStatus(updatedScores.linkedin, options.linkedinError, linkedinPreserved),
       last_succeeded_at: lastSucceededAt.linkedin,
@@ -989,10 +971,7 @@ function buildReadinessMatrix(
       error: options.linkedinError ?? null,
     },
     leetcode: {
-      raw_score: updatedScores.leetcode,
-      weight: 0.10,
-      weighted_points: Math.round(leetcodeContribution * 10) / 10,
-      max_points: 10,
+      ...computed.category_scores.coding_practice,
       present: updatedScores.leetcode > 0,
       status: resolveStatus(updatedScores.leetcode, options.leetcodeError, leetcodePreserved),
       last_succeeded_at: lastSucceededAt.leetcode,
@@ -1000,10 +979,7 @@ function buildReadinessMatrix(
       error: options.leetcodeError ?? null,
     },
     coding_practice: {
-      raw_score: updatedScores.leetcode,
-      weight: 0.10,
-      weighted_points: Math.round(leetcodeContribution * 10) / 10,
-      max_points: 10,
+      ...computed.category_scores.coding_practice,
       present: updatedScores.leetcode > 0,
       status: resolveStatus(updatedScores.leetcode, options.leetcodeError, codingPreserved),
       last_succeeded_at: lastSucceededAt.coding_practice,
@@ -1011,10 +987,7 @@ function buildReadinessMatrix(
       error: options.leetcodeError ?? null,
     },
     co_curricular: {
-      raw_score: coCurricularScore,
-      weight: 0.05,
-      weighted_points: Math.round(coCurricularScore * 0.05 * 10) / 10,
-      max_points: 5,
+      ...computed.category_scores.co_curricular,
       present: coCurricularScore > 0,
       status: coCurricularScore > 0 ? 'available' : 'unavailable',
       last_succeeded_at: lastSucceededAt.co_curricular,
@@ -1023,11 +996,7 @@ function buildReadinessMatrix(
     },
   };
 
-  const readinessLevel: ReadinessMatrix['readinessLevel'] = totalReadiness >= 75
-    ? 'Placement ready'
-    : totalReadiness >= 50
-      ? 'Almost ready'
-      : 'Not ready';
+  const readinessLevel: ReadinessMatrix['readinessLevel'] = computed.readiness_level;
 
   const categories: (keyof ProfileScores)[] = [
     'resume',
@@ -1102,7 +1071,7 @@ function buildFinalResponsePayload(
       missing_components: matrix.missingComponents,
       preserved_pillars: matrix.preservedPillars,
       last_succeeded_at: matrix.lastSucceededAt,
-      algorithm_version: 'v2.1.0',
+      algorithm_version: READINESS_ALGORITHM_VERSION,
       updated_at: completedAt,
     },
     review: finalReviewPayload,
@@ -1744,7 +1713,7 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
               last_succeeded_at: matrix.lastSucceededAt,
               calculation_source: 'deep_merge_v2',
             },
-            algorithm_version: 'v2.1.0',
+            algorithm_version: READINESS_ALGORITHM_VERSION,
             updated_at: completedAt,
           }, { onConflict: 'student_id' }),
           admin.from('candidate_profile_reviews').upsert({
@@ -2507,7 +2476,7 @@ export async function POST(request?: Request): Promise<NextResponse> {
           last_succeeded_at: matrix.lastSucceededAt,
           calculation_source: 'deep_merge_v2',
         },
-        algorithm_version: 'v2.1.0',
+        algorithm_version: READINESS_ALGORITHM_VERSION,
         updated_at: completedAt,
       }, { onConflict: 'student_id' }),
       admin.from('candidate_profile_reviews').upsert({

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerSessionClient } from '@/lib/supabase-session-server';
 import { createSupabaseServiceClient } from '@/lib/supabase-service-server';
 import { normalizeInterviewTranscript } from '@/lib/interview-history';
+import { buildSynchronizedReadinessUpdate } from '@/lib/readiness-calculator';
 
 export const runtime = 'nodejs';
 
@@ -278,82 +279,42 @@ export async function POST(request: NextRequest) {
         mock_interview: newMockScore,
       };
 
-      await adminClient
-        .from('profiles')
-        .update({
-          scores: updatedScores,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', studentId);
+      const updatedAt = new Date().toISOString();
 
-      // Synchronize readiness_scores table if present
       const { data: existingReadiness } = await adminClient
         .from('readiness_scores')
         .select('*')
         .eq('student_id', studentId)
         .maybeSingle();
 
-      if (existingReadiness) {
-        const resumeScore = typeof updatedScores.resume === 'number' ? updatedScores.resume : 0;
-        const projectsScore = typeof updatedScores.projects === 'number' ? updatedScores.projects : 0;
-        const githubScore = typeof updatedScores.github === 'number' ? updatedScores.github : 0;
-        const linkedinScore = typeof updatedScores.linkedin === 'number' ? updatedScores.linkedin : 0;
-        const leetcodeScore = typeof updatedScores.leetcode === 'number'
-          ? updatedScores.leetcode
-          : (typeof updatedScores.coding_practice === 'number' ? updatedScores.coding_practice : 0);
-        const leetcodeContribution = Math.min(10, Math.max(0, leetcodeScore * 0.10));
+      const syncedReadiness = existingReadiness
+        ? buildSynchronizedReadinessUpdate(
+          updatedScores,
+          existingReadiness as Record<string, unknown>,
+          newMockScore,
+          updatedAt,
+        )
+        : null;
 
-        const newTotalReadiness = Math.min(
-          100,
-          Math.max(
-            0,
-            Math.round(
-              (resumeScore * 0.25) +
-              (projectsScore * 0.20) +
-              (newMockScore * 0.20) +
-              (githubScore * 0.15) +
-              (linkedinScore * 0.10) +
-              leetcodeContribution
-            )
-          )
-        );
+      await adminClient
+        .from('profiles')
+        .update({
+          scores: syncedReadiness ? syncedReadiness.scores : updatedScores,
+          updated_at: updatedAt,
+        })
+        .eq('id', studentId);
 
-        const newReadinessLevel = newTotalReadiness >= 75
-          ? 'Placement ready'
-          : newTotalReadiness >= 50
-            ? 'Almost ready'
-            : 'Not ready';
-
-        const rawInputs = typeof existingReadiness.raw_inputs === 'object' && existingReadiness.raw_inputs !== null
-          ? (existingReadiness.raw_inputs as Record<string, unknown>)
-          : {};
-
-        const existingBreakdown = typeof existingReadiness.breakdown === 'object' && existingReadiness.breakdown !== null
-          ? (existingReadiness.breakdown as Record<string, unknown>)
-          : {};
-
-        const updatedBreakdown = {
-          ...existingBreakdown,
-          mock_interview: {
-            raw_score: newMockScore,
-            weight: 0.20,
-            weighted_points: Math.round(newMockScore * 0.20 * 10) / 10,
-            max_points: 20,
-            present: newMockScore > 0,
-          },
-        };
-
+      // Synchronize readiness_scores table using canonical v2.1.0 weights if present
+      if (existingReadiness && syncedReadiness) {
         await adminClient
           .from('readiness_scores')
           .update({
-            total_score: newTotalReadiness,
-            readiness_level: newReadinessLevel,
-            breakdown: updatedBreakdown,
-            raw_inputs: {
-              ...rawInputs,
-              scores: updatedScores,
-            },
-            updated_at: new Date().toISOString(),
+            total_score: syncedReadiness.total_score,
+            readiness_level: syncedReadiness.readiness_level,
+            breakdown: syncedReadiness.breakdown,
+            raw_inputs: syncedReadiness.raw_inputs,
+            algorithm_version: syncedReadiness.algorithm_version,
+            updated_at: syncedReadiness.updated_at,
           })
           .eq('student_id', studentId);
       }
