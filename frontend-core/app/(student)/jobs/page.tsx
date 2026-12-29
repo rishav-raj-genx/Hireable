@@ -23,6 +23,13 @@ import {
   writeJobFilterStateToParams,
   type JobFilterState,
 } from '@/lib/job-filters';
+import {
+  findMatchingApplication,
+  formatApplicationStageLabel,
+  isConfirmedStage,
+  openExternalPosting,
+  type ApplyVisitResult,
+} from '@/lib/applications';
 import { matchesJobProfile } from '@/lib/job-matching';
 
 type JobsTab = 'matched' | 'official' | 'tracker';
@@ -149,9 +156,87 @@ function JobsWorkspace() {
     void discover(false);
   }, [discover, isHydrated]);
 
-  const applyAndLog = async (job: JobPosting) => {
-    if (!user || !job.applicationUrl) return;
-    window.open(job.applicationUrl, '_blank', 'noopener,noreferrer');
+  const persistVisit = useCallback(async (job: JobPosting): Promise<ApplyVisitResult> => {
+    if (!user || !job.applicationUrl) {
+      return {
+        status: 'error',
+        message: !user ? 'Sign in to apply and track roles.' : 'Application link unavailable.',
+      };
+    }
+
+    const existing = findMatchingApplication(applications, {
+      userId: user.id,
+      jobId: job.id,
+      company: job.company,
+      jobTitle: job.title,
+    });
+    if (existing && isConfirmedStage(existing.status)) {
+      const stageLabel = formatApplicationStageLabel(existing.status);
+      const message = `External posting opened. Existing tracker status (${stageLabel}) preserved.`;
+      toast.info(message);
+      return { status: 'already_tracked', message, existingStatus: existing.status };
+    }
+
+    if (existing?.status === 'saved') {
+      const message = 'External posting opened. Confirm once you submit your application.';
+      toast.info(message);
+      return { status: 'visited', message, existingStatus: 'saved' };
+    }
+
+    try {
+      await addApplication({
+        jobId: job.id,
+        userId: user.id,
+        company: job.company,
+        jobTitle: job.title,
+        status: 'saved',
+        applicationDate: new Date().toISOString().slice(0, 10),
+        jobPostingUrl: job.applicationUrl,
+      });
+      const message = 'External posting opened and saved as a draft visit. Confirm once you submit.';
+      toast.info(message);
+      return { status: 'visited', message, existingStatus: 'saved' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not save this job visit.';
+      toast.error(message);
+      return { status: 'error', message };
+    }
+  }, [addApplication, applications, user]);
+
+  const applyAndLog = useCallback(async (job: JobPosting): Promise<ApplyVisitResult> => {
+    if (!user || !job.applicationUrl) {
+      return {
+        status: 'error',
+        message: !user ? 'Sign in to apply and track roles.' : 'Application link unavailable.',
+      };
+    }
+
+    if (!openExternalPosting(job.applicationUrl)) {
+      const message =
+        'Pop-up blocked — external posting did not open. Allow pop-ups for this site and click Apply again.';
+      toast.error(message);
+      return { status: 'popup_blocked', message };
+    }
+
+    return persistVisit(job);
+  }, [persistVisit, user]);
+
+  const confirmApplied = useCallback(async (job: JobPosting): Promise<void> => {
+    if (!user || !job.applicationUrl) {
+      throw new Error(!user ? 'Sign in to confirm this application.' : 'Application link unavailable.');
+    }
+
+    const existing = findMatchingApplication(applications, {
+      userId: user.id,
+      jobId: job.id,
+      company: job.company,
+      jobTitle: job.title,
+    });
+    if (existing && isConfirmedStage(existing.status)) {
+      toast.info(`Existing tracker status (${formatApplicationStageLabel(existing.status)}) preserved.`);
+      return;
+    }
+
     try {
       await addApplication({
         jobId: job.id,
@@ -162,11 +247,13 @@ function JobsWorkspace() {
         applicationDate: new Date().toISOString().slice(0, 10),
         jobPostingUrl: job.applicationUrl,
       });
-      toast.success('Application opened and logged.');
+      toast.success(`Application confirmed for ${job.company}.`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not log the application.');
+      const message = error instanceof Error ? error.message : 'Could not confirm the application.';
+      toast.error(message);
+      throw error instanceof Error ? error : new Error(message);
     }
-  };
+  }, [addApplication, applications, user]);
 
   const officialJobs = useMemo(
     () => jobs.filter((job) => job.status === 'published' && isOfficialJob(job)),
@@ -244,6 +331,10 @@ function JobsWorkspace() {
           onFiltersChange={handleFiltersChange}
           onClearFilters={handleClearFilters}
           onApply={applyAndLog}
+          onRetrySaveVisit={persistVisit}
+          onConfirmApply={confirmApplied}
+          applications={applications}
+          userId={user?.id}
           emptyMessage="No matched jobs are available yet."
           idPrefix="student-matched-jobs"
         />
@@ -256,6 +347,10 @@ function JobsWorkspace() {
           onFiltersChange={handleFiltersChange}
           onClearFilters={handleClearFilters}
           onApply={applyAndLog}
+          onRetrySaveVisit={persistVisit}
+          onConfirmApply={confirmApplied}
+          applications={applications}
+          userId={user?.id}
           emptyMessage="No official jobs are currently published."
           idPrefix="student-official-jobs"
         />
