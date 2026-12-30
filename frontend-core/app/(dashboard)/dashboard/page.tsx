@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { getDashboardApplicationCounts } from '@/lib/dashboard-application-counts';
 import Link from 'next/link';
 import {
   ArrowRight,
@@ -145,13 +146,9 @@ export default function DashboardHomePage() {
   const status = user ? review?.status ?? (isAnalyzing ? 'processing' : 'pending') : 'pending';
 
   const appCounts = useMemo(() => {
-    return {
-      total: user ? applications.length : 0,
-      applied: user ? applications.filter((a) => a.status === 'applied').length : 0,
-      shortlisted: user ? applications.filter((a) => a.status === 'shortlisted').length : 0,
-      interviewing: user ? applications.filter((a) => a.status === 'interviewing').length : 0,
-      offer: user ? applications.filter((a) => a.status === 'offer').length : 0,
-    };
+    return getDashboardApplicationCounts(
+      user ? applications : []
+    );
   }, [applications, user]);
 
   return (
@@ -237,11 +234,16 @@ export default function DashboardHomePage() {
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
             <div className="rounded-xl border border-stone-800 bg-stone-950 p-3.5 text-center">
-              <span className="text-xs text-stone-400">Total applications</span>
-              <p className="mt-1 text-xl font-bold text-stone-100">{appCounts.total}</p>
+              <span className="text-xs text-stone-400">Tracked jobs</span>
+              <p className="mt-1 text-xl font-bold text-stone-100">
+                {appCounts.total}
+              </p>
+              <p className="mt-1 text-xs text-stone-400">
+                Saved: {appCounts.saved} · Rejected: {appCounts.rejected}
+              </p>
             </div>
             <div className="rounded-xl border border-stone-800 bg-stone-950 p-3.5 text-center">
-              <span className="text-xs text-stone-400">In review</span>
+              <span className="text-xs text-stone-400">Applied</span>
               <p className="mt-1 text-xl font-bold text-stone-300">{appCounts.applied}</p>
             </div>
             <div className="rounded-xl border border-stone-800 bg-stone-950 p-3.5 text-center">
