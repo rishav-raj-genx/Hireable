@@ -41,6 +41,28 @@ describe('getDashboardApplicationCounts', () => {
       interviewing: 1,
       offer: 1,
       rejected: 1,
+      withdrawn: 0,
+      archived: 0,
+    });
+  });
+
+  it('counts withdrawn and archived rows separately so totals stay consistent', () => {
+    const applications = [
+      { status: 'applied' },
+      { status: 'withdrawn' },
+      { status: 'archived' },
+    ] as const;
+
+    expect(getDashboardApplicationCounts(applications)).toEqual({
+      total: 3,
+      saved: 0,
+      applied: 1,
+      shortlisted: 0,
+      interviewing: 0,
+      offer: 0,
+      rejected: 0,
+      withdrawn: 1,
+      archived: 1,
     });
   });
 
@@ -53,6 +75,8 @@ describe('getDashboardApplicationCounts', () => {
       interviewing: 0,
       offer: 0,
       rejected: 0,
+      withdrawn: 0,
+      archived: 0,
     });
   });
 });

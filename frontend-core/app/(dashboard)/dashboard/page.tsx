@@ -240,6 +240,8 @@ export default function DashboardHomePage() {
               </p>
               <p className="mt-1 text-xs text-stone-400">
                 Saved: {appCounts.saved} · Rejected: {appCounts.rejected}
+                {appCounts.withdrawn > 0 ? ` · Withdrawn: ${appCounts.withdrawn}` : ''}
+                {appCounts.archived > 0 ? ` · Archived: ${appCounts.archived}` : ''}
               </p>
             </div>
             <div className="rounded-xl border border-stone-800 bg-stone-950 p-3.5 text-center">
