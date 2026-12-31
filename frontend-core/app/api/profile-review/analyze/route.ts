@@ -1863,7 +1863,22 @@ function buildStreamingResponse(ctx: StreamAnalyzeContext): NextResponse {
 
 export async function POST(request?: Request): Promise<NextResponse> {
   let studentId: string | null = null;
-  const admin = createAdminClient();
+  let admin: ReturnType<typeof createAdminClient>;
+
+  try {
+    admin = createAdminClient();
+  } catch (error) {
+    const errorId = crypto.randomUUID();
+    console.warn(`[ProfileAnalysisConfigFailed:${errorId}]`, error);
+    return NextResponse.json(
+      {
+        error: 'Profile analysis is unavailable due to server configuration.',
+        code: 'SUPABASE_CONFIG_ERROR',
+        errorId,
+      },
+      { status: 503 },
+    );
+  }
 
   try {
     const sessionClient = createServerSessionClient();
