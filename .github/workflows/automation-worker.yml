@@ -63,6 +63,9 @@ jobs:
           # Also discover targeted junior / intern roles to ensure student opportunities are populated
           python run.py discover-jobs --skills "Python, FastAPI, Django, SQL" --role "Backend Engineer" --limit 20
           python run.py discover-jobs --skills "React, TypeScript, Next.js, CSS" --role "Frontend Engineer" --limit 20
+          # Include non-SWE tracks so business, finance, marketing, HR, and operations students get matches too
+          python run.py discover-jobs --skills "Excel, SQL, Analytics, Reporting" --role "Business Analyst" --limit 20
+          python run.py discover-jobs --skills "Finance, Accounting, Marketing, Operations, HR" --role "Operations Associate" --limit 20
 
       - name: 🧹 Verify & Expire Discovered Job Links
         working-directory: ./automation-and-job-discovery
