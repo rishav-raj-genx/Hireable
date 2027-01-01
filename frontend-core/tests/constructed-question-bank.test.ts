@@ -11,6 +11,12 @@ import {
 } from '../lib/constructed/question-bank';
 import ExplainItTwice from '../components/constructed/ExplainItTwice';
 
+function lessonTitleHeading(): HTMLElement {
+  const el = document.querySelector<HTMLElement>('article h2[id$="-title"]');
+  if (!el) throw new Error('Lesson title heading not found');
+  return el;
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -99,33 +105,33 @@ describe('Explain It Twice 50-question bank', () => {
   it('excludes the previous tab question and stores only the public ID', () => {
     const props = { randomizeOnMount: true, showBankControls: true, rememberInTab: true };
     const first = render(React.createElement(ExplainItTwice, props));
-    const title = screen.getByRole('heading', { level: 1 }).textContent;
+    const title = lessonTitleHeading().textContent;
     const question = QUESTION_BANK.find(item => item.title === title);
     expect(question).toBeDefined();
     fireEvent.change(screen.getByLabelText('Why do you expect that outcome?'), { target: { value: 'Private draft' } });
     expect(Object.values(sessionStorage)).toEqual([question?.id]);
     first.unmount();
     render(React.createElement(ExplainItTwice, props));
-    expect(screen.getByRole('heading', { level: 1 }).textContent).not.toBe(title);
+    expect(lessonTitleHeading().textContent).not.toBe(title);
     expect(screen.getByLabelText('Why do you expect that outcome?')).toHaveValue('');
   });
 
   it('keeps the offline lesson usable with blocked storage', () => {
     vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
     render(React.createElement(ExplainItTwice, { randomizeOnMount: true, showBankControls: true, rememberInTab: true }));
-    const title = screen.getByRole('heading', { level: 1 }).textContent;
+    const title = lessonTitleHeading().textContent;
     fireEvent.click(screen.getByRole('button', { name: 'Shuffle question' }));
-    expect(screen.getByRole('heading', { level: 1 }).textContent).not.toBe(title);
+    expect(lessonTitleHeading().textContent).not.toBe(title);
   });
 
   it('clears drafts on category changes and returns to the recorded walkthrough', () => {
     render(React.createElement(ExplainItTwice, { showBankControls: true }));
     for (const category of QUESTION_CATEGORIES) {
       fireEvent.change(screen.getByLabelText('Filter scenario category'), { target: { value: category } });
-      const title = screen.getByRole('heading', { level: 1 }).textContent;
+      const title = lessonTitleHeading().textContent;
       fireEvent.change(screen.getByLabelText('Why do you expect that outcome?'), { target: { value: 'Private draft' } });
       fireEvent.click(screen.getByRole('button', { name: 'Shuffle question' }));
-      const next = screen.getByRole('heading', { level: 1 });
+      const next = lessonTitleHeading();
       expect(next.textContent).not.toBe(title);
       expect(QUESTION_BANK.find(item => item.title === next.textContent)?.category).toBe(category);
       expect(screen.getByLabelText('Why do you expect that outcome?')).toHaveValue('');

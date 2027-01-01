@@ -130,7 +130,7 @@ describe('non-software Explain It Twice track (H-118 / #123)', () => {
     render(React.createElement(ExplainItTwice, { showBankControls: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Accounts & Ops · No SQL' }));
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Duplicate reimbursement vs legitimate second cab' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 2, name: 'Duplicate reimbursement vs legitimate second cab' })).toBeVisible();
 
     // Rejects missing structured choices without losing entered note.
     fireEvent.change(
@@ -160,7 +160,7 @@ describe('non-software Explain It Twice track (H-118 / #123)', () => {
 
     // Advance to independent customer refund transfer scenario.
     fireEvent.click(screen.getByRole('button', { name: 'Try the customer refund transfer independently' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Duplicate customer refund vs second equal-amount return' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 2, name: 'Duplicate customer refund vs second equal-amount return' })).toBeVisible();
 
     // Missing transfer fields fail safely with an alert.
     fireEvent.click(screen.getByRole('button', { name: 'Check transfer choices' }));
