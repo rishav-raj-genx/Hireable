@@ -16,6 +16,8 @@ import { useApplicationStore } from '@/stores/application-store';
 import { useJobStore } from '@/stores/job-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { SegmentedLoader } from '@/components/ui/SegmentedLoader';
+import { SkipLink } from '@/components/a11y/skip-link';
+import { RouteFocusManager } from '@/components/a11y/route-focus-manager';
 import { isGuestPreviewPathname } from '@/lib/auth-routing';
 import { ProctoredGuard } from '@/components/interview/proctored-guard';
 
@@ -98,8 +100,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   if (isProctoredSession) {
     return (
       <ProtectedRoute requiredRole="student" allowGuest={allowGuest}>
+        <SkipLink />
+        <RouteFocusManager />
         <ProctoredGuard>
-          <main className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
+          <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
             <PageTransition>
               {dataReady ? children : (
                 <SegmentedLoader
@@ -118,6 +122,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   return (
     <ProtectedRoute requiredRole="student" allowGuest={allowGuest}>
       <div className="relative min-h-screen bg-background text-foreground">
+        <SkipLink />
+        <RouteFocusManager />
         <DashboardSidebar collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)} />
 
         <div className={cn('relative z-10 min-h-screen transition-[padding] duration-300 lg:pl-72', collapsed && 'lg:pl-[92px]')}>
@@ -159,7 +165,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
 
           <TopHeader />
-          <main className="mx-auto w-full max-w-[1600px] p-4 pb-32 sm:p-6 sm:pb-32 lg:p-8 lg:pb-32">
+          <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1600px] p-4 pb-32 sm:p-6 sm:pb-32 lg:p-8 lg:pb-32">
             <PageTransition>
               {dataReady ? children : (
                 <SegmentedLoader

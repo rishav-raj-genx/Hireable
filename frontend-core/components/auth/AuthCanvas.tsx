@@ -8,6 +8,7 @@ import { HireableLogo } from '@/components/brand/hireable-logo';
 import { useAuthStore } from '@/stores/auth-store';
 import { LoginForm } from './LoginForm';
 import { SignUpWizard } from './SignUpWizard';
+import { SkipLink } from '@/components/a11y/skip-link';
 
 interface AuthCanvasProps {
   initialMode?: 'login' | 'signup';
@@ -33,6 +34,7 @@ export function AuthCanvas({
 
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-[#1a1310] text-stone-200">
+      <SkipLink />
       {/* Top Navbar / Brand Anchor */}
       <header className="relative z-30 flex items-center justify-between px-6 py-5 sm:px-10">
         <Link href="/" className="group flex items-center gap-2.5 transition-opacity hover:opacity-90">
@@ -52,7 +54,8 @@ export function AuthCanvas({
       </header>
 
       {/* Global Auth Layout */}
-      <main className="relative z-10 flex min-h-[calc(100vh-80px)] w-full flex-col lg:flex-row">
+      <main id="main-content" tabIndex={-1} className="relative z-10 flex min-h-[calc(100vh-80px)] w-full flex-col lg:flex-row">
+        <h1 className="sr-only lg:hidden">Placement Copilot</h1>
         {/* Left Panel: Static Architectural Brand Element */}
         <section className="relative hidden w-1/2 flex-col items-center justify-center p-12 lg:flex">
           <div className="relative z-10 flex w-full max-w-md flex-col items-center rounded-2xl border border-stone-800 bg-[#28201E] p-8 text-center shadow-lg shadow-black/50 sm:p-10">

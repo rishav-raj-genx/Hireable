@@ -301,7 +301,7 @@ function LessonSession({
 
       <header>
         <p className={styles.eyebrow}>Explain it twice · 01 / Predict</p>
-        <h1 ref={titleRef} tabIndex={-1} id={`${id}-title`}>{question.title}</h1>
+        <h2 ref={titleRef} tabIndex={-1} id={`${id}-title`} className={styles.title}>{question.title}</h2>
         <p>{question.prompt}</p>
       </header>
 

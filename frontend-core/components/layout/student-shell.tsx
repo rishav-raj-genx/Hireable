@@ -14,6 +14,8 @@ import { useAuthStore } from '@/stores/auth-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { DemoBanner } from '@/components/shared/demo-banner';
 import { TopHeader } from '@/components/layout/top-header';
+import { SkipLink } from '@/components/a11y/skip-link';
+import { RouteFocusManager } from '@/components/a11y/route-focus-manager';
 
 export function StudentShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -39,6 +41,8 @@ export function StudentShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#1a1310] text-stone-200">
+      <SkipLink />
+      <RouteFocusManager />
       <aside className={cn(
         'fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-stone-800 bg-stone-950 transition-[width] duration-200 md:flex',
         collapsed ? 'w-[72px]' : 'w-64'
@@ -115,7 +119,7 @@ export function StudentShell({ children }: { children: React.ReactNode }) {
         </div>
         <TopHeader />
         <DemoBanner />
-        <main className="mx-auto w-full max-w-[1600px] p-4 md:p-6 lg:p-8">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1600px] p-4 md:p-6 lg:p-8">
           {children}
         </main>
       </div>

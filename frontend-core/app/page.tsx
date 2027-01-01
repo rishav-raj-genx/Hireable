@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowRight, BriefcaseBusiness, FileCheck2, Mic2 } from 'lucide-react';
 import { HireableLogo } from '@/components/brand/hireable-logo';
 import { IntroSequence } from '@/components/IntroSequence';
+import { SkipLink } from '@/components/a11y/skip-link';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/stores/auth-store';
 import { isTourCompleted } from '@/lib/tour-storage';
@@ -39,11 +40,17 @@ export default function Home() {
   }, [mounted, router, user]);
 
   if (!mounted) {
-    return <div className="min-h-screen bg-[#1a1310]" />;
+    return (
+      <div className="min-h-screen bg-[#1a1310]">
+        <h1 className="sr-only">Prepare with evidence, not guesswork.</h1>
+      </div>
+    );
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#1a1310] px-6 py-16 text-stone-200">
+    <>
+    <SkipLink />
+    <main id="main-content" tabIndex={-1} className="flex min-h-screen items-center justify-center bg-[#1a1310] px-6 py-16 text-stone-200">
       <div className="w-full max-w-3xl rounded-2xl border border-[#382D2A] bg-[#28201E] p-8 shadow-lg shadow-black/40 sm:p-10">
         <div className="flex items-center gap-3">
           <HireableLogo size={36} priority />
@@ -120,5 +127,6 @@ export default function Home() {
         />
       )}
     </main>
+    </>
   );
 }

@@ -182,7 +182,7 @@ export default function NonSoftwareExplainTwice({ onReset }: NonSoftwareExplainT
 
         <header>
           <p className={styles.eyebrow}>{transferScenario.domainLabel} · Transfer</p>
-          <h1 id={`${id}-transfer-title`}>{transferScenario.title}</h1>
+          <h2 id={`${id}-transfer-title`} className={styles.title}>{transferScenario.title}</h2>
           <p>{transferScenario.prompt}</p>
         </header>
 
@@ -359,7 +359,7 @@ export default function NonSoftwareExplainTwice({ onReset }: NonSoftwareExplainT
 
       <header>
         <p className={styles.eyebrow}>{primary.domainLabel} · Plain language · No coding needed</p>
-        <h1 id={`${id}-title`}>{primary.title}</h1>
+        <h2 id={`${id}-title`} className={styles.title}>{primary.title}</h2>
         <p>{primary.prompt}</p>
       </header>
 

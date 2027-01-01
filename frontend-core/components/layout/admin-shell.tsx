@@ -22,6 +22,8 @@ import { PageTransition } from '@/components/motion/page-transition';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth-store';
+import { SkipLink } from '@/components/a11y/skip-link';
+import { RouteFocusManager } from '@/components/a11y/route-focus-manager';
 
 export const ADMIN_NAV_ITEMS = [
   { href: '/admin-dashboard', label: 'Command center', icon: Building2 },
@@ -195,6 +197,8 @@ export function AdminShell({ children }: AdminShellProps) {
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-stone-950 text-stone-200">
+      <SkipLink />
+      <RouteFocusManager />
       <aside className={cn(
         'fixed bottom-4 left-4 top-4 z-40 hidden h-[calc(100vh-2rem)] flex-col rounded-2xl border border-stone-800 bg-stone-950 shadow-md shadow-black/40 transition-[width] duration-200 lg:flex',
         collapsed ? 'w-[72px]' : 'w-64',
@@ -304,7 +308,7 @@ export function AdminShell({ children }: AdminShellProps) {
           </span>
         </header>
 
-        <main className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-8">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-8">
           <PageTransition>{children}</PageTransition>
         </main>
       </div>

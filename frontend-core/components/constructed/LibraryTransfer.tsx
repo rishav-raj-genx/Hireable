@@ -104,7 +104,7 @@ export default function LibraryTransfer({
         <li className={`${styles.stepItem} ${styles.stepItemActive}`}><span className={styles.stepNum}>04</span> Transfer</li>
       </ol>
       <p className={styles.eyebrow}>{isDefaultSeat ? `04 / Transfer · Library attempt ${number}` : `04 / Transfer · Attempt ${number}`}</p>
-      <h1 id={`${id}-title`} ref={headingRef} tabIndex={-1}>{transfer.title}</h1>
+      <h2 id={`${id}-title`} ref={headingRef} tabIndex={-1} className={styles.title}>{transfer.title}</h2>
       {number > 1 && <p>Separate practice attempt {number}. Earlier attempts remain in page memory. This repeats the same problem after feedback; it is not a new independent assessment.</p>}
       <p>{transfer.intro}</p>
       <p>{transfer.rules}</p>
@@ -208,7 +208,7 @@ export default function LibraryTransfer({
     </div>
 
     {answer && bothReviewed && <section className={styles.printSummary} aria-label="Printable learning summary">
-      <h1>Explain it twice · learning summary</h1>
+      <h2 className={styles.title}>Explain it twice · learning summary</h2>
       <p>Human self-review only. Scores are separate from placement scores. No identifying information or free-text answers are included.</p>
       {records.map(entry => <section key={entry.number}>
         <h2>{isDefaultSeat ? 'Library' : 'Transfer'} attempt {entry.number}</h2>
