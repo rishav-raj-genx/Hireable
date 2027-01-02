@@ -23,7 +23,8 @@ describe('notification feed', () => {
     expect(notifications).toHaveLength(3);
     expect(notifications[0].message).toContain('Readiness score updated');
     expect(notifications[1].message).toBe('3 Mock interview credits available for SDE track.');
-    expect(notifications[2].message).toBe('New ATS job matches discovered from Greenhouse/Lever.');
+    expect(notifications[2].message).toBe('New job matches discovered for your profile.');
+    expect(notifications[2].message).not.toMatch(/Greenhouse|Lever/);
     expect(notifications.every((notification) => !notification.read)).toBe(true);
   });
 

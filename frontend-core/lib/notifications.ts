@@ -100,8 +100,8 @@ export function buildNotificationFeed(
     message: !state.jobsHydrated
       ? 'ATS job matching is syncing with your candidate profile.'
       : state.matchedJobCount > 0
-        ? 'New ATS job matches discovered from Greenhouse/Lever.'
-        : 'No new Greenhouse/Lever matches yet. Matching remains active.',
+        ? 'New job matches discovered for your profile.'
+        : 'No new job matches yet for your profile.',
     timestamp: jobsTimestamp,
     read: readSet.has(jobsId),
     type: state.matchedJobCount > 0 ? 'success' : 'info',
