@@ -875,13 +875,13 @@ export function getConversationalTransition(
     const isTwoRound =
       options?.roundFormat === 'viva_then_coding' || options?.includeCoding === true;
     return isTwoRound
-      ? 'Excellent breakdown. That brings us to our final viva question before the optional coding step.'
-      : 'Excellent breakdown. That brings us to our final question for this interview.';
+      ? 'Noted. That brings us to our final viva question before the optional coding step.'
+      : 'Noted. That brings us to our final question for this interview.';
   }
   const transitions = [
-    'Thank you for that thoughtful explanation. Let us move to our next topic.',
-    'Great points. That gives me good context on your thought process. Here is the next scenario.',
-    'Very well explained. Building on those points, let us explore another practical scenario.',
+    'Noted. Let us move to our next topic.',
+    'Okay, let us move to the next scenario.',
+    'Got it. Here is another practical scenario to explore.',
   ];
   const idx = Math.min(nextIndex - 1, transitions.length - 1);
   return transitions[Math.max(0, idx)] || `Thank you. Moving to question ${nextIndex + 1} of ${totalQuestions}.`;

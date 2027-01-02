@@ -1155,8 +1155,13 @@ def _shorten(value: str, limit: int = 180) -> str:
     return compact if len(compact) <= limit else f"{compact[: limit - 1].rstrip()}…"
 
 
+def _contains_term(text: str, term: str) -> bool:
+    """Match a word or multi-word phrase on alphanumeric boundaries to avoid false substrings."""
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text, re.IGNORECASE))
+
+
 def _generate_conversational_acknowledgment(answer: str) -> str:
-    """Produce an empathetic, content-aware transition acknowledging candidate input."""
+    """Produce a neutral, content-aware transition acknowledging candidate input."""
     clean = answer.strip().lower()
     if not clean:
         return ""
@@ -1166,7 +1171,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "i don't know", "dont know", "not sure", "no idea", "pass", "skip",
         "can't say", "cannot say", "haven't used", "have not used", "never used",
     ]
-    if any(phrase in clean for phrase in unsure_phrases):
+    if any(_contains_term(clean, phrase) for phrase in unsure_phrases):
         return (
             "Understood, that's completely fair! Knowing the bounds of your "
             "experience is valuable. Let's explore another area."
@@ -1178,7 +1183,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "rabbitmq", "sharding", "replication", "partition", "caching", "cache",
         "rate limit", "load balancer", "cdn", "elasticsearch", "queue",
     ]
-    if any(kw in clean for kw in scale_keywords):
+    if any(_contains_term(clean, kw) for kw in scale_keywords):
         return "That's a thoughtful approach to handling throughput, data flow, and system scalability."
 
     # 3. Backend architectures, APIs, and data layers
@@ -1187,7 +1192,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "python", "graphql", "rest", "idempotency", "transactions", "microservices",
         "sql", "nosql", "mongodb", "database", "orm", "prisma", "sqlalchemy", "jwt",
     ]
-    matched_backend = [kw for kw in backend_keywords if kw in clean]
+    matched_backend = [kw for kw in backend_keywords if _contains_term(clean, kw)]
     if matched_backend:
         tech_name = matched_backend[0].capitalize() if matched_backend[0] not in {"fastapi", "postgresql"} else matched_backend[0]
         return f"I like how you structured the engineering around {tech_name} and clean data contracts."
@@ -1197,7 +1202,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "react", "next.js", "vue", "angular", "redux", "zustand", "tailwind",
         "css", "dom", "component", "hydration", "ssr", "responsive", "monaco",
     ]
-    if any(kw in clean for kw in frontend_keywords):
+    if any(_contains_term(clean, kw) for kw in frontend_keywords):
         return "That gives clear insight into how you manage client state, component hierarchy, and user experience."
 
     # 5. Testing, reliability, observability, and DevOps
@@ -1206,7 +1211,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "k8s", "ci/cd", "pipeline", "sentry", "monitoring", "telemetry", "prometheus",
         "grafana", "defect", "bug", "debugging", "isolation", "logs",
     ]
-    if any(kw in clean for kw in reliability_keywords):
+    if any(_contains_term(clean, kw) for kw in reliability_keywords):
         return "Excellent emphasis on verification, observability, and defensive engineering."
 
     # 6. Algorithms, complexity, and data structures
@@ -1214,7 +1219,7 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "complexity", "o(n)", "o(1)", "o(log n)", "binary search", "hash map",
         "tree", "graph", "dynamic programming", "space complexity", "time complexity",
     ]
-    if any(kw in clean for kw in dsa_keywords):
+    if any(_contains_term(clean, kw) for kw in dsa_keywords):
         return "That is a sound breakdown of algorithmic trade-offs and complexity constraints."
 
     # 7. Team collaboration, feedback, and leadership
@@ -1222,13 +1227,13 @@ def _generate_conversational_acknowledgment(answer: str) -> str:
         "team", "feedback", "manager", "disagreed", "agreed", "collaborated",
         "mentor", "sprint", "agile", "stakeholder", "retrospective", "priority",
     ]
-    if any(kw in clean for kw in behavioral_keywords):
+    if any(_contains_term(clean, kw) for kw in behavioral_keywords):
         return "I appreciate you sharing that real-world perspective on team dynamics and constructive alignment."
 
     # 8. Brief response
     words = clean.split()
     if len(words) < 6:
-        return "Got it, thanks for that initial summary. Let's build on that."
+        return "Got it, thanks for sharing. Let's continue."
 
-    # 9. General thoughtful response
-    return "Thank you for walking me through that approach."
+    # 9. Neutral transition (do not invent praise for unrecognized or off-topic replies)
+    return "Thanks for sharing. Let's move on to the next question."

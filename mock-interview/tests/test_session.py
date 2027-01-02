@@ -538,3 +538,37 @@ def test_follow_up_edge_cases_do_not_reuse_previous_turn_or_misclassify_unsure()
     assert "strongest project" in plan[1].text.lower()
 
 
+def test_conversational_acknowledgment_uses_word_boundaries_and_avoids_false_praise():
+    from agent.session import _generate_conversational_acknowledgment
+
+    # Substrings inside ordinary words must not trigger unsure or tech praise.
+    for ordinary in (
+        "My main goal was sharing clear information through a simple form.",
+        "I am interested in learning more about customer stories.",
+        "We rotated the password after a user skipped the optional step.",
+    ):
+        ack = _generate_conversational_acknowledgment(ordinary)
+        assert "bounds of your experience" not in ack
+        assert "clean data contracts" not in ack
+        assert "walking me through that approach" not in ack
+
+    # Off-topic replies get a neutral transition, not invented praise.
+    off_topic = _generate_conversational_acknowledgment(
+        "I like cricket and watching movies on the weekend with friends."
+    )
+    assert "walking me through that approach" not in off_topic
+    assert "excellent" not in off_topic.lower()
+    assert "thoughtful" not in off_topic.lower()
+
+    # Real standalone terms still match cleanly.
+    assert "bounds of your experience" in _generate_conversational_acknowledgment("I want to pass")
+    assert "bounds of your experience" in _generate_conversational_acknowledgment("skip")
+    assert "Rest" in _generate_conversational_acknowledgment("I built a REST service for orders.")
+    assert "Orm" in _generate_conversational_acknowledgment("We used an ORM for migrations.")
+    assert "Go" in _generate_conversational_acknowledgment("I wrote the worker in Go.")
+    assert "algorithmic trade-offs" in _generate_conversational_acknowledgment(
+        "The lookup runs in O(n) time."
+    )
+
+
+
